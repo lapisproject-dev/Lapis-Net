@@ -1074,7 +1074,16 @@ class OnionLookupClient internal constructor(
                 } catch (e: RuntimeException) {
                     logger.debug { "lookup batch failed: ${e.javaClass.simpleName}" }
                     discard(r.keep)
-                    group.forEach { j -> settleMember(j, LookupResult.Unavailable(LookupFailure.TIMEOUT)) }
+                    // members that already have a verdict keep it; members waiting for a retry are taken out of the
+                    // retry list first, so none runs twice. The lead job goes through finish(), which also moves the
+                    // queue on (settleMember alone would leave the queue stuck behind it).
+                    group.drop(1).forEach { j ->
+                        if (!j.result.isDone) {
+                            synchronized(lock) { retryHead.remove(j) }
+                            settleMember(j, LookupResult.Unavailable(LookupFailure.TIMEOUT))
+                        }
+                    }
+                    if (!group[0].result.isDone) finish(group[0], LookupResult.Unavailable(LookupFailure.TIMEOUT))
                 }
             }, offLoopExecutor)
         return CompletableFuture.completedFuture(Outcome(Attempt.Handled, null))
