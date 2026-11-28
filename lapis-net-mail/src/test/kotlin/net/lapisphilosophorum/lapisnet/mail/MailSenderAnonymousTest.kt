@@ -184,6 +184,45 @@ class MailSenderAnonymousTest :
             transport.deliveries.size shouldBe 0
         }
 
+        test("preflightAnonymous passes sizes to the transport and stores nothing, delivers nothing") {
+            val transport = FakeTransport()
+            val mailSender = anonymousSender(transport)
+            mailSender.preflightAnonymous(listOf(recipient), listOf(300, 400))
+            transport.preflights.single().third shouldBe listOf(300, 400)
+            transport.deliveries.size shouldBe 0
+        }
+
+        test("preflightAnonymous refuses an unreachable recipient with the transport's code, delivering nothing") {
+            val transport = FakeTransport(MailAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY)
+            val ex =
+                shouldThrow<MailAnonymousDeliveryException> {
+                    anonymousSender(transport).preflightAnonymous(listOf(recipient), emptyList())
+                }
+            ex.failure shouldBe MailAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY
+            transport.deliveries.size shouldBe 0
+        }
+
+        test("preflightAnonymous refuses too many or too large attachments") {
+            val transport = FakeTransport()
+            val mailSender = anonymousSender(transport)
+            shouldThrow<MailAnonymousDeliveryException> {
+                mailSender.preflightAnonymous(listOf(recipient), List(AnonymousMailSizing.MAX_ATTACHMENTS + 1) { 1 })
+            }.failure shouldBe MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS
+            shouldThrow<MailAnonymousDeliveryException> {
+                mailSender.preflightAnonymous(listOf(recipient), listOf(AnonymousMailSizing.MAX_CIRCUIT_BUNDLE_BYTES))
+            }.failure shouldBe MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS
+            transport.deliveries.size shouldBe 0
+        }
+
+        test("preflightAnonymous without a transport is anonymity-not-ready; on a normal sender it is a state error") {
+            shouldThrow<MailAnonymousDeliveryException> {
+                anonymousSender(transport = null).preflightAnonymous(listOf(recipient), emptyList())
+            }.failure shouldBe MailAnonymousFailure.ANONYMITY_NOT_READY
+            shouldThrow<IllegalStateException> {
+                MailSender(pubsub, storage).preflightAnonymous(listOf(recipient), emptyList())
+            }
+        }
+
         test("an anonymous sender with a DHT outbox is refused at construction") {
             shouldThrow<IllegalArgumentException> {
                 MailSender(

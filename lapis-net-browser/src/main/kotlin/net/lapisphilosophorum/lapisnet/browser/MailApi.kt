@@ -109,6 +109,16 @@ data class NewMailAttachmentRequest(
     val encrypt: Boolean = false,
 )
 
+/**
+ * Wave Q21-F, unreleased: names an attachment of a mail this node holds (inbox or sent folder) to forward. Nothing else
+ * comes from the client: key, name, MIME type, size and original sender are looked up server side.
+ */
+@Serializable
+data class ForwardAttachmentRequest(
+    val messageCid: String,
+    val attachmentCid: String,
+)
+
 @Serializable
 data class NewMailRequest(
     val recipientsHex: List<String>,
@@ -122,6 +132,8 @@ data class NewMailRequest(
      * of failing with a generic deserialization 400 from `ContentNegotiation` with no field-level
      * error message. */
     val encryption: String = "NONE",
+    /** Wave Q21-F: attachments of received or sent mail to forward (anonymity mode only). */
+    val forwardAttachments: List<ForwardAttachmentRequest> = emptyList(),
 )
 
 @Serializable
@@ -329,6 +341,53 @@ internal fun Route.installMailRoutes(deps: BrowserApiDependencies) {
             }
         }
 
+        // Wave Q21-F: forwarding attachments. It can trigger a fetch through circuits at a moment the requester chooses, so
+        // a cross-site request must not reach it; and it exists in anonymity mode only.
+        val forwardSources = mutableListOf<ForwardSource>()
+        if (request.forwardAttachments.isNotEmpty()) {
+            if (!call.requireLoopbackRequest()) return@post
+            if (!deps.anonymityActive) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse(CODE_FORWARD_ANONYMITY_ONLY))
+                return@post
+            }
+            if (request.forwardAttachments.size + request.attachments.size > AnonymousMailSizing.MAX_ATTACHMENTS ||
+                request.forwardAttachments.size + request.attachments.size > MessageBodyCodec.MAX_ATTACHMENTS
+            ) {
+                call.respond(
+                    HttpStatusCode.PayloadTooLarge,
+                    ErrorResponse(MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS.wire),
+                )
+                return@post
+            }
+            for (wanted in request.forwardAttachments) {
+                val messageCid = parseCidOrNull(wanted.messageCid)
+                val attachmentCid = parseCidOrNull(wanted.attachmentCid)
+                val source =
+                    if (messageCid != null &&
+                        attachmentCid != null
+                    ) {
+                        findForwardSource(deps, messageCid, attachmentCid)
+                    } else {
+                        null
+                    }
+                if (source == null) {
+                    call.respond(HttpStatusCode.NotFound, ErrorResponse("attachment not found"))
+                    return@post
+                }
+                forwardSources += source
+            }
+            // cheap size check on the declared sizes, before anything is fetched
+            val forwardBytes = forwardSources.sumOf { it.estimatedBlobBytes() }
+            val uploadBytes = request.attachments.sumOf { (it.contentBase64.length.toLong() * 3) / 4 }
+            if (forwardBytes + uploadBytes > AnonymousMailSizing.MAX_CIRCUIT_BUNDLE_BYTES) {
+                call.respond(
+                    HttpStatusCode.PayloadTooLarge,
+                    ErrorResponse(MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS.wire),
+                )
+                return@post
+            }
+        }
+
         // Anonymity mode: the whole transport bundle is capped at 1 MiB; refused here, before any decoding or storing,
         // with the same stable code the sender's pre-flight uses.
         if (deps.anonymityActive &&
@@ -368,27 +427,61 @@ internal fun Route.installMailRoutes(deps: BrowserApiDependencies) {
                 attachment to rawBytes
             }
 
-        val builtAttachments =
-            decodedAttachments.map { (attachment, rawBytes) ->
-                if (attachment.encrypt) {
-                    val encrypted = MailAttachmentCipher.encrypt(rawBytes)
-                    val cid = storeOutgoingAttachment(deps, EncryptedAttachmentBlobCodec.encode(encrypted.blob))
-                    AttachmentRef(
-                        cid,
-                        attachment.name,
-                        attachment.mime,
-                        rawBytes.size.toLong(),
-                        encryptionKey = encrypted.key,
-                    )
-                } else {
-                    AttachmentRef(
-                        storeOutgoingAttachment(deps, rawBytes),
-                        attachment.name,
-                        attachment.mime,
-                        rawBytes.size.toLong(),
-                    )
+        // Wave Q21-F "fetch first, then bundle": the recipients' reachability is checked and every forwarded attachment is
+        // made local (fetched, re-sealed under a fresh key) BEFORE the first byte is stored for this mail and before the
+        // sender is called, so there is never a partial send.
+        var forwardedRefs: List<AttachmentRef> = emptyList()
+        if (forwardSources.isNotEmpty()) {
+            try {
+                deps.mailSender.preflightAnonymous(
+                    parsedRecipients,
+                    decodedAttachments.map { (a, raw) ->
+                        raw.size + if (a.encrypt) EncryptedAttachmentBlobCodec.OVERHEAD_BYTES else 0
+                    } + forwardSources.map { it.estimatedBlobBytes().toInt() },
+                )
+            } catch (e: MailAnonymousDeliveryException) {
+                val (status, code) = e.failure.toStatus()
+                call.respond(status, ErrorResponse(code))
+                return@post
+            }
+            val resolver =
+                MailForwardResolver(
+                    local = { runCatching { deps.storage.getLocal(it) }.getOrNull() },
+                    putUnserved = { deps.storage.putUnserved(it) },
+                    fetcher = deps.anonymousAttachments,
+                    localKey = deps.identity.secp256k1KeyPair.publicKey,
+                )
+            when (val outcome = resolver.resolve(forwardSources)) {
+                is MailForwardResolver.ForwardOutcome.Refs -> forwardedRefs = outcome.refs
+                is MailForwardResolver.ForwardOutcome.Refused -> {
+                    call.respond(outcome.status, ErrorResponse(outcome.code))
+                    return@post
                 }
             }
+        }
+
+        val builtAttachments =
+            forwardedRefs +
+                decodedAttachments.map { (attachment, rawBytes) ->
+                    if (attachment.encrypt) {
+                        val encrypted = MailAttachmentCipher.encrypt(rawBytes)
+                        val cid = storeOutgoingAttachment(deps, EncryptedAttachmentBlobCodec.encode(encrypted.blob))
+                        AttachmentRef(
+                            cid,
+                            attachment.name,
+                            attachment.mime,
+                            rawBytes.size.toLong(),
+                            encryptionKey = encrypted.key,
+                        )
+                    } else {
+                        AttachmentRef(
+                            storeOutgoingAttachment(deps, rawBytes),
+                            attachment.name,
+                            attachment.mime,
+                            rawBytes.size.toLong(),
+                        )
+                    }
+                }
 
         // Any residual IllegalArgumentException from MessageBody's own init block (e.g. an
         // over-long header key/value, or too many headers - not pre-validated above since
@@ -409,15 +502,8 @@ internal fun Route.installMailRoutes(deps: BrowserApiDependencies) {
                 )
             } catch (e: MailAnonymousDeliveryException) {
                 // stable, content-free codes only; the message names no recipient, peer or address
-                val status =
-                    when (e.failure) {
-                        MailAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY,
-                        MailAnonymousFailure.ANONYMITY_NOT_READY,
-                        -> HttpStatusCode.ServiceUnavailable
-                        MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS -> HttpStatusCode.PayloadTooLarge
-                        MailAnonymousFailure.ATTACHMENTS_UNAVAILABLE_ANONYMOUS -> HttpStatusCode.Conflict
-                    }
-                call.respond(status, ErrorResponse(e.failure.wire))
+                val (status, code) = e.failure.toStatus()
+                call.respond(status, ErrorResponse(code))
                 return@post
             } catch (e: IllegalArgumentException) {
                 call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid mail request: ${e.message}"))
@@ -580,4 +666,44 @@ private suspend fun anonymousMailBlob(
             .coerceIn(1L, AnonymousAttachmentLimits.MAX_BLOB_BYTES.toLong())
             .toInt()
     return fetcher.fetch(sender, found.cid, key, maxBytes)
+}
+
+/** Wave Q21-F: the forward field exists in anonymity mode only (fixed, content-free code). */
+internal const val CODE_FORWARD_ANONYMITY_ONLY = "forward-attachments-anonymity-only"
+
+private fun MailAnonymousFailure.toStatus(): Pair<HttpStatusCode, String> =
+    when (this) {
+        MailAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY,
+        MailAnonymousFailure.ANONYMITY_NOT_READY,
+        -> HttpStatusCode.ServiceUnavailable
+        MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS -> HttpStatusCode.PayloadTooLarge
+        MailAnonymousFailure.ATTACHMENTS_UNAVAILABLE_ANONYMOUS -> HttpStatusCode.Conflict
+    } to wire
+
+/** The size this attachment will have as a blob in the bundle, from the declared size (an encrypted blob adds its overhead). */
+internal fun ForwardSource.estimatedBlobBytes(): Long =
+    ref.size + if (ref.encryptionKey != null) EncryptedAttachmentBlobCodec.OVERHEAD_BYTES else 0
+
+/**
+ * Wave Q21-F: looks the attachment up in the ONE named message (inbox by content CID, then the sent folder); `null` when
+ * the message, its body or the attachment is not found (or a sealed body does not open).
+ */
+internal fun findForwardSource(
+    deps: BrowserApiDependencies,
+    messageCid: Cid,
+    attachmentCid: Cid,
+): ForwardSource? {
+    val message =
+        (deps.mailInbox.messages() + deps.sentFolder.latest().map { it.toInboxMessage() })
+            .firstOrNull { it.envelope.contentCid == messageCid } ?: return null
+    val body =
+        when (val payload = message.payload) {
+            is InboxPayload.Plaintext -> payload.body
+            is InboxPayload.Sealed ->
+                runCatching {
+                    HybridEcies.open(message.envelope, payload.sealedBody, deps.identity.secp256k1KeyPair)
+                }.getOrNull()
+        } ?: return null
+    val ref = body.attachments.firstOrNull { it.cid == attachmentCid } ?: return null
+    return ForwardSource(ref, message.envelope.sender)
 }

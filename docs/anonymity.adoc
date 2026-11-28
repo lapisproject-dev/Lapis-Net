@@ -946,7 +946,7 @@ Both anonymous paths (the stream and the sealed item) end in `InboxGossip.anonym
 | `recipient-not-reachable-anonymously` | 503 | Unknown, not in anonymity mode, revoked, no MAIL service or no prekey bundle: one answer for all of them, checked for every recipient before anything is sent (all or nothing; it does not say which recipient).
 | `anonymity-not-ready` | 503 | No guards yet or the runtime is not up (also before the transport is installed at start). No fallback.
 | `mail-too-large-anonymous` | 413 | More than 1 MiB in total or more than 16 attachments. Checked before the base64 decoding in the API and again in the pre-flight, before any circuit is built.
-| `attachments-unavailable-anonymous` | 409 on send, 404 on download | An attachment blob is not held locally (for example a forwarded reference). Anonymity mode never fetches blobs from the network. _Changed in wave Q21 (released in `v0.13.0`): a download of a blob that is not local asks the sender's onion service (encrypted attachments only); 404 now means that fetch found nothing. Sending a forwarded reference that is not local stays refused (Q21-I). See <<attachments-over-circuits>>._
+| `attachments-unavailable-anonymous` | 409 on send, 404 on download | An attachment blob is not held locally and could not be made local. _Changed in wave Q21 (released in `v0.13.0`): a download of a blob that is not local asks the sender's onion service (encrypted attachments only); 404 now means that fetch found nothing. Changed in wave Q21-F (unreleased): forwarding fetches a missing encrypted attachment first, so 409 on send means that a forwarded attachment that is not local could not be fetched (or has no key); the sender itself still never fetches. See <<attachments-over-circuits>> and <<forwarding-attachments>>._
 |===
 
 The API answers an accepted send the same way whether the bundle was delivered at once or queued. The exception messages of other failures (which may name peers) are never passed on. An attachment is stored in the local blockstore before the pre-flight (that is a local operation); a refused send can therefore leave an orphan blob locally, which is as inert as any unreferenced blob.
@@ -1615,9 +1615,112 @@ Still open:
 . The guards see the address, online times and topics.
 . The bootstrap peers see the address at every start.
 . Post bodies are announced in the DHT only by nodes in normal mode with `--provide-post-bodies=true` (the default), each for at most the 256 newest bodies it holds, re-announced hourly (wave Q20, <<post-body-provides>>); a body that no such node holds is found only if a lookup happens to ask a holder.
-. Attachments are fetched from the sender's onion service while the sender is online, at most 4,193,984 bytes per blob (wave Q21, <<attachments-over-circuits>>): the sender learns that a key holder fetches at time T; a fetch that falls back to a MAILBOX lookup shows the exit relay the CID of the encrypted blob and the time.
+. Attachments are fetched from the sender's onion service while the sender is online, at most 4,193,984 bytes per blob (wave Q21, <<attachments-over-circuits>>; wave Q21-F, unreleased: a forward fetches first and seals again, <<forwarding-attachments>>): the sender learns that a key holder fetches at time T; a fetch that falls back to a MAILBOX lookup shows the exit relay the CID of the encrypted blob and the time.
 . No production IPNS consumer in anonymity mode (Q18).
 . No external review has taken place.
+
+[[forwarding-attachments]]
+== Forwarding attachments (wave Q21-F, unreleased)
+
+*Status:* implemented, unreleased; anonymity mode stays experimental and off by default. Before this wave the product had no forward function at all (the browser mail page only replied; a "forwarded reference" existed only as a library case of `MailSender.send`). This wave adds one: `POST /api/mail` accepts `forwardAttachments`, a list of `(messageCid, attachmentCid)` pairs naming attachments of mail that the node holds (inbox or sent folder). It exists in anonymity mode only; in normal mode the route answers 400 `forward-attachments-anonymity-only` and behaves as before. No external cryptographic or anonymity review has taken place. Verified on loopback only.
+
+=== Principle: fetch first, then bundle
+
+The sender (`MailSender.send`) still never fetches a blob. The browser route makes every forwarded attachment local BEFORE it calls the sender, and nothing is sent unless all of them succeed, so there is never a partial send.
+
+[kuml, forwarding-fetch-then-bundle, svg]
+----
+import dev.kuml.core.dsl.sequenceDiagram
+
+sequenceDiagram(name = "Forwarding: fetch first, then bundle") {
+    val browser = lifeline(name = "Browser page")
+    val api = lifeline(name = "POST /api/mail")
+    val resolver = lifeline(name = "Forward resolver")
+    val fetcher = lifeline(name = "Attachment fetcher")
+    val origin = lifeline(name = "Original sender's onion service")
+    val sender = lifeline(name = "MailSender")
+    val transport = lifeline(name = "Mail transport")
+
+    message(from = browser, to = api, label = "messageCid + attachmentCid only")
+    message(from = api, to = api, label = "loopback check, look up key, size and sender in inbox or sent folder")
+    message(from = api, to = api, label = "size check on declared sizes (bundle at most 1 MiB)")
+    message(from = api, to = sender, label = "preflightAnonymous (recipients reachable, sizes)")
+    message(from = api, to = resolver, label = "resolve")
+    message(from = resolver, to = fetcher, label = "fetch (only if not local)")
+    message(from = fetcher, to = origin, label = "fetch over circuits (attachment key is the token)")
+    reply(from = origin, to = fetcher, label = "encrypted blob")
+    reply(from = fetcher, to = resolver, label = "bytes (stored unserved)")
+    message(from = resolver, to = resolver, label = "check CID, decrypt with original key, seal under fresh key, store unserved")
+    reply(from = resolver, to = api, label = "new local references")
+    message(from = api, to = sender, label = "send (final check: all blobs local, pre-flight)")
+    message(from = sender, to = transport, label = "deliver one bundle")
+}
+----
+
+=== Steps
+
+. *Request checks.* A request with a non-empty `forwardAttachments` must pass the loopback check (`Sec-Fetch-Site`, `Origin`), because the route can now start a network action at a moment the requester chooses. Uploaded plus forwarded attachments are at most 16. At most 4 non-local fetches per forward (`MAX_FORWARD_FETCHES`, provisional).
+. *Server-side lookup.* The client names only the two CIDs. Key, name, MIME type, size and original sender come from the stored message, never from the request (an extra field in the request is rejected, not read). Unknown message or attachment: 404, no network use.
+. *Cheap checks without network.* The declared sizes (blob size for an encrypted attachment) of uploads and forwards must fit the 1 MiB bundle (413 `mail-too-large-anonymous`); `MailSender.preflightAnonymous` checks that every recipient is reachable (503 `recipient-not-reachable-anonymously`). No attachment is requested for a mail that cannot be delivered anyway.
+. *Fetch.* Per non-local attachment one fetch from the original sender's onion service (same code as a download, including the Q21-B fallback), all within one overall deadline of 240 s (`FORWARD_FETCH_DEADLINE`, provisional). Without key (unencrypted), or when the original sender is this node itself, a non-local attachment is refused with no network use.
+. *Verify and seal again.* The resolver checks that the bytes hash to the CID, decrypts with the original key (one undifferentiated failure code for manipulation, wrong key and corruption), checks that the plaintext is not larger than declared, and seals it again under a FRESH key; the new blob is stored unserved and gets a new CID. The plaintext buffer is overwritten after use (best effort). An unencrypted attachment must be local and is sealed under a fresh key and CID as well: its original CID may be announced under this node's PeerId (stored in normal mode), and passing it on would let a recipient find this node by a provider lookup. The forwarded copy is therefore encrypted, with the same name and MIME type.
+. *Send.* One call of `MailSender.send`, whose own final check stays authoritative.
+
+=== Why seal again
+
+* The forwarder never passes the original key on.
+* The new recipients cannot ask the original sender for the original CID, so the original sender cannot link the forward to the original transfer through a fetch by the new recipients.
+* This node's attachment service (`BrowserOutboundAttachmentSource`, decision Q21-G) reads the sent folder and therefore offers only the NEW blob, never the foreign original under its foreign CID.
+
+=== Refusal codes of the forward route
+
+[cols="2,1,4",options="header"]
+|===
+| Code | Status | Meaning
+| `attachments-unavailable-anonymous` | 409 | A forwarded attachment could not be fetched, has no key and is not local, did not verify or decrypt, or is larger than declared. Deliberately one code; nothing was sent.
+| `attachment-too-large-anonymous` | 413 | A forwarded attachment does not fit one fetch.
+| `mail-too-large-anonymous` | 413 | The bundle would exceed 1 MiB (checked on declared sizes before any fetch), too many attachments, or more than 4 fetches.
+| `attachment-fetch-timeout-anonymous` | 504 | A fetch, or the overall deadline, ran out.
+| `rate-limited` | 503 | Two fetches already run, or the original sender's service refused for its budget.
+| `anonymity-not-ready` | 503 | No fetcher or transport yet.
+| `recipient-not-reachable-anonymously` | 503 | A recipient cannot be reached; nothing was fetched.
+| `forward-attachments-anonymity-only` | 400 | The field was sent in normal mode.
+|===
+
+=== Anonymity properties
+
+* *Original sender:* learns, as with any download, that a key holder fetches the CID at time T. For a one-to-one mail that is in effect the forwarder. New is only the occasion (a forward), which it cannot tell from a download. When the attachment is already local (the usual case in anonymity mode, where attachments travel inside the bundle) the original sender learns nothing.
+* *Relays and guards:* nothing new (the same nine fetch classes, the same bundle).
+* *New recipients:* see a new CID and a new key, no reference to the original sender except through the content itself.
+* *LOOKUP fallback (Q21-B):* can also apply to a forward (only for blobs up to the single lookup answer); the exit relay then sees the CID and the time. Kept as for downloads (decision Q21-F-D).
+
+=== Leak inventory (wave Q21-F)
+
+. Original sender's service: time and transfer class of the fetch; it cannot tell a forward from a download.
+. Guards: cell count and timing of each fetch.
+. Exit relay of a LOOKUP fallback: CID of the encrypted original blob and time.
+. A global observer, or the original sender together with a new recipient, can link "fetch at T" with "forward arrives at T plus a few seconds". The new recipient knows the forwarder anyway (the mail shows the sender); what is new is that the forward comes from that fetch.
+. Plain equality of content: name, MIME type and plaintext stay the same, so a recipient who also got the original recognises the attachment.
+. Fetched blobs of a failed forward stay as harmless unserved cache; blobs sealed for a refused send stay unused (as with uploads).
+
+=== Honest limits of wave Q21-F
+
+* No delay between fetch and send: the request blocks anyway and the benefit against a global observer would be small.
+* The sender of the original must be online for a non-local encrypted attachment; there is no relay storage.
+* An unencrypted attachment can be forwarded only while it is local; the forward carries it as an encrypted copy.
+* Bundle at most 1 MiB, so the 4,193,984 byte fetch limit rarely matters for mail.
+* The limits (4 fetches, 240 s) are provisional and not measured.
+* Direct messages can not be forwarded yet (own wave).
+* No external cryptographic or anonymity review has taken place.
+
+=== Decisions (Q21-F-A to F-F)
+
+* *Q21-F-A, normal mode:* the field exists in anonymity mode only; normal mode answers 400 and is unchanged.
+* *Q21-F-B, seal again:* fresh key and CID, never the original key (see above).
+* *Q21-F-C, jitter:* none.
+* *Q21-F-D, LOOKUP fallback:* kept as for downloads.
+* *Q21-F-E, direct messages:* a later wave.
+* *Q21-F-F, limits:* at most 4 fetches and 240 s, provisional.
 
 [[post-body-provides]]
 === Post body provides (wave Q20, released in `v0.13.0`)
@@ -1799,7 +1902,7 @@ Chunks past the data carry padding only. The client refuses (`MANIPULATED`: stre
 | `anonymity-not-ready` | 503 | The anonymity runtime is not ready (no guards yet).
 |===
 
-The browser pages fetch an attachment with `fetch()` in anonymity mode and show one fixed text per code (never the server's text). Forwarding a mail with an attachment reference that is not local stays refused with `attachments-unavailable-anonymous` (409, Q21-I; "fetch first, then bundle" would be a later wave). The mailbox poller still does not run in anonymity mode.
+The browser pages fetch an attachment with `fetch()` in anonymity mode and show one fixed text per code (never the server's text). Forwarding a mail with an attachment that is not local fetches it first (wave Q21-F, unreleased, see <<forwarding-attachments>>); the sender itself still never fetches.
 
 === Anonymity properties
 
@@ -1825,7 +1928,7 @@ The browser pages fetch an attachment with `fetch()` in anonymity mode and show 
 
 * The sender must be online when the recipient fetches; there is no relay storage.
 * At most 4,193,984 bytes per blob; DM attachments above that can not be sent in anonymity mode.
-* A mail attachment without encryption key can not be fetched; forwarding a reference that is not local is refused.
+* A mail attachment without encryption key can not be fetched; forwarding such an attachment works only while it is local (see <<forwarding-attachments>>).
 * The LOOKUP fallback is practically without effect in a real network: nobody announces attachments, so it finds something only if a node in normal mode happens to hold and announce it.
 * Verified on loopback only (unit tests, a multi-node test with six relays and two anonymous nodes, and a load series); no real network, no NAT.
 * The limits are provisional; the outbound scan is bounded at 10,000 entries.
@@ -1843,4 +1946,4 @@ The browser pages fetch an attachment with `fetch()` in anonymity mode and show 
 * *Q21-F, warning text:* the attachment sentence of the start warning (all four variants, character-identical in `AnonymityStatus.kt`, `app.js` and this document).
 * *Q21-G, what the server hands out:* only outbound attachments with a key.
 * *Q21-H, one fetch per stream.*
-* *Q21-I, forwarding of references that are not local:* still refused; "fetch first, then bundle" is a later wave.
+* *Q21-I, forwarding of references that are not local:* superseded by wave Q21-F (unreleased): the browser route fetches first, then bundles, see <<forwarding-attachments>>.

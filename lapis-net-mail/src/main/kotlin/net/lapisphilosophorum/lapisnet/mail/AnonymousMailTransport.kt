@@ -22,9 +22,9 @@ enum class MailAnonymousFailure(
     MAIL_TOO_LARGE_ANONYMOUS("mail-too-large-anonymous"),
 
     /**
-     * An attachment blob is not held locally. Sending never fetches a blob first (forwarding a reference that is not
-     * local stays refused, decision Q21-I); since wave Q21 the browser's DOWNLOAD route answers this code (404) when the
-     * fetch from the sender's onion service found nothing.
+     * An attachment blob is not held locally. [MailSender.send] never fetches a blob itself; since wave Q21-F the
+     * browser layer fetches a missing encrypted attachment BEFORE it calls the sender (forwarding), and answers this
+     * code (409) when that fetch found nothing. The browser's DOWNLOAD route answers it with 404.
      */
     ATTACHMENTS_UNAVAILABLE_ANONYMOUS("attachments-unavailable-anonymous"),
 }

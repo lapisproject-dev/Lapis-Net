@@ -248,6 +248,38 @@ class BrowserApiMailRoutingTest :
             }
         }
 
+        test("POST /api/mail with forwardAttachments in normal mode is 400 with a fixed code (wave Q21-F)") {
+            val harness = MailTestHarness()
+            try {
+                testApplication {
+                    application { installBrowserApi(harness.deps) }
+                    val recipient =
+                        net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
+                            .generate()
+                            .secp256k1KeyPair.publicKey.bytes
+                            .joinToString("") { "%02x".format(it) }
+                    val response =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                json.encodeToString(
+                                    NewMailRequest(
+                                        recipientsHex = listOf(recipient),
+                                        subject = "s",
+                                        body = "b",
+                                        forwardAttachments = listOf(ForwardAttachmentRequest("x", "y")),
+                                    ),
+                                ),
+                            )
+                        }
+                    response.status shouldBe HttpStatusCode.BadRequest
+                    response.bodyAsText() shouldBe """{"error":"forward-attachments-anonymity-only"}"""
+                }
+            } finally {
+                harness.stop()
+            }
+        }
+
         test("POST /api/mail rejects an empty recipient list with 400") {
             val harness = MailTestHarness()
             try {

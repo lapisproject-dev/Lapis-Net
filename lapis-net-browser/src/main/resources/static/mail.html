@@ -95,6 +95,10 @@
         <div id="compose-attachment-rows"></div>
         <button type="button" id="compose-add-attachment" class="btn-secondary">Add attachment</button>
       </div>
+      <div id="compose-forwarded" hidden>
+        <label>Forwarded attachments</label>
+        <div id="compose-forwarded-rows"></div>
+      </div>
       <input type="hidden" id="compose-reply-to" />
       <input type="hidden" id="compose-thread-root" />
       <div id="compose-reply-banner" hidden>
@@ -135,6 +139,7 @@
     <div class="mail-actions">
       <button type="button" class="btn-secondary mail-view-thread-button">View thread</button>
       <button type="button" class="btn-secondary mail-reply-button">Reply</button>
+      <button type="button" class="btn-secondary mail-forward-button">Forward</button>
     </div>
   </li>
 </template>
@@ -157,6 +162,13 @@
   </div>
 </template>
 
+<template id="mail-forwarded-row-template">
+  <div class="mail-attachment-row">
+    <span class="mail-forwarded-name"></span>
+    <button type="button" class="btn-secondary mail-forwarded-remove">Remove</button>
+  </div>
+</template>
+
 <template id="thread-node-template">
   <div class="thread-node">
     <div class="mail-item-header">
@@ -168,6 +180,7 @@
     <pre class="mail-body-preview"></pre>
     <div class="mail-attachments"></div>
     <button type="button" class="btn-secondary mail-reply-button">Reply</button>
+    <button type="button" class="btn-secondary mail-forward-button">Forward</button>
     <div class="thread-node-children"></div>
   </div>
 </template>

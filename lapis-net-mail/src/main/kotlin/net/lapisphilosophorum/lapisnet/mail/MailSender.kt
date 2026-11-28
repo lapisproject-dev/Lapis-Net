@@ -101,6 +101,29 @@ class MailSender(
         logger.debug { "anonymous mail handed to circuits (${sizeClass.name.lowercase()})" }
     }
 
+    /**
+     * Wave Q21-F: the cheap reachability and size check of an anonymous send, with no storing and no network fetch.
+     * A caller that has to fetch attachments first (the browser's forward route) runs this BEFORE the first fetch, so
+     * no attachment is requested for a mail that cannot be delivered anyway. [dispatchAnonymously] stays the
+     * authoritative final check. The frame size is not known yet (it is one byte here), so only the attachment sizes
+     * and the recipients are judged.
+     *
+     * @throws MailAnonymousDeliveryException with the stable code of the first failed check
+     * @throws IllegalStateException when this sender is not in anonymity mode
+     */
+    fun preflightAnonymous(
+        recipients: List<Secp256k1PublicKey>,
+        attachmentBlobSizes: List<Int>,
+    ) {
+        check(anonymous) { "this mail sender is not in anonymity mode" }
+        val transport =
+            anonymousTransport.get() ?: throw MailAnonymousDeliveryException(MailAnonymousFailure.ANONYMITY_NOT_READY)
+        if (attachmentBlobSizes.size > AnonymousMailSizing.MAX_ATTACHMENTS) {
+            throw MailAnonymousDeliveryException(MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS)
+        }
+        transport.preflight(recipients, 1, attachmentBlobSizes)
+    }
+
     private fun offerToOutbox(
         localIdentity: Secp256k1KeyPair,
         recipients: List<Secp256k1PublicKey>,

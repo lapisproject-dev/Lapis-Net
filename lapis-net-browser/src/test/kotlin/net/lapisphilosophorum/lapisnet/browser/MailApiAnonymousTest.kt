@@ -15,6 +15,9 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import net.lapisphilosophorum.lapisnet.dm.DmStore
+import net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchFailure
+import net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchResult
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.karma.BitcoinTimeAnchorSource
@@ -24,9 +27,11 @@ import net.lapisphilosophorum.lapisnet.mail.AnonymousMailSizeClass
 import net.lapisphilosophorum.lapisnet.mail.AnonymousMailSizing
 import net.lapisphilosophorum.lapisnet.mail.AnonymousMailTransport
 import net.lapisphilosophorum.lapisnet.mail.AttachmentRef
+import net.lapisphilosophorum.lapisnet.mail.EncryptedAttachmentBlobCodec
 import net.lapisphilosophorum.lapisnet.mail.InboxGossip
 import net.lapisphilosophorum.lapisnet.mail.MailAnonymousDeliveryException
 import net.lapisphilosophorum.lapisnet.mail.MailAnonymousFailure
+import net.lapisphilosophorum.lapisnet.mail.MailAttachmentCipher
 import net.lapisphilosophorum.lapisnet.mail.MailFrameCodec
 import net.lapisphilosophorum.lapisnet.mail.MailSender
 import net.lapisphilosophorum.lapisnet.mail.MessageBody
@@ -124,6 +129,62 @@ private class MailAnonHarness(
         runCatching { node.stop() }
     }
 }
+
+/** A mail from a foreign sender in the sent folder (reaches the route without a network); its attachments are `refs`. */
+private fun MailAnonHarness.addForeignMail(
+    sender: DualKeyIdentity,
+    refs: List<AttachmentRef>,
+): String {
+    val body = MessageBody("orig", "b", refs)
+    val bodyBytes = MessageBodyCodec.encode(body)
+    val envelope =
+        MessageEnvelope.create(
+            sender.secp256k1KeyPair,
+            listOf(identity.secp256k1KeyPair.publicKey),
+            MessageBodyCodec.cidFor(bodyBytes),
+        )
+    sentFolder.add(
+        SentMessage(
+            envelope,
+            body,
+            MessageBodyCodec.cidFor(bodyBytes),
+            null,
+            MailFrameCodec.encode(MessageEnvelopeCodec.encode(envelope), bodyBytes),
+        ),
+    )
+    return MessageBodyCodec.cidFor(bodyBytes).toString()
+}
+
+private class EncryptedFixture(
+    val ref: AttachmentRef,
+    val blob: ByteArray,
+)
+
+private fun encryptedFixture(
+    plaintext: ByteArray,
+    name: String = "f.txt",
+): EncryptedFixture {
+    val encrypted = MailAttachmentCipher.encrypt(plaintext)
+    val blob = EncryptedAttachmentBlobCodec.encode(encrypted.blob)
+    return EncryptedFixture(
+        AttachmentRef(rawCidOf(blob), name, "text/plain", plaintext.size.toLong(), encryptionKey = encrypted.key),
+        blob,
+    )
+}
+
+private fun forwardBody(
+    recipient: String,
+    messageCid: String,
+    vararg attachmentCids: String,
+): String =
+    mailJson.encodeToString(
+        NewMailRequest(
+            listOf(recipient),
+            "Fwd: orig",
+            "b",
+            forwardAttachments = attachmentCids.map { ForwardAttachmentRequest(messageCid, it) },
+        ),
+    )
 
 private fun hexOf(key: Secp256k1PublicKey): String = key.bytes.joinToString("") { "%02x".format(it) }
 
@@ -431,6 +492,265 @@ class MailApiAnonymousTest :
                     }
                 }
                 h.client.calls.get() shouldBe 0
+            } finally {
+                h.stop()
+            }
+        }
+        // Wave Q21-F: forwarding, "fetch first, then bundle".
+        test("forward: a local and a not-local attachment are made local, re-sealed, and sent in one delivery") {
+            val h = MailAnonHarness()
+            try {
+                val origin = DualKeyIdentity.generate()
+                val recipient = hexOf(DualKeyIdentity.generate().secp256k1KeyPair.publicKey)
+                val localOne = encryptedFixture("local content".toByteArray(), "l.txt")
+                val remoteOne = encryptedFixture("remote content".toByteArray(), "r.txt")
+                h.storage.putUnserved(localOne.blob)
+                h.client.next = AttachmentFetchResult.Found(remoteOne.blob)
+                val messageCid = h.addForeignMail(origin, listOf(localOne.ref, remoteOne.ref))
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val response =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                forwardBody(
+                                    recipient,
+                                    messageCid,
+                                    localOne.ref.cid.toString(),
+                                    remoteOne.ref.cid.toString(),
+                                ),
+                            )
+                        }
+                    response.status shouldBe HttpStatusCode.OK
+                }
+                h.client.calls.get() shouldBe 1
+                h.client.senders.single() shouldBe origin.secp256k1KeyPair.publicKey
+                h.transport.deliveries.get() shouldBe 1
+                val forwarded =
+                    h.sentFolder
+                        .latest()
+                        .last()
+                        .body.attachments
+                forwarded.size shouldBe 2
+                val originals = setOf(localOne.ref.cid, remoteOne.ref.cid)
+                for (ref in forwarded) {
+                    (ref.cid in originals) shouldBe false
+                    h.storage.isServed(ref.cid) shouldBe false
+                    (h.storage.getLocal(ref.cid) != null) shouldBe true
+                }
+                // this node's own attachment service offers only the NEW blobs, never the original foreign one
+                // (the foreign mail sits in the sent folder only as a test shortcut; a real one is in the inbox, never offered)
+                val ownSent = SentFolder().also { it.add(h.sentFolder.latest().last()) }
+                val source = BrowserOutboundAttachmentSource(DmStore(), ownSent, { h.storage.getLocal(it) })
+                (source.find(remoteOne.ref.cid) == null) shouldBe true
+                forwarded.forEach { (source.find(it.cid) != null) shouldBe true }
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("forward: every failure is a fixed code, nothing is delivered, the sent folder is unchanged") {
+            val origin = DualKeyIdentity.generate()
+            val cases =
+                listOf(
+                    AttachmentFetchResult.NotFound to (HttpStatusCode.Conflict to "attachments-unavailable-anonymous"),
+                    AttachmentFetchResult.Unavailable(AttachmentFetchFailure.TIMEOUT) to
+                        (HttpStatusCode.GatewayTimeout to "attachment-fetch-timeout-anonymous"),
+                    AttachmentFetchResult.Unavailable(AttachmentFetchFailure.RATE_LIMITED) to
+                        (HttpStatusCode.ServiceUnavailable to "rate-limited"),
+                    AttachmentFetchResult.Unavailable(AttachmentFetchFailure.NOT_READY) to
+                        (HttpStatusCode.ServiceUnavailable to "anonymity-not-ready"),
+                    AttachmentFetchResult.Unavailable(AttachmentFetchFailure.TOO_LARGE) to
+                        (HttpStatusCode.PayloadTooLarge to "attachment-too-large-anonymous"),
+                )
+            for ((result, expected) in cases) {
+                val h = MailAnonHarness()
+                try {
+                    val recipient = hexOf(DualKeyIdentity.generate().secp256k1KeyPair.publicKey)
+                    val remoteOne = encryptedFixture("remote".toByteArray())
+                    h.client.next = result
+                    val messageCid = h.addForeignMail(origin, listOf(remoteOne.ref))
+                    testApplication {
+                        application { installBrowserApi(h.deps) }
+                        val response =
+                            client.post("/api/mail") {
+                                contentType(ContentType.Application.Json)
+                                setBody(forwardBody(recipient, messageCid, remoteOne.ref.cid.toString()))
+                            }
+                        response.status shouldBe expected.first
+                        response.bodyAsText() shouldBe """{"error":"${expected.second}"}"""
+                    }
+                    h.transport.deliveries.get() shouldBe 0
+                    h.sentFolder.latest().size shouldBe 1
+                } finally {
+                    h.stop()
+                }
+            }
+        }
+
+        test(
+            "forward: a bundle that is too large by declared size is 413 and a recipient that is not reachable is 503, both before any fetch",
+        ) {
+            val h = MailAnonHarness()
+            try {
+                val origin = DualKeyIdentity.generate()
+                val recipient = hexOf(DualKeyIdentity.generate().secp256k1KeyPair.publicKey)
+                val big = encryptedFixture("x".toByteArray(), "big.bin")
+                val declaredBig =
+                    AttachmentRef(
+                        big.ref.cid,
+                        "big.bin",
+                        "x/y",
+                        AnonymousMailSizing.MAX_CIRCUIT_BUNDLE_BYTES.toLong(),
+                        encryptionKey = big.ref.encryptionKey,
+                    )
+                val small = encryptedFixture("small".toByteArray())
+                val bigMessage = h.addForeignMail(origin, listOf(declaredBig))
+                val smallMessage = h.addForeignMail(origin, listOf(small.ref))
+                h.client.next = AttachmentFetchResult.Found(small.blob)
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val tooLarge =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(forwardBody(recipient, bigMessage, big.ref.cid.toString()))
+                        }
+                    tooLarge.status shouldBe HttpStatusCode.PayloadTooLarge
+                    tooLarge.bodyAsText() shouldBe """{"error":"mail-too-large-anonymous"}"""
+                    h.transport.failure = MailAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY
+                    val unreachable =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(forwardBody(recipient, smallMessage, small.ref.cid.toString()))
+                        }
+                    unreachable.status shouldBe HttpStatusCode.ServiceUnavailable
+                    unreachable.bodyAsText() shouldBe """{"error":"recipient-not-reachable-anonymously"}"""
+                }
+                h.client.calls.get() shouldBe 0
+                h.transport.deliveries.get() shouldBe 0
+            } finally {
+                h.stop()
+            }
+        }
+
+        test(
+            "forward: unknown message or attachment is 404 without network; the client cannot supply a key or a size",
+        ) {
+            val h = MailAnonHarness()
+            try {
+                val origin = DualKeyIdentity.generate()
+                val recipient = hexOf(DualKeyIdentity.generate().secp256k1KeyPair.publicKey)
+                val one = encryptedFixture("one".toByteArray())
+                val messageCid = h.addForeignMail(origin, listOf(one.ref))
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val unknownMessage =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(forwardBody(recipient, rawCidOf(ByteArray(9)).toString(), one.ref.cid.toString()))
+                        }
+                    unknownMessage.status shouldBe HttpStatusCode.NotFound
+                    val unknownAttachment =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(forwardBody(recipient, messageCid, rawCidOf(ByteArray(9)).toString()))
+                        }
+                    unknownAttachment.status shouldBe HttpStatusCode.NotFound
+                    // an extra field (a key or a size) is rejected as malformed; it is never read
+                    val withKey =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                """{"recipientsHex":["$recipient"],"subject":"s","body":"b","forwardAttachments":""" +
+                                    """[{"messageCid":"$messageCid","attachmentCid":"${one.ref.cid}","encryptionKey":"00","size":1}]}""",
+                            )
+                        }
+                    (withKey.status == HttpStatusCode.OK) shouldBe false
+                }
+                h.client.calls.get() shouldBe 0
+                h.transport.deliveries.get() shouldBe 0
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("forward: a cross-site request or a foreign origin is refused before anything is looked up or fetched") {
+            val h = MailAnonHarness()
+            try {
+                val origin = DualKeyIdentity.generate()
+                val recipient = hexOf(DualKeyIdentity.generate().secp256k1KeyPair.publicKey)
+                val one = encryptedFixture("one".toByteArray())
+                h.client.next = AttachmentFetchResult.Found(one.blob)
+                val messageCid = h.addForeignMail(origin, listOf(one.ref))
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    client
+                        .post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            header("Sec-Fetch-Site", "cross-site")
+                            setBody(forwardBody(recipient, messageCid, one.ref.cid.toString()))
+                        }.status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            header(HttpHeaders.Origin, "https://attacker.example")
+                            setBody(forwardBody(recipient, messageCid, one.ref.cid.toString()))
+                        }.status shouldBe HttpStatusCode.Forbidden
+                }
+                h.client.calls.get() shouldBe 0
+                h.transport.deliveries.get() shouldBe 0
+            } finally {
+                h.stop()
+            }
+        }
+
+        test(
+            "forward: too many attachments (upload plus forward) is 413 and a normal send without the field is unchanged",
+        ) {
+            val h = MailAnonHarness()
+            try {
+                val origin = DualKeyIdentity.generate()
+                val recipient = hexOf(DualKeyIdentity.generate().secp256k1KeyPair.publicKey)
+                val one = encryptedFixture("one".toByteArray())
+                val messageCid = h.addForeignMail(origin, listOf(one.ref))
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val uploads =
+                        List(AnonymousMailSizing.MAX_ATTACHMENTS) {
+                            NewMailAttachmentRequest(
+                                "a$it.txt",
+                                "text/plain",
+                                Base64.getEncoder().encodeToString(byteArrayOf(1)),
+                            )
+                        }
+                    val response =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                mailJson.encodeToString(
+                                    NewMailRequest(
+                                        listOf(recipient),
+                                        "s",
+                                        "b",
+                                        attachments = uploads,
+                                        forwardAttachments =
+                                            listOf(
+                                                ForwardAttachmentRequest(messageCid, one.ref.cid.toString()),
+                                            ),
+                                    ),
+                                ),
+                            )
+                        }
+                    response.status shouldBe HttpStatusCode.PayloadTooLarge
+                    val plain =
+                        client.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(mailJson.encodeToString(NewMailRequest(listOf(recipient), "s", "b")))
+                        }
+                    plain.status shouldBe HttpStatusCode.OK
+                }
+                h.client.calls.get() shouldBe 0
+                h.transport.deliveries.get() shouldBe 1
             } finally {
                 h.stop()
             }
