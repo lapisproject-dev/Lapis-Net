@@ -38,6 +38,11 @@
   .mail-body-preview { white-space: pre-wrap; word-break: break-word; margin: 0.3rem 0; font-family: inherit; }
   .mail-attachments { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.4rem; }
   .mail-attachment-item { display: flex; gap: 0.4rem; align-items: center; font-size: 0.85rem; }
+  #compose-forwarded { border: 1px solid var(--border); border-radius: 4px; padding: 0.5rem; margin: 0; }
+  #compose-forwarded[hidden], #compose-forward-banner[hidden], #compose-stop-waiting[hidden] { display: none; }
+  .compose-forwarded-note, #compose-forwarded legend { font-size: 0.85rem; color: var(--muted); }
+  .compose-forwarded-note { margin: 0 0 0.4rem; }
+  .mail-forwarded-size { color: var(--muted); font-size: 0.85rem; }
   .mail-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
   #mail-anonymity-notice { margin: 0; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 4px; font-size: 0.85rem; }
   #mail-anonymity-notice[hidden] { display: none; }
@@ -95,18 +100,24 @@
         <div id="compose-attachment-rows"></div>
         <button type="button" id="compose-add-attachment" class="btn-secondary">Add attachment</button>
       </div>
-      <div id="compose-forwarded" hidden>
-        <label>Forwarded attachments</label>
+      <fieldset id="compose-forwarded" hidden>
+        <legend>Forwarded attachments</legend>
+        <p class="compose-forwarded-note">Attachments are fetched again from the original sender before sending. The sender can notice that these attachments are being fetched.</p>
         <div id="compose-forwarded-rows"></div>
-      </div>
+      </fieldset>
       <input type="hidden" id="compose-reply-to" />
       <input type="hidden" id="compose-thread-root" />
       <div id="compose-reply-banner" hidden>
         Replying to <span id="compose-reply-target"></span>
         <button type="button" id="compose-reply-clear" class="btn-secondary">Cancel reply</button>
       </div>
+      <div id="compose-forward-banner" hidden>
+        Forwarding <span id="compose-forward-target"></span>
+        <button type="button" id="compose-forward-clear" class="btn-secondary">Cancel forward</button>
+      </div>
       <button type="submit" id="compose-submit">Send</button>
-      <span id="compose-status"></span>
+      <button type="button" id="compose-stop-waiting" class="btn-secondary" hidden>Stop waiting (the node may still send it)</button>
+      <span id="compose-status" role="status" aria-live="polite"></span>
     </form>
   </section>
 
@@ -165,6 +176,7 @@
 <template id="mail-forwarded-row-template">
   <div class="mail-attachment-row">
     <span class="mail-forwarded-name"></span>
+    <span class="mail-forwarded-size"></span>
     <button type="button" class="btn-secondary mail-forwarded-remove">Remove</button>
   </div>
 </template>
@@ -179,8 +191,10 @@
     <p class="mail-subject"></p>
     <pre class="mail-body-preview"></pre>
     <div class="mail-attachments"></div>
-    <button type="button" class="btn-secondary mail-reply-button">Reply</button>
-    <button type="button" class="btn-secondary mail-forward-button">Forward</button>
+    <div class="mail-actions">
+      <button type="button" class="btn-secondary mail-reply-button">Reply</button>
+      <button type="button" class="btn-secondary mail-forward-button">Forward</button>
+    </div>
     <div class="thread-node-children"></div>
   </div>
 </template>

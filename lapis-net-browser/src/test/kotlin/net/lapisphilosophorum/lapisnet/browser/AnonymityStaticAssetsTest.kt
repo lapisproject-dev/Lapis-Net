@@ -16,6 +16,11 @@ private fun resource(name: String): String =
         .readBytes()
         .toString(Charsets.UTF_8)
 
+private fun stoppedTextHasNoNothingWasSent(js: String): Boolean {
+    val line = js.lines().first { it.contains("const MAIL_STOPPED_TEXT") }
+    return !line.contains("Nothing was sent")
+}
+
 /** The browser UI shows the incomplete-anonymity notice with fixed text, through textContent only. */
 class AnonymityStaticAssetsTest :
     FunSpec({
@@ -91,6 +96,9 @@ class AnonymityStaticAssetsTest :
                 "anonymity-not-ready",
                 "mail-too-large-anonymous",
                 "attachments-unavailable-anonymous",
+                "attachment-too-large-anonymous",
+                "attachment-fetch-timeout-anonymous",
+                "rate-limited",
             )
             ) {
                 js shouldContain "\"$code\""
@@ -199,6 +207,49 @@ class AnonymityStaticAssetsTest :
             js shouldContain "attachmentDownloadText(body && body.error)"
             resource("mail.html") shouldContain "class=\"mail-attachment-status\" role=\"status\""
             resource("dm.html") shouldContain "class=\"dm-message-attachment-status\" role=\"status\""
+        }
+
+        test("Q21-F review fixes: the forward UI texts, ARIA roles and structure of mail.html and mail.js") {
+            val js = resource("mail.js")
+            val html = resource("mail.html")
+            for (text in listOf(
+                " Forwarding is available only in anonymity mode.",
+                "The whole mail can be at most 1 MiB, attachments included. Nothing was sent.",
+                "took too long. Nothing was sent, please try again later.",
+                "Stopped waiting. The node may still send this mail. Check Sent before sending it again.",
+                "At least one recipient is required.",
+                "Sending failed: \${error.message}.",
+                "\"Forwarded.\"",
+                "\"Sent.\"",
+                "\"Sending…\"",
+                "MAIL_FORWARD_PENDING",
+                "\"Remove \" + entry.name",
+                "\"Forward: \"",
+                "\"Reply: \"",
+                "Fetching the attachment through circuits took too long. Please try again later.",
+            )) {
+                js shouldContain text
+            }
+            stoppedTextHasNoNothingWasSent(js) shouldBe true
+            html shouldContain "<fieldset id=\"compose-forwarded\" hidden>"
+            html shouldContain "<legend>Forwarded attachments</legend>"
+            html shouldNotContain "<label>Forwarded attachments"
+            html shouldContain "Attachments are fetched again from the original sender before sending."
+            html shouldContain "The sender can notice that these attachments are being fetched."
+            html shouldContain "<span id=\"compose-status\" role=\"status\" aria-live=\"polite\">"
+            html shouldContain
+                "<button type=\"button\" id=\"compose-stop-waiting\" class=\"btn-secondary\" hidden>Stop waiting (the node may still send it)</button>"
+            html shouldContain "id=\"compose-forward-banner\" hidden"
+            html shouldContain "Cancel forward</button>"
+            html shouldContain "<span class=\"mail-forwarded-size\"></span>"
+            val template =
+                html.substring(
+                    html.indexOf("<template id=\"thread-node-template\">"),
+                    html.indexOf("</template>", html.indexOf("<template id=\"thread-node-template\">")),
+                )
+            val actions = template.substring(template.indexOf("<div class=\"mail-actions\">"))
+            (actions.indexOf("mail-reply-button") < actions.indexOf("mail-forward-button")) shouldBe true
+            (actions.indexOf("</div>") > actions.indexOf("mail-forward-button")) shouldBe true
         }
 
         test("J3: every warning text says experimental, incomplete and unreviewed, in sentences") {

@@ -80,30 +80,40 @@ const composeForwardedEl = document.getElementById("compose-forwarded");
 const composeForwardedRowsEl = document.getElementById("compose-forwarded-rows");
 const forwardedRowTemplate = document.getElementById("mail-forwarded-row-template");
 const composeStatusEl = document.getElementById("compose-status");
+const composeForwardBannerEl = document.getElementById("compose-forward-banner");
+const composeForwardTargetEl = document.getElementById("compose-forward-target");
+const composeForwardClearButton = document.getElementById("compose-forward-clear");
+const composeStopWaitingButton = document.getElementById("compose-stop-waiting");
+const composeSubmitButton = document.getElementById("compose-submit");
 
 // V0.10.0-F2 anonymity mode. Every text below is fixed in this file; nothing from the server response is ever shown
 // in this mode except through the code table (an unknown code becomes the generic text).
 const MAIL_ANONYMITY_NOTICE =
-  "Anonymity mode: mail travels over circuits. The recipient sees who you are. Only people who are in anonymity mode as well can be reached. A mail with attachments can be at most 1 MiB in total and is delivered only while you and the recipient are online at the same time. Smaller mail without attachments is also delivered while the recipient is offline.";
+  "Anonymity mode: mail travels over circuits. The recipient sees who you are. Only people who are in anonymity mode as well can be reached. A mail with attachments can be at most 1 MiB in total and is delivered only while you and the recipient are online at the same time. Smaller mail without attachments is also delivered while the recipient is offline. Forwarding is available only in anonymity mode.";
 const MAIL_ANONYMITY_ERROR_TEXTS = {
   "recipient-not-reachable-anonymously": "At least one recipient cannot be reached anonymously. Nothing was sent.",
   "anonymity-not-ready": "Anonymity mode is not ready yet. Nothing was sent, please try again shortly.",
-  "mail-too-large-anonymous": "This mail is too large for anonymity mode (at most 1 MiB including attachments). Nothing was sent.",
+  "mail-too-large-anonymous":
+    "This mail is too large for anonymity mode. The whole mail can be at most 1 MiB, attachments included. Nothing was sent.",
   "attachments-unavailable-anonymous":
     "An attachment could not be fetched: it is not encrypted, or the original sender is offline or no longer has it. Nothing was sent.",
   // wave Q21-F: forwarding fetches a missing attachment through circuits before anything is sent
   "attachment-too-large-anonymous": "A forwarded attachment is too large for anonymity mode. Nothing was sent.",
-  "attachment-fetch-timeout-anonymous": "Fetching a forwarded attachment through circuits took too long. Nothing was sent.",
+  "attachment-fetch-timeout-anonymous": "Fetching a forwarded attachment through circuits took too long. Nothing was sent, please try again later.",
   "rate-limited": "Too many attachment fetches right now. Nothing was sent, please try again shortly.",
 };
-const MAIL_FORWARD_PENDING = "fetching attachments through circuits…";
+// an unknown failure (dropped connection, server error): the node may have sent the mail, so no "Nothing was sent"
+const MAIL_UNKNOWN_SEND_ERROR =
+  "The mail could not be sent, or the answer was lost. It may or may not have been delivered; check the Sent folder before you try again.";
+const MAIL_FORWARD_PENDING = "Fetching the attachments through circuits. This can take a while…";
+const MAIL_STOPPED_TEXT = "Stopped waiting. The node may still send this mail. Check Sent before sending it again.";
 // Wave Q21: downloads in anonymity mode go through fetch(); a refusal shows one of these fixed texts, never the
 // server's text.
 const MAIL_ATTACHMENT_DOWNLOAD_TEXTS = {
   "attachments-unavailable-anonymous":
     "This attachment is not available: it is not encrypted, or the sender is offline or no longer has it.",
   "attachment-too-large-anonymous": "This attachment is too large for anonymity mode (at most 4 MiB).",
-  "attachment-fetch-timeout-anonymous": "Fetching the attachment through circuits took too long. Please try again.",
+  "attachment-fetch-timeout-anonymous": "Fetching the attachment through circuits took too long. Please try again later.",
   "anonymity-not-ready": "Anonymity mode is not ready yet. Please try again shortly.",
   "rate-limited": "Too many attachment fetches right now. Please try again shortly.",
 };
@@ -143,8 +153,8 @@ function downloadAttachmentAnonymously(url, fileName, statusEl) {
 }
 
 function mailErrorText(error) {
-  if (!anonymousMode) return `failed: ${error.message}`;
-  return MAIL_ANONYMITY_ERROR_TEXTS[error.message] || "The mail could not be sent. Nothing was sent.";
+  if (!anonymousMode) return `Sending failed: ${error.message}.`;
+  return MAIL_ANONYMITY_ERROR_TEXTS[error.message] || MAIL_UNKNOWN_SEND_ERROR;
 }
 
 function applyAnonymityMode() {
@@ -271,8 +281,24 @@ function fillSummaryInto(root, summary) {
 
 // --- wave Q21-F: forwarding (anonymity mode only) ---
 
-/** [{messageCid, attachmentCid, name}]: only the two CIDs are ever sent; key, size and sender are looked up server side. */
+/** [{messageCid, attachmentCid, name, size}]: only the two CIDs are ever sent; key, size and sender are looked up server side. */
 let forwardedAttachments = [];
+// what the last forward inserted, so "Cancel forward" removes only that and never text the user wrote
+let forwardInsertedBody = "";
+let forwardInsertedSubject = null;
+// true while a send request is in flight; the page locks everything that could change the mail meanwhile
+let sending = false;
+// stops waiting for the request of the current send (null when nothing is in flight)
+let stopCurrentSend = null;
+
+/** "512 B", "2.0 KiB", "3.0 MiB"; an unknown size gives "". */
+function formatBytes(size) {
+  if (typeof size !== "number" || !isFinite(size) || size < 0) return "";
+  if (size < 1024) return `${size} B`;
+  const kib = (size / 1024).toFixed(1);
+  if (size < 1048576 && kib !== "1024.0") return `${kib} KiB`;
+  return `${(size / 1048576).toFixed(1)} MiB`;
+}
 
 function renderForwardedRows() {
   composeForwardedRowsEl.textContent = "";
@@ -280,12 +306,61 @@ function renderForwardedRows() {
   forwardedAttachments.forEach((entry) => {
     const fragment = forwardedRowTemplate.content.cloneNode(true);
     setText(fragment.querySelector(".mail-forwarded-name"), entry.name);
-    fragment.querySelector(".mail-forwarded-remove").addEventListener("click", () => {
+    setText(fragment.querySelector(".mail-forwarded-size"), formatBytes(entry.size));
+    const removeButton = fragment.querySelector(".mail-forwarded-remove");
+    removeButton.setAttribute("aria-label", "Remove " + entry.name);
+    removeButton.disabled = sending;
+    removeButton.addEventListener("click", () => {
+      if (sending) return;
       forwardedAttachments = forwardedAttachments.filter((other) => other !== entry);
       renderForwardedRows();
     });
     composeForwardedRowsEl.appendChild(fragment);
   });
+}
+
+function updateComposeCount() {
+  setText(composeCountEl, `${utf8ByteLength(composeBodyEl.value)} / ${MAX_MARKDOWN_BYTES}`);
+}
+
+function setSendingState(on) {
+  sending = on;
+  composeSubmitButton.disabled = on;
+  composeForwardClearButton.disabled = on;
+  composeReplyClearButton.disabled = on;
+  Array.prototype.forEach.call(composeForwardedRowsEl.querySelectorAll(".mail-forwarded-remove"), (button) => {
+    button.disabled = on;
+  });
+  if (on) composeForm.setAttribute("aria-busy", "true");
+  else composeForm.removeAttribute("aria-busy");
+  composeStopWaitingButton.hidden = !(on && forwardedAttachments.length > 0);
+}
+
+/** Forgets the forward bookkeeping without touching subject or body (used after a send, which empties them anyway). */
+function resetForwardState() {
+  forwardedAttachments = [];
+  forwardInsertedBody = "";
+  forwardInsertedSubject = null;
+  composeForwardBannerEl.hidden = true;
+  renderForwardedRows();
+}
+
+/** Removes the forwarded attachments and only the text the forward inserted; text the user changed or wrote stays. */
+function cancelForward() {
+  if (sending) return;
+  forwardedAttachments = [];
+  renderForwardedRows();
+  if (forwardInsertedBody !== "" && composeBodyEl.value.endsWith(forwardInsertedBody)) {
+    composeBodyEl.value = composeBodyEl.value.slice(0, composeBodyEl.value.length - forwardInsertedBody.length);
+  }
+  if (forwardInsertedSubject !== null && composeSubjectEl.value === forwardInsertedSubject) {
+    composeSubjectEl.value = "";
+  }
+  forwardInsertedBody = "";
+  forwardInsertedSubject = null;
+  composeForwardBannerEl.hidden = true;
+  updateComposeCount();
+  composeSubjectEl.focus();
 }
 
 const FORWARD_TRUNCATION_MARKER = "\n[… the quoted text is shortened; the original message is longer]";
@@ -297,37 +372,60 @@ function clearReplyState() {
   composeReplyBannerEl.hidden = true;
 }
 
+function subjectLabel(summary) {
+  return summary.subject || "(no subject)";
+}
+
 function wireForwardButton(button, summary) {
   // there is no forward without anonymity mode: the server refuses the field there
   if (!anonymousMode) {
     button.hidden = true;
     return;
   }
+  button.setAttribute("aria-label", "Forward: " + subjectLabel(summary));
   button.addEventListener("click", () => {
+    if (sending) return;
+    // a second forward replaces the first one instead of stacking two quotes
+    if (!composeForwardBannerEl.hidden) cancelForward();
     // a forward is never threaded as a reply to a mail chosen earlier
     clearReplyState();
     forwardedAttachments = summary.attachments.map((attachment) => ({
       messageCid: summary.cid,
       attachmentCid: attachment.cid,
       name: attachment.name,
+      size: attachment.size,
     }));
     renderForwardedRows();
-    composeSubjectEl.value = summary.subject.startsWith("Fwd: ") ? summary.subject : `Fwd: ${summary.subject}`;
-    composeBodyEl.value =
-      `\n\n---------- Forwarded message ----------\nFrom: ${shortFingerprint(summary.sender)}\n` +
+    const quote =
+      `---------- Forwarded message ----------\nFrom: ${shortFingerprint(summary.sender)}\n` +
       `Subject: ${summary.subject}\n\n${summary.bodyPreview}` +
       // the preview is cut by the server: say so instead of silently sending an incomplete forward
       (Array.from(summary.bodyPreview).length >= FORWARD_PREVIEW_CHARS ? FORWARD_TRUNCATION_MARKER : "");
-    setText(composeCountEl, `${utf8ByteLength(composeBodyEl.value)} / ${MAX_MARKDOWN_BYTES}`);
+    forwardInsertedBody = "\n\n" + quote;
+    composeBodyEl.value =
+      composeBodyEl.value.trim() === ""
+        ? forwardInsertedBody
+        : composeBodyEl.value.replace(/\s+$/, "") + forwardInsertedBody;
+    // the subject is only filled when the user has not written one
+    if (composeSubjectEl.value.trim() === "") {
+      composeSubjectEl.value = summary.subject.startsWith("Fwd: ") ? summary.subject : `Fwd: ${summary.subject}`;
+      forwardInsertedSubject = composeSubjectEl.value;
+    } else {
+      forwardInsertedSubject = null;
+    }
+    setText(composeForwardTargetEl, subjectLabel(summary));
+    composeForwardBannerEl.hidden = false;
+    updateComposeCount();
     composeRecipientsEl.focus();
   });
 }
 
 function wireReplyButton(button, summary) {
+  button.setAttribute("aria-label", "Reply: " + subjectLabel(summary));
   button.addEventListener("click", () => {
-    // a reply never carries attachments chosen for an earlier forward
-    forwardedAttachments = [];
-    renderForwardedRows();
+    if (sending) return;
+    // a reply never carries attachments or a quote chosen for an earlier forward
+    cancelForward();
     composeReplyToEl.value = summary.cid;
     composeThreadRootEl.value = summary.threadRootCid || summary.cid;
     setText(composeReplyTargetEl, summary.subject);
@@ -412,14 +510,17 @@ mailRefreshButton.addEventListener("click", () => loadMailList());
 
 // --- compose ---
 
-composeBodyEl.addEventListener("input", () => {
-  setText(composeCountEl, `${utf8ByteLength(composeBodyEl.value)} / ${MAX_MARKDOWN_BYTES}`);
-});
+composeBodyEl.addEventListener("input", () => updateComposeCount());
 
 composeReplyClearButton.addEventListener("click", () => {
-  composeReplyToEl.value = "";
-  composeThreadRootEl.value = "";
-  composeReplyBannerEl.hidden = true;
+  if (sending) return;
+  clearReplyState();
+});
+
+composeForwardClearButton.addEventListener("click", () => cancelForward());
+
+composeStopWaitingButton.addEventListener("click", () => {
+  if (stopCurrentSend) stopCurrentSend();
 });
 
 function parseRecipients(raw) {
@@ -431,15 +532,33 @@ function parseRecipients(raw) {
 
 composeForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (sending) return;
   const recipientsHex = parseRecipients(composeRecipientsEl.value);
   if (recipientsHex.length === 0) {
-    composeStatusEl.textContent = "failed: at least one recipient is required";
+    composeStatusEl.textContent = "At least one recipient is required.";
     return;
   }
-  composeStatusEl.textContent = forwardedAttachments.length > 0 ? MAIL_FORWARD_PENDING : "sending…";
+  const wasForward = forwardedAttachments.length > 0;
+  composeStatusEl.textContent = wasForward ? MAIL_FORWARD_PENDING : "Sending…";
+  // per send, never global: the late answer of a stopped request must not be mistaken for the one of a newer send
+  let aborted = false;
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  stopCurrentSend = () => {
+    aborted = true;
+    if (controller) controller.abort();
+    stopCurrentSend = null;
+    composeStatusEl.textContent = MAIL_STOPPED_TEXT;
+    setSendingState(false);
+  };
+  setSendingState(true);
+  const finish = () => {
+    if (aborted) return;
+    stopCurrentSend = null;
+    setSendingState(false);
+  };
   collectAttachments()
-    .then((attachments) =>
-      fetchJson("/api/mail", {
+    .then((attachments) => {
+      const options = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -455,26 +574,31 @@ composeForm.addEventListener("submit", (event) => {
             attachmentCid: entry.attachmentCid,
           })),
         }),
-      }),
-    )
-    .then(() => {
-      composeStatusEl.textContent = "sent";
-      composeSubjectEl.value = "";
-      composeBodyEl.value = "";
-      composeAttachmentRowsEl.textContent = "";
-      forwardedAttachments = [];
-      renderForwardedRows();
-      composeReplyToEl.value = "";
-      composeThreadRootEl.value = "";
-      composeReplyBannerEl.hidden = true;
-      setText(composeCountEl, `0 / ${MAX_MARKDOWN_BYTES}`);
-      if (currentFolder === "sent") {
-        loadMailList();
-      }
+      };
+      if (controller) options.signal = controller.signal;
+      return fetchJson("/api/mail", options);
     })
-    .catch((error) => {
-      composeStatusEl.textContent = mailErrorText(error);
-    });
+    .then(
+      () => {
+        if (aborted) return;
+        composeStatusEl.textContent = wasForward ? "Forwarded." : "Sent.";
+        composeSubjectEl.value = "";
+        composeBodyEl.value = "";
+        composeAttachmentRowsEl.textContent = "";
+        resetForwardState();
+        clearReplyState();
+        updateComposeCount();
+        finish();
+        if (currentFolder === "sent") {
+          loadMailList();
+        }
+      },
+      (error) => {
+        // after "Stop waiting" the stopped text stays, whatever the request ends with
+        if (!aborted) composeStatusEl.textContent = mailErrorText(error);
+        finish();
+      },
+    );
 });
 
 loadIdentity();

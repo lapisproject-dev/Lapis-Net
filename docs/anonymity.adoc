@@ -1666,6 +1666,28 @@ sequenceDiagram(name = "Forwarding: fetch first, then bundle") {
 . *Verify and seal again.* The resolver checks that the bytes hash to the CID, decrypts with the original key (one undifferentiated failure code for manipulation, wrong key and corruption), checks that the plaintext is not larger than declared, and seals it again under a FRESH key; the new blob is stored unserved and gets a new CID. The plaintext buffer is overwritten after use (best effort). An unencrypted attachment must be local and is sealed under a fresh key and CID as well: its original CID may be announced under this node's PeerId (stored in normal mode), and passing it on would let a recipient find this node by a provider lookup. The forwarded copy is therefore encrypted, with the same name and MIME type.
 . *Send.* One call of `MailSender.send`, whose own final check stays authoritative.
 
+=== Browser page behaviour
+
+The mail page (`mail.html`, `mail.js`) handles a forward as follows. Every text is fixed in the page; text from the server is never shown in anonymity mode, only the texts in the table below.
+
+* *The quote is appended.* "Forward" appends the quoted message to the body written so far and never replaces it. The subject is filled (`Fwd: ...`) only while the subject field is empty. A second "Forward" replaces the first quote instead of stacking two. "Reply" drops a forward first.
+* *Banner and cancel.* While a forward is prepared, a banner names the forwarded mail and offers "Cancel forward". Cancel removes the forwarded attachments and only what the forward inserted: the quote, and the subject if it is still unchanged. A quote the user has edited, and any text written by the user, stays. Trailing whitespace of the draft that the forward trimmed is not restored.
+* *Attachments are fetched again.* The forwarded attachments are listed with name and size in a field set. The page says that they are fetched again from the original sender before sending and that the sender can notice this.
+* *While sending.* The send button, "Cancel forward", "Cancel reply", the removal of forwarded attachments, "Forward" and "Reply" are disabled or ignored; the form is marked busy. A status region announces the progress.
+* *Stop waiting.* "Stop waiting" is shown while a forward is in flight. It ends only the waiting in the page: the pending request is abandoned (via `AbortController` where the browser has it) and a late answer is ignored. The node is not told to stop. The Netty handler is not proven to be cancelled, and `MailSender.send` is not atomic, so the node may still send the mail. The page says so and asks the user to look under Sent before sending again. This behaviour is covered by the page tests only as far as the headless browser used there supports it; it has not been observed against a real node.
+* *"Nothing was sent".* This statement is made only for the refusal codes of the table below. It is backed by `MailApiAnonymousTest` ("forward: every failure is a fixed code, nothing is delivered, the sent folder is unchanged"). It is deliberately not made after "Stop waiting".
+
+[cols="2,4",options="header"]
+|===
+| Code | Text shown by the page
+| `attachments-unavailable-anonymous` | An attachment could not be fetched: it is not encrypted, or the original sender is offline or no longer has it. Nothing was sent.
+| `attachment-too-large-anonymous` | A forwarded attachment is too large for anonymity mode. Nothing was sent.
+| `mail-too-large-anonymous` | This mail is too large for anonymity mode. The whole mail can be at most 1 MiB, attachments included. Nothing was sent. (The same code is returned for too many attachments and for more than 4 fetches, so the text is imprecise there.)
+| `attachment-fetch-timeout-anonymous` | Fetching a forwarded attachment through circuits took too long. Nothing was sent, please try again later.
+|===
+
+The download texts (second table, further below) differ on purpose: the timeout text there reads "Fetching the attachment through circuits took too long. Please try again later."
+
 === Why seal again
 
 * The forwarder never passes the original key on.
