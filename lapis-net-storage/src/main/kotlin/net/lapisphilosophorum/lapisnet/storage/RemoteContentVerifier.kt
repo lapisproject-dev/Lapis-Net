@@ -63,8 +63,19 @@ object RemoteContentVerifier {
         raw: ByteArray,
         now: Instant,
         limits: DhtLimits = DhtLimits(),
-    ): Boolean {
-        val publisher = parseIpnsKey(key) ?: return false
-        return IpnsRecordCodec.validate(key, raw, now, limits)?.publisher == publisher
+    ): Boolean = ipnsRecordSequence(key, raw, now, limits) != null
+
+    /**
+     * Wave Q18: the sequence number of [raw] if it validates completely for [key] at [now] (exactly the checks of
+     * [ipnsRecordValid], which is built on this), else `null`. The single validation path for the freshness guard.
+     */
+    fun ipnsRecordSequence(
+        key: ByteArray,
+        raw: ByteArray,
+        now: Instant,
+        limits: DhtLimits = DhtLimits(),
+    ): Long? {
+        val publisher = parseIpnsKey(key) ?: return null
+        return IpnsRecordCodec.validate(key, raw, now, limits)?.takeIf { it.publisher == publisher }?.sequence
     }
 }

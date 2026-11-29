@@ -217,6 +217,10 @@ data class LookupClientStats(
     val batchItemsSent: Long = 0,
     /** Batches answered UNSUPPORTED_VERSION: the group went on as version-1 requests, without penalty. */
     val v1Fallbacks: Long = 0,
+    /** Wave Q18: IPNS answers older than the sequence the caller already holds (no penalty for the relay). */
+    val ipnsStale: Long = 0,
+    /** Wave Q18: IPNS attempts started at another relay because an earlier answer was older than known. */
+    val ipnsStaleCrossChecks: Long = 0,
 )
 
 /**
@@ -320,6 +324,19 @@ class OnionLookupClient internal constructor(
 
         /** Exits that refused this job for now (rate limit, timeout, too large, disabled): tried again elsewhere. */
         val avoidExits: MutableSet<Secp256k1PublicKey> = ConcurrentHashMap.newKeySet()
+
+        /** Wave Q18, IPNS only: the sequence the caller already holds; an answer below it is stale (-1: no minimum). */
+        @Volatile var minSequence: Long = -1L
+
+        /** Wave Q18: exits that answered with a stale record (not penalised, never mixed with the NOT_FOUND exits). */
+        val staleExits: MutableSet<Secp256k1PublicKey> = ConcurrentHashMap.newKeySet()
+
+        /** Wave Q18: stale answers received, and the valid stale record with the highest sequence among them. */
+        @Volatile var staleCount: Int = 0
+
+        @Volatile var bestStale: ByteArray? = null
+
+        @Volatile var bestStaleSequence: Long = -1L
     }
 
     /** A circuit that may carry further lookups of its [context]. Only the running job touches it. */
@@ -336,7 +353,7 @@ class OnionLookupClient internal constructor(
     }
 
     /** What an attempt says about the relay: [NONE] is no verdict (the cause was not the relay). */
-    private enum class Kind { NONE, FAILURE, UNSUPPORTED, MANIPULATION }
+    private enum class Kind { NONE, FAILURE, UNSUPPORTED, MANIPULATION, STALE }
 
     private class Backoff(
         val failures: Int,
@@ -428,6 +445,8 @@ class OnionLookupClient internal constructor(
     private val batchesSent = AtomicLong()
     private val batchItemsSent = AtomicLong()
     private val v1Fallbacks = AtomicLong()
+    private val ipnsStale = AtomicLong()
+    private val ipnsStaleCrossChecks = AtomicLong()
 
     fun statsForTest(): LookupClientStats =
         LookupClientStats(
@@ -451,6 +470,8 @@ class OnionLookupClient internal constructor(
             batchesSent = batchesSent.get(),
             batchItemsSent = batchItemsSent.get(),
             v1Fallbacks = v1Fallbacks.get(),
+            ipnsStale = ipnsStale.get(),
+            ipnsStaleCrossChecks = ipnsStaleCrossChecks.get(),
         )
 
     /** The counters of the node status (see [LookupStatusCounters]); never throws, contains no identities. */
@@ -505,11 +526,22 @@ class OnionLookupClient internal constructor(
     override fun resolveIpnsRecord(
         routingKey: ByteArray,
         timeout: Duration,
+    ): CompletableFuture<LookupResult> = resolveIpnsRecord(routingKey, timeout, -1L)
+
+    /**
+     * Wave Q18: like [resolveIpnsRecord], but an answer whose sequence is below [minSequence] (the caller holds a newer
+     * record) is stale: that relay is not penalised and the lookup goes on at another relay. When no relay delivers a
+     * fresh record the stale one with the highest sequence is returned as [LookupResult.Found]; the caller decides.
+     */
+    override fun resolveIpnsRecord(
+        routingKey: ByteArray,
+        timeout: Duration,
+        minSequence: Long,
     ): CompletableFuture<LookupResult> {
         if (!RemoteContentVerifier.isIpnsRoutingKey(routingKey)) {
             return done(LookupResult.Unavailable(LookupFailure.REFUSED))
         }
-        return submit(LookupOperation.GET_IPNS_RECORD, routingKey.copyOf(), timeout, LookupContext.IPNS)
+        return submit(LookupOperation.GET_IPNS_RECORD, routingKey.copyOf(), timeout, LookupContext.IPNS, minSequence)
     }
 
     private fun done(r: LookupResult): CompletableFuture<LookupResult> = CompletableFuture.completedFuture(r)
@@ -522,6 +554,7 @@ class OnionLookupClient internal constructor(
         key: ByteArray,
         timeout: Duration,
         context: LookupContext,
+        minSequence: Long = -1L,
     ): CompletableFuture<LookupResult> {
         requested.incrementAndGet()
         if (closed) {
@@ -549,9 +582,11 @@ class OnionLookupClient internal constructor(
                     deduplicated.incrementAndGet()
                     // the job runs as long as its most patient caller; each caller keeps its own timeout below
                     existing.deadlineMillis = maxOf(existing.deadlineMillis, now + timeout.inWholeMilliseconds)
+                    existing.minSequence = maxOf(existing.minSequence, minSequence)
                     existing
                 } else {
                     val j = Job(op, key, cacheKey, context, now + timeout.inWholeMilliseconds)
+                    j.minSequence = minSequence
                     byKey[cacheKey] = j
                     if (running == null) {
                         running = j
@@ -643,7 +678,10 @@ class OnionLookupClient internal constructor(
         job: Job,
         reason: LookupFailure,
     ): LookupResult =
-        if (job.notFoundCount > 0 && reason != LookupFailure.CLOSED) {
+        if (job.bestStale != null && reason != LookupFailure.CLOSED) {
+            // wave Q18: a valid but stale record beats nothing; the storage compares it with what it already holds
+            LookupResult.Found(checkNotNull(job.bestStale).copyOf())
+        } else if (job.notFoundCount > 0 && reason != LookupFailure.CLOSED) {
             LookupResult.NotFound(confirmed = false)
         } else {
             LookupResult.Unavailable(reason)
@@ -678,6 +716,7 @@ class OnionLookupClient internal constructor(
             warm != null &&
                 !warm.circuit.isClosed &&
                 warm.lastHop.identity !in job.excludedExits &&
+                warm.lastHop.identity !in job.staleExits &&
                 warm.lastHop.identity !in job.avoidExits &&
                 (backoff[warm.lastHop.identity]?.untilMillis ?: 0L) <= now
         if (warm != null && warmUsable) {
@@ -693,6 +732,7 @@ class OnionLookupClient internal constructor(
                     .filter {
                         (backoff[it.identity]?.untilMillis ?: 0L) <= now &&
                             it.identity !in job.excludedExits &&
+                            it.identity !in job.staleExits &&
                             it.identity !in job.avoidExits
                     }.distinctBy { it.identity }
                     .shuffled(random)
@@ -725,6 +765,7 @@ class OnionLookupClient internal constructor(
     ) {
         job.attemptsUsed++
         if (job.notFoundCount > 0) crossChecks.incrementAndGet()
+        if (job.staleCount > 0) ipnsStaleCrossChecks.incrementAndGet()
         circuitFuture
             .handle { rc, error ->
                 if (error != null || rc == null) {
@@ -774,6 +815,13 @@ class OnionLookupClient internal constructor(
                         job.notFoundCount++
                         job.excludedExits += relay.identity
                         when {
+                            // wave Q18: a relay already proved the name with a valid (stale) record - never a negative result
+                            job.bestStale != null ->
+                                if (job.attemptsUsed < config.maxAttempts && !closed) {
+                                    retry = true
+                                } else {
+                                    result = exhausted(job, LookupFailure.TIMEOUT)
+                                }
                             job.notFoundCount >= 2 -> result = LookupResult.NotFound(confirmed = true)
                             job.attemptsUsed < config.maxAttempts && !closed -> retry = true
                             else -> result = LookupResult.NotFound(confirmed = false)
@@ -789,7 +837,8 @@ class OnionLookupClient internal constructor(
             }
             is Attempt.Stop -> result = exhausted(job, a.reason)
             is Attempt.Next -> {
-                if (!closed && a.kind != Kind.NONE) penalise(relay.identity, a.kind)
+                if (!closed && a.kind != Kind.NONE && a.kind != Kind.STALE) penalise(relay.identity, a.kind)
+                if (a.kind == Kind.STALE) job.staleExits += relay.identity
                 job.lastReason = a.reason
                 if (job.attemptsUsed < config.maxAttempts &&
                     !closed
@@ -816,6 +865,7 @@ class OnionLookupClient internal constructor(
                 // no relay was involved: the attempt is given back and the same job tries again after a pause
                 job.attemptsUsed--
                 if (job.notFoundCount > 0) crossChecks.decrementAndGet()
+                if (job.staleCount > 0) ipnsStaleCrossChecks.decrementAndGet()
                 admissionPauses.incrementAndGet()
                 if (closed) {
                     finish(job, LookupResult.Unavailable(LookupFailure.CLOSED), outcome.keep)
@@ -871,7 +921,7 @@ class OnionLookupClient internal constructor(
                         unsupported,
                         now + config.manipulationBackoff.inWholeMilliseconds,
                     )
-                Kind.NONE -> old
+                Kind.NONE, Kind.STALE -> old
             }
         }
     }
@@ -1378,6 +1428,7 @@ class OnionLookupClient internal constructor(
         job: Job,
         content: ByteArray,
     ): Attempt {
+        var ipnsSequence = -1L
         val ok =
             when (job.op) {
                 LookupOperation.GET_BLOCK ->
@@ -1385,12 +1436,21 @@ class OnionLookupClient internal constructor(
                         .parseRawSha256Cid(job.key)
                         ?.let { RemoteContentVerifier.blockMatchesCid(it, content) } == true
                 LookupOperation.GET_IPNS_RECORD ->
-                    RemoteContentVerifier.ipnsRecordValid(
-                        job.key,
-                        content,
-                        clock.instant(),
-                    )
+                    RemoteContentVerifier.ipnsRecordSequence(job.key, content, clock.instant())?.also {
+                        ipnsSequence = it
+                    } != null
             }
+        if (ok && job.op == LookupOperation.GET_IPNS_RECORD && ipnsSequence < job.minSequence) {
+            // wave Q18: validly signed but older than what the caller holds: no penalty, another relay is asked
+            ipnsStale.incrementAndGet()
+            job.staleCount++
+            if (ipnsSequence > job.bestStaleSequence) {
+                job.bestStaleSequence = ipnsSequence
+                job.bestStale = content.copyOf()
+            }
+            logger.debug { "lookup answer is an older IPNS record than known" }
+            return Attempt.Next(Kind.STALE, LookupFailure.REFUSED)
+        }
         if (!ok) {
             manipulated.incrementAndGet()
             logger.debug { "lookup answer rejected: content does not verify" }

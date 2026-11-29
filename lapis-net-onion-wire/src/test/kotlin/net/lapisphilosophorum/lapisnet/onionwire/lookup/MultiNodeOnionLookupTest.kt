@@ -250,6 +250,61 @@ class MultiNodeOnionLookupTest :
             runtime.lookupClientForTest().openCircuits() shouldBe 0
         }
 
+        test("an IPNS update is seen through circuits and an older record is not taken back").config(
+            timeout = 300.seconds,
+        ) {
+            val refusedBefore = confinement.refusedDials
+            val holderKey = holder.identity.deriveLibp2pPrivKey()
+            // sequence 7 was resolved by the test before: the client's high-water mark is 7
+            holder.storage.publishIpnsValue(
+                holderKey,
+                "holder value 8".toByteArray(),
+                8,
+                Instant.now().plus(Duration.ofHours(1)),
+            )
+            var updated: net.lapisphilosophorum.lapisnet.storage.IpnsValue? = null
+            awaitTrue(Duration.ofSeconds(120)) {
+                updated = client.storage.resolveIpnsValue(holder.node.peerId, Duration.ofSeconds(60))
+                updated?.sequence == 8L
+            } shouldBe true
+            String(updated.shouldNotBeNull().value) shouldBe "holder value 8"
+
+            // every relay now serves the still valid sequence-7 record, as one that replays an old answer
+            val old =
+                TestIpnsPublisher(holderKey).record(
+                    "holder value".toByteArray(),
+                    sequence = 7,
+                    notValidAfter = Instant.now().plus(Duration.ofHours(1)),
+                )
+            val random = SecureRandom()
+            val lookup = runtime.lookupClientForTest()
+            val staleBefore = lookup.statsForTest().ipnsStale
+            try {
+                relays.forEach {
+                    it.wire.relayService!!.lookupAnswerOverrideForTest = { req ->
+                        net.lapisphilosophorum.lapisnet.onion.LookupResponseBody.encodeAnswer(
+                            req.requestId,
+                            net.lapisphilosophorum.lapisnet.onion.LookupStatus.FOUND,
+                            old,
+                            random,
+                        )
+                    }
+                }
+                val again =
+                    client.storage.resolveIpnsValue(holder.node.peerId, Duration.ofSeconds(120)).shouldNotBeNull()
+                again.sequence shouldBe 8L
+                String(again.value) shouldBe "holder value 8"
+                (lookup.statsForTest().ipnsStale > staleBefore) shouldBe true
+            } finally {
+                relays.forEach { it.wire.relayService!!.lookupAnswerOverrideForTest = null }
+            }
+            // no direct dial, the holder never saw the client, nothing left open
+            confinement.refusedDials shouldBe refusedBefore
+            holderSeesClient() shouldBe false
+            (clientRemotes() - guardPeers()).shouldBeEmpty()
+            lookup.openCircuits() shouldBe 0
+        }
+
         test("only older relays: the lookup ends unavailable without a direct dial, then another relay answers").config(
             timeout = 300.seconds,
         ) {

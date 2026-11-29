@@ -32,6 +32,17 @@ interface RemoteContentSource {
         timeout: Duration,
     ): ByteArray?
 
+    /**
+     * Wave Q18: like [resolveIpnsRecord], but the caller already holds a validated record with sequence [minSequence]
+     * and wants a fresher one: an implementation may ask a second relay when an answer is older (sequence below
+     * [minSequence]). Whatever is returned stays untrusted. The default ignores [minSequence].
+     */
+    fun resolveIpnsRecord(
+        name: ByteArray,
+        timeout: Duration,
+        minSequence: Long,
+    ): ByteArray? = resolveIpnsRecord(name, timeout)
+
     /** A block this source already fetched (never blocks); may schedule a background fetch. Default: none. */
     fun blockIfCached(cid: Cid): ByteArray? = null
 

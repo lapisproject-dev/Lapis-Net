@@ -129,6 +129,12 @@ class NabuStorage private constructor(
         java.util.concurrent.atomic
             .AtomicLong(0)
 
+    /** Wave Q18: newest validated record per publisher seen through the remote source; memory only, LOCAL_ONLY only. */
+    private val remoteIpnsHighWater = RemoteIpnsHighWater(wallClock = wallClock)
+    private val remoteIpnsRollbackRejectedCount =
+        java.util.concurrent.atomic
+            .AtomicLong(0)
+
     /** Throws [AnonymousStorageRefusedException] in [StorageNetworkMode.LOCAL_ONLY]. The message names no key. */
     private fun requireNetwork(operation: String) {
         if (networkMode == StorageNetworkMode.LOCAL_ONLY) {
@@ -971,13 +977,21 @@ class NabuStorage private constructor(
         timeout: Duration,
     ): IpnsValue? {
         val source = remote ?: return null
-        val raw = runCatching { source.resolveIpnsRecord(key.copyOf(), timeout) }.getOrNull() ?: return null
-        val record =
+        val known = remoteIpnsHighWater.current(publisher)
+        val raw =
+            runCatching { source.resolveIpnsRecord(key.copyOf(), timeout, known?.sequence ?: -1L) }.getOrNull()
+                ?: return null
+        val fresh =
             IpnsRecordCodec.validate(key, raw, wallClock(), limits)?.takeIf { it.publisher == publisher }
                 ?: run {
                     logger.debug { "remote content source returned an IPNS record that does not validate - dropped" }
                     return null
                 }
+        val record = remoteIpnsHighWater.offer(fresh)
+        if (record !== fresh && fresh.sequence < record.sequence) {
+            remoteIpnsRollbackRejectedCount.incrementAndGet()
+            logger.debug { "remote content source returned an older IPNS record than already seen - rejected" }
+        }
         return IpnsValue(record.publisher, record.value, record.sequence, record.notValidAfter, record.ttl)
     }
 
@@ -1065,10 +1079,16 @@ class NabuStorage private constructor(
     fun stop() {
         if (stopped.compareAndSet(false, true)) {
             stopSignal.complete(Unit)
+            remoteIpnsHighWater.clear()
             fetchExecutor.shutdown()
             rpcPool.shutdown()
         }
     }
+
+    /** Wave Q18: answers of a remote source older than a record already seen in this run, rejected (tests, status). */
+    internal val remoteIpnsRollbackRejected: Long get() = remoteIpnsRollbackRejectedCount.get()
+
+    internal fun remoteIpnsHighWaterSizeForTest(): Int = remoteIpnsHighWater.sizeForTest()
 
     /** How many inbound DHT requests [InboundDhtRequestPolicy] rejected (tests). */
     internal fun inboundRejectedCount(): Long = engine.rejectedInboundRequests

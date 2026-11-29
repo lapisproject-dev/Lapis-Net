@@ -42,10 +42,33 @@ private class HandBackend : LookupBackend {
         ipnsCalls.incrementAndGet()
         return CompletableFuture.completedFuture(ipnsAnswer)
     }
+
+    val minSequences = java.util.concurrent.CopyOnWriteArrayList<Long>()
+
+    override fun resolveIpnsRecord(
+        routingKey: ByteArray,
+        timeout: kotlin.time.Duration,
+        minSequence: Long,
+    ): CompletableFuture<LookupResult> {
+        minSequences += minSequence
+        return resolveIpnsRecord(routingKey, timeout)
+    }
 }
 
 class CircuitRemoteContentSourceTest :
     FunSpec({
+        test("wave Q18: the minimum sequence reaches the backend and an IPNS answer is never cached") {
+            val backend = HandBackend()
+            val source = CircuitRemoteContentSource(backend)
+            backend.ipnsAnswer = LookupResult.Found(byteArrayOf(7))
+            val key = TestIpnsPublisher().routingKey
+            source.resolveIpnsRecord(key, Duration.ofSeconds(1), 6L) shouldBe byteArrayOf(7)
+            source.resolveIpnsRecord(key, Duration.ofSeconds(1), 8L) shouldBe byteArrayOf(7)
+            source.resolveIpnsRecord(key, Duration.ofSeconds(1)) shouldBe byteArrayOf(7)
+            backend.minSequences.toList() shouldBe listOf(6L, 8L, -1L)
+            backend.ipnsCalls.get() shouldBe 3
+        }
+
         test("blockIfCached never blocks, schedules exactly one fetch per miss and answers from the cache afterwards") {
             val backend = HandBackend()
             val source = CircuitRemoteContentSource(backend)

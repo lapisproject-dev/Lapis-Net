@@ -6008,6 +6008,8 @@ Wave V0.10.0-J3 changed the client flow described above: `OnionLookupClient` no 
 
 Wave Q16 adds LOOKUP version 2 (batches of up to 8 keys of one operation; the client sends up to 4 timeline block lookups at once). `lapis-net-onion`: `LookupBatchRequestBody` and `LookupBatchResponseBody` (additive, version 1 byte-identical), `RelayAction.DeliverLookupBatch`, `OnionRelayLimits.lookupItemsPerCircuit`, `WindowCounter.tryAcquire(n)`. `lapis-net-onion-wire`: `OnionLookupService.onBatch`, `BatchAssembler` (`lookup/BatchAssembler.kt`), batch groups, retry list and the version-1 fallback in `OnionLookupClient`. The module graph and the persisted formats are unchanged. Details: `anonymity.adoc`, section "Batch lookups (wave Q16, LOOKUP version 2)".
 
+Wave Q18 (unreleased) adds a freshness guard for IPNS records through circuits and nothing else: `RemoteContentVerifier.ipnsRecordSequence` (the single validation path, `ipnsRecordValid` is built on it), the additive `RemoteContentSource.resolveIpnsRecord(name, timeout, minSequence)` (the default ignores the minimum; `DeferredRemoteContentSource` and `CircuitRemoteContentSource` pass it on), `RemoteIpnsHighWater` (in-memory, at most 256 publishers, only used in `LOCAL_ONLY`, cleared at `stop`), and in `OnionLookupClient` the attempt kind `STALE` (an answer below the minimum: no backoff, another exit, the newest stale record is returned when nobody has a fresh one) with the statistics `ipnsStale` and `ipnsStaleCrossChecks`. The module graph, the wire formats and the persisted formats are unchanged; no new production caller. See `anonymity.adoc`, "IPNS freshness through circuits".
+
 
 === Attachments over circuits (wave Q21, released in `v0.13.0`)
 

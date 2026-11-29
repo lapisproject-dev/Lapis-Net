@@ -32,6 +32,13 @@ internal interface LookupBackend {
         routingKey: ByteArray,
         timeout: kotlin.time.Duration,
     ): java.util.concurrent.CompletableFuture<LookupResult>
+
+    /** Wave Q18: an IPNS lookup that treats answers below [minSequence] as stale; the default ignores it (old fakes). */
+    fun resolveIpnsRecord(
+        routingKey: ByteArray,
+        timeout: kotlin.time.Duration,
+        minSequence: Long,
+    ): java.util.concurrent.CompletableFuture<LookupResult> = resolveIpnsRecord(routingKey, timeout)
 }
 
 /**
@@ -111,9 +118,16 @@ class CircuitRemoteContentSource internal constructor(
     override fun resolveIpnsRecord(
         name: ByteArray,
         timeout: Duration,
+    ): ByteArray? = resolveIpnsRecord(name, timeout, -1L)
+
+    override fun resolveIpnsRecord(
+        name: ByteArray,
+        timeout: Duration,
+        minSequence: Long,
     ): ByteArray? {
         if (closed) return null
-        val result = await(client.resolveIpnsRecord(name, timeout.toKotlinDuration()), timeout) ?: return null
+        val result =
+            await(client.resolveIpnsRecord(name, timeout.toKotlinDuration(), minSequence), timeout) ?: return null
         return (result as? LookupResult.Found)?.bytes
     }
 

@@ -33,6 +33,12 @@ class DeferredRemoteContentSource : RemoteContentSource {
         timeout: Duration,
     ): ByteArray? = target.get()?.resolveIpnsRecord(name, timeout)
 
+    override fun resolveIpnsRecord(
+        name: ByteArray,
+        timeout: Duration,
+        minSequence: Long,
+    ): ByteArray? = target.get()?.resolveIpnsRecord(name, timeout, minSequence)
+
     override fun blockIfCached(cid: Cid): ByteArray? = target.get()?.blockIfCached(cid)
 
     override fun blockState(

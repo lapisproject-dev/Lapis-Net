@@ -1490,8 +1490,8 @@ Wave J3 connects the lookups of J2 to their consumers, raises the throughput for
 
 . *Post bodies are not announced in the DHT* (Q20). `PostAnnouncementGossip` carries the body in the gossip message; `NabuStorage.put` does not call `provide`, and the only `provide` calls in production code are the rendezvous keys of `DirectoryDht`. The relay side (`fetchTransient`) finds content only through `lookupProviders`, so without a provider record a lookup ends `NOT_FOUND`. A timeline lookup through circuits therefore finds a body in the real network only where a node `provide`s it; the multi-node tests call `provide` explicitly. J3 builds the consumer and adds no `provide` (that would mean DHT load and visible holder sets, a separate wave). _Superseded by wave Q20 (released in `v0.13.0`): nodes in normal mode now announce the newest post bodies they hold; see <<post-body-provides>>._
 . *The mailbox poller does not run in anonymity mode* (Q21). `DmSessionManager` returns without `DmProtocol` and without a poller when the mode is on; mailbox blobs, DM and mail bodies travel in-band over circuits. The only content consumers left are the attachment paths (`MailApi`, `DmApi`), which answer `attachments-unavailable-anonymous`; attachments can be larger than the largest lookup answer (131,066 bytes) and are not provided either. J3 wires no MAILBOX consumer; the context exists in the client and is tested. _Superseded by wave Q21 (released in `v0.13.0`): attachments are fetched from the sender's onion service; the MAILBOX lookup is wired only as a last resort, see <<attachments-over-circuits>>._
-. *No IPNS consumer runs in anonymity mode* (Q18). `NabuStorage.resolveIpnsValue` in LOCAL_ONLY already goes through the circuit source (J2), but `DirectoryDht` is attached only with the DHT fallback, which is off in this mode, and no `OnionServiceDht` is published. Wiring directory reads (prekey bundles, peer records) through `GET_IPNS_RECORD` would tell the exit relay "someone wants to reach node X" (not who asks); that needs a decision and is not built.
-. *Rendezvous records are provider keys* (`MessagingRendezvous`, `OnionRelayRendezvous`, FIND_PROVIDERS) and can not be reached with LOOKUP version 1. They stay unreachable (Q18).
+. *No IPNS consumer runs in anonymity mode* (Q18). _Wave Q18: the resolution is freshness-guarded, still no production consumer (Q18-A)._ `NabuStorage.resolveIpnsValue` in LOCAL_ONLY already goes through the circuit source (J2), but `DirectoryDht` is attached only with the DHT fallback, which is off in this mode, and no `OnionServiceDht` is published. Wiring directory reads (prekey bundles, peer records) through `GET_IPNS_RECORD` would tell the exit relay "someone wants to reach node X" (not who asks); that needs a decision and is not built.
+. *Rendezvous records are provider keys* (`MessagingRendezvous`, `OnionRelayRendezvous`, FIND_PROVIDERS) and can not be reached with LOOKUP version 1. They stay unreachable (Q18). _Wave Q18 keeps them unreachable on purpose: the inbox rendezvous key is derived from the recipient's public identity, so a FIND_PROVIDERS request would tell the exit relay that the recipient is online now (Q18-D)._
 
 *Contexts.* `OnionLookupClient` knows three contexts (`LookupContext`): `TIMELINE`, `MAILBOX` and `IPNS`. A circuit only ever carries lookups of one context. Identical keys are merged only within a context, and the negative cache is kept per context, so two consumers never share a circuit or an answer. A blocking `CircuitRemoteContentSource.fetchBlock` is a `MAILBOX` lookup (no production caller in J3; since wave Q21 the last-resort attachment fallback), an IPNS record always an `IPNS` one, the background lookups of the timeline are `TIMELINE` lookups.
 
@@ -1586,7 +1586,7 @@ sequenceDiagram(name = "LOOKUP version 2 batch with version 1 fallback") {
 * Verified on loopback only (unit tests, multi-node tests with a relay of 0.13.0 behaviour and a relay without the lookup role); no real network, no pilot measurement of the limits.
 * The throughput stays at 8 lookups per minute with the defaults; a higher key budget per circuit would raise it and the linkability together.
 * Single lookups stay version 1, so the fingerprint only appears for groups; two code paths have to be kept.
-* IPNS batches are supported by the wire format and the relay but not used by any client (the IPNS consumer is open, Q18).
+* IPNS batches are supported by the wire format and the relay but not used by any client (the IPNS consumer is open, Q18-A).
 * No external cryptographic or anonymity review has taken place.
 
 *Decisions (Q16-A to Q16-F), each implemented with the conservative variant and open for the user to change:*
@@ -1611,13 +1611,79 @@ Still open:
 . Inbox rendezvous records and relay provider records can not be reached (LOOKUP has no FIND_PROVIDERS).
 . Content with a single holder: an attacker who fetched it beforehand through both relays a client then chooses gets the client's lookup denied (`TIMEOUT` while the found marks last, `Unavailable` at the client, nothing cached); after the marks expire, `NOT_FOUND` from both relays, which the client then caches as confirmed for 10 minutes.
 . Up to 4 timeline lookups on one circuit are linkable for the exit relay (it sees which posts one unknown client asked for within a few minutes).
-. One relay can serve an older, still valid IPNS record.
+. One relay can serve an older, still valid IPNS record, but only for the first lookup of a name in a run or when two relays collude; an older answer after a newer one was seen is rejected and asked at a second relay (wave Q18, <<ipns-freshness>>).
 . The guards see the address, online times and topics.
 . The bootstrap peers see the address at every start.
 . Post bodies are announced in the DHT only by nodes in normal mode with `--provide-post-bodies=true` (the default), each for at most the 256 newest bodies it holds, re-announced hourly (wave Q20, <<post-body-provides>>); a body that no such node holds is found only if a lookup happens to ask a holder.
 . Attachments are fetched from the sender's onion service while the sender is online, at most 4,193,984 bytes per blob (wave Q21, <<attachments-over-circuits>>; wave Q21-F, unreleased: a forward fetches first and seals again, <<forwarding-attachments>>): the sender learns that a key holder fetches at time T; a fetch that falls back to a MAILBOX lookup shows the exit relay the CID of the encrypted blob and the time.
-. No production IPNS consumer in anonymity mode (Q18).
+. No production IPNS consumer in anonymity mode (Q18-A, decision pending).
 . No external review has taken place.
+
+[[ipns-freshness]]
+== IPNS freshness through circuits (wave Q18, unreleased)
+
+*Status:* implemented, unreleased; anonymity mode stays experimental and off by default. No new wire operation, no change of the wire format, no persisted format, no production caller: this wave only makes an IPNS resolution through circuits safer against replay of an older record. Verified on loopback only, never over a real network; no external cryptographic or anonymity review has taken place.
+
+*What existed.* `GET_IPNS_RECORD` (operation 2, versions 1 and 2) is served by LOOKUP relays, and the client already verified every record completely (signature, name, canonical encoding, expiry) with `RemoteContentVerifier`. What was missing is a notion of freshness: a single exit relay could serve any older, still valid record (at most 7 days old, `DhtLimits.maxRecordValidity`) and the client had nothing to compare it with.
+
+*What Q18 adds.*
+
+. `RemoteContentVerifier.ipnsRecordSequence` returns the sequence of a completely valid record (`ipnsRecordValid` is built on it, one validation path).
+. A `NabuStorage` in `LOCAL_ONLY` mode keeps a *high-water mark* in memory (`RemoteIpnsHighWater`): the newest validated record per publisher it saw through the remote source (at most 256 publishers, least recently used dropped, expired entries removed). It is never persisted: a file would be a list of the contacts the user looked up.
+. `RemoteContentSource.resolveIpnsRecord(name, timeout, minSequence)` (additive; the default ignores the minimum) hands the known sequence to the source. `OnionLookupClient` treats a record below it as *stale*: the relay is not penalised (an honest relay can only reach older DHT peers), the lookup goes on at another exit through a new circuit, and when no relay has a fresh record the stale one with the highest sequence is returned, so the storage decides. The stale answers never enter the negative cache.
+. The storage compares the answer with its mark: an older record than the mark is replaced by the mark and counted (`remoteIpnsRollbackRejected`); the same record is no rollback; the same sequence with a later expiry counts as newer.
+. Requests for one name that are merged in the client keep the highest minimum sequence. IPNS lookups stay unbatched, one circuit per request.
+
+[kuml, ipns-freshness-sequence, svg]
+----
+import dev.kuml.core.dsl.sequenceDiagram
+
+sequenceDiagram(name = "IPNS freshness through circuits") {
+    val storage = lifeline(name = "Storage (high-water mark)")
+    val client = lifeline(name = "Lookup client")
+    val relayA = lifeline(name = "Exit relay A")
+    val relayB = lifeline(name = "Exit relay B")
+
+    message(from = storage, to = client, label = "resolve name, minSequence = mark")
+    message(from = client, to = relayA, label = "GET_IPNS_RECORD (new circuit)")
+    reply(from = relayA, to = client, label = "valid record, sequence below the mark (stale, no penalty)")
+    message(from = client, to = relayB, label = "GET_IPNS_RECORD (new circuit, other exit)")
+    reply(from = relayB, to = client, label = "valid record, newer sequence")
+    reply(from = client, to = storage, label = "newer record")
+    message(from = storage, to = storage, label = "offer to the mark, keep the newer")
+}
+----
+
+*Anonymity assessment.*
+
+* *What the exit relay sees:* the IPNS name (an Ed25519 key, so with a known mapping the node or service address), and the time. Not who asks.
+* *Linkability:* IPNS gets one circuit per request, so no two names are linked on one circuit. Over time requests can only be correlated by timing, and the relay is a random exit, so one relay sees a fraction. New in Q18: after a stale answer a second exit learns the same name, so a name goes to at most two relays, as with the `NOT_FOUND` cross-check. The first relay may also infer from the second request that the client knew a newer record.
+* *Rollback and replay:* protected only inside one run and only after this node saw a newer record in this run. The first lookup after a start is not protected: one relay can serve a record up to 7 days old. A `FOUND` is not cross-checked (Q18-B). Two colluding relays, or an eclipse on the DHT side of the relay, are not detected.
+* *Withholding:* a `NOT_FOUND` is cross-checked at a second relay (wave Q17; this wave adds a test that shows it holds for IPNS). A relay can delay or end an answer with `TIMEOUT`; the lookup goes on at the next relay.
+* *Timing oracle:* the negative cache times per context (10 minutes confirmed, 2 minutes unconfirmed) are unchanged.
+* *Wire compatibility:* unchanged. A relay of `v0.12.0` destroys the LOOKUP circuit (legacy backoff as before); `v0.13.0` serves versions 1 and 2. There is no capability flag (Q4).
+* *Limits per request (provisional, not measured in a pilot):* one key per IPNS request and circuit; at most two relays per lookup; a record of at most 10,240 bytes (`IPNS_RECORD_HARD_LIMIT`); answers in the existing size classes 2, 8 and 32 KiB, `NOT_FOUND` and refusals in the smallest class; 256 names in the high-water mark.
+* *Padding:* unchanged. The size class of the answer tells the guard the rough size of the record, as before.
+* A record that expired less than `maxClockSkew` (5 minutes) ago still validates (measured and pinned by a test), so a relay with a slightly different clock is not punished as a manipulator. A record that expired by more is a manipulation and costs the relay the 24-hour backoff; whether such a record should count as stale instead is open (see below).
+
+*Honest limits.* Verified on loopback only. The mark lives in memory, so every start begins unprotected. No external review.
+
+*Decisions awaiting the user (conservative variants implemented):*
+
+* *Q18-A, production consumer:* none is wired (default). Options: (b) `OnionServiceDht` through LOOKUP for a missing hidden-service descriptor, which only helps once descriptors are published in the DHT and needs an IPNS put through circuits (a wave of its own); (c) a `DirectoryDht` catch-up of the contacts so that outbox entries of senders in normal mode arrive. Each option tells the exit relay that someone wants to reach node X (not who).
+* *Q18-B, freshness check of every `FOUND`:* not done (default). A second relay for every `FOUND` would also expose a rollback at the first lookup, but the name would go to two exits and the IPNS throughput would halve (budget of two builds per minute).
+* *Q18-C, `NOT_FOUND` with a known record:* returns nothing (default). Returning the known record would be a positive cache, which contradicts "IPNS records are never cached".
+* *Q18-D, FIND_PROVIDERS:* not built. The inbox rendezvous key is derived from the recipient's public identity (`MessagingRendezvous.cidFor`), so any exit that knows the identity reads "the mailbox of Y is queried now" from the request, which is almost always Y itself, and provider records do not verify themselves (eclipse risk). The relay rendezvous key is fixed (small leak) but not needed, because relays arrive as gossiped descriptors. Recommendation: do not build.
+* *Q18-E, persistence of the mark across restarts:* not done. A file would record which names the user looked up. Consequence: the first lookup per name after a start is unprotected.
+* *Follow-up question:* should a record that expired by slightly more than the clock skew count as stale instead of manipulated?
+
+=== Leak inventory after wave Q18
+
+Closed or narrowed: an older IPNS record after a newer one was seen in the same run is rejected and asked at a second relay. Unchanged or new:
+
+. The first lookup of a name in a run, and a replay by two colluding relays, are not protected.
+. A name is shown to at most two exit relays when the first answer was stale.
+. No production IPNS consumer in anonymity mode (Q18-A); rendezvous records stay unreachable (Q18-D).
 
 [[forwarding-attachments]]
 == Forwarding attachments (wave Q21-F, unreleased)
@@ -1774,7 +1840,7 @@ Each is implemented with the conservative variant. Q15, Q17, Q19, Q20 and Q21 (d
 * *Q15, circuit reuse* (*confirmed by the user (2026-11-22)*): up to 4 requests per timeline circuit, reuse at most 10 minutes (minus the answer and build timeouts), no idle hold, contexts separated; this deviates from the confirmed Q8 ("1 by the client"). The governor is unchanged (1 open, 2 builds per minute). Switching back to one request per circuit is one constant (`requestsPerCircuitTimeline = 1`).
 * *Q16, no batch operation:* not in J3. _Implemented in wave Q16 as LOOKUP version 2 (<<lookup-batch>>), without new size classes and without a negotiation round trip._
 * *Q17, NOT_FOUND cross-check* (*confirmed by the user (2026-11-22)*): through a second relay; unconfirmed results are cached for 2 minutes; no penalty for a contradicted `NOT_FOUND`; no positive cache at the relay.
-* *Q18, rendezvous and IPNS* (deferred): rendezvous records stay unreachable, no new LOOKUP operation; no IPNS consumer is wired in anonymity mode (directory reads through circuits would show the exit that someone wants to reach node X).
+* *Q18, rendezvous and IPNS* (split in Q18-A to Q18-E, see <<ipns-freshness>>; implemented: the freshness guard; open: A to E): rendezvous records stay unreachable, no new LOOKUP operation; no IPNS consumer is wired in anonymity mode (directory reads through circuits would show the exit that someone wants to reach node X).
 * *Q19, wording* (*confirmed by the user (2026-11-22)*): the final warning text and the four timeline states deviate from the design draft for honesty ("mail and names are fetched" would be false; "not found" only when two relays agreed).
 * *Q20, provide post bodies:* implemented in wave Q20 (released in `v0.13.0`), *decision confirmed by the user (2026-11-22)*: nodes in normal mode `provide` the newest (at most 256) post bodies they hold, own and received alike, re-announced hourly; switch `--provide-post-bodies` (default `true`, `--provide-post-bodies=false` switches it off; always off in anonymity mode). Open points F1 to F6 in <<post-body-provides>> remain open.
 * *Q21, attachments:* implemented in wave Q21 (released in `v0.13.0`); the detailed design (Q21-A to Q21-I) is confirmed by the user (2026-11-22). Attachments are fetched from the sender's onion service, the MAILBOX lookup is only the last resort; see <<attachments-over-circuits>>. (Before Q21: no attachment consumer in anonymity mode.)
@@ -1790,7 +1856,7 @@ See the table under <<known-leaks>> (numbers 9 to 28). Update of the D-row table
 === Honest limits of wave J2
 
 * The exit relay of a lookup learns the CID or IPNS name and the time of the query (not the client's address); the relay's own DHT and Bitswap queries show the relay, with its address, as the asker to providers and DHT peers.
-* A single relay can deny an answer (`NOT_FOUND`) or serve an older but valid IPNS record; the client can not tell. `NOT_FOUND` is not cross-checked with a second relay (the budget of two builds per minute); freshness of IPNS records is not provable.
+* A single relay can deny an answer (`NOT_FOUND`) or serve an older but valid IPNS record; the client can not tell. `NOT_FOUND` is not cross-checked with a second relay (the budget of two builds per minute); freshness of IPNS records is not provable. _Superseded in part by wave Q18: `NOT_FOUND` is cross-checked since Q17, and an older IPNS record is rejected once a newer one was seen in the same run (<<ipns-freshness>>); the first lookup of a name stays unprotected._
 * The negative cache and the attempt limit are a timing oracle for "someone asked this key recently" (row 27); the minimum answer delay narrows it only.
 * About two lookups per minute per client. Before fix wave F6 a holder never resent a block to a relay it already sent it to (Nabu's responder keeps no expiry for that), so a relay could serve a block held by a single holder about once. Since F6 the holder resends within bounds (one re-send per relay and block per 5 s, a per-peer and a global bucket); a relay whose holder is at that limit, or offline, still misses: such lookups end `TIMEOUT` while the found mark lasts, and the client asks its next relay. Once the mark has expired without lookups, such a miss counts again and can end `NOT_FOUND` (negatively cached for 5 minutes). The global re-send bucket of a holder can be emptied by about 20 identities; re-sends of that holder are then denied for every relay until it refills (first sends are not affected). A positive cache is ruled out above.
 * Older relays destroy a lookup circuit; middle relays then count that against them (row 28). There is no capability flag in the descriptor. The client recognises such a relay only by time and state (the destroy reason is not passed up): a DESTROY from the network within 1.5 s of the request and before the first answer fragment puts the exit relay on the 30-minute backoff, so a middle relay that goes down in that window is still misread as an older exit relay. A later DESTROY counts as a plain failure (30-second backoff); a broken guard link, a local close and the end of the caller's deadline give no verdict about the exit relay. The client believes a `NOT_FOUND` of the first relay and caches it for 10 minutes; a lying exit relay can therefore still hide one key from one client for that time (cross-checking a `NOT_FOUND` at a second relay is left to wave J3). It can no longer end a lookup with other answers: `MALFORMED` for a key the client checked itself is a provable lie (24-hour manipulation backoff, the next relay is asked), and `TOO_LARGE` moves on to the next relay with the 30-second failure backoff.
