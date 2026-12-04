@@ -56,7 +56,11 @@ private class WarmMailSink : MailboxPublishSink {
 class WarmCircuitUsageTest :
     FunSpec({
         val all = ArrayList<WireTestNode>()
-        afterSpec { all.forEach { it.close() } }
+        val failedWarmBuilds = AtomicInteger()
+        afterSpec {
+            println("warm circuit fixture: $failedWarmBuilds failed build attempt(s)")
+            all.forEach { it.close() }
+        }
 
         fun now() = Clock.systemUTC().millis() / 1000
 
@@ -68,6 +72,22 @@ class WarmCircuitUsageTest :
         val receiver = WireTestNode(relay = false).also { all += it }
         val sender = WireTestNode(relay = false).also { all += it }
         val meshed = relays + extra
+
+        /** Sum of the relays' coarse diagnostic counters (enum names and numbers only). */
+        fun relayDiagnostics(): Map<String, Int> {
+            val total = sortedMapOf<String, Int>()
+
+            fun add(
+                prefix: String,
+                counts: Map<out Enum<*>, Int>,
+            ) = counts.forEach { (k, v) -> total.merge("$prefix.${k.name}", v, Int::plus) }
+            meshed.forEach {
+                add("close", it.wire.linksForTest().closeCountsForTest())
+                add("extend", it.wire.relayService!!.extendOutcomesForTest())
+                add("internalTeardown", it.wire.relayService!!.internalTeardownsByLinkCauseForTest())
+            }
+            return total
+        }
         for (i in meshed.indices) for (j in i + 1 until meshed.size) meshed[i].connectTo(meshed[j])
         meshed.forEach {
             receiver.connectTo(it)
@@ -91,18 +111,30 @@ class WarmCircuitUsageTest :
                     .filter { it != lastIdx }
                     .take(2)
                     .map { descriptors[it] } + descriptors[lastIdx]
-            // Building the warm circuit is only the fixture of these tests. Under the load of a full parallel
-            // build an extend can be torn down with INTERNAL (seen twice in full `check` runs, never in
-            // isolation), so a failed build is retried; the behaviour under test starts after it.
+            // Building the warm circuit is only the fixture of these tests; the behaviour under test starts after it.
+            // A relay has torn down such a build with INTERNAL in full parallel `check` runs. The cause is not proven,
+            // so a failed build is retried and the relays' diagnostic counters are printed to tell why it failed.
             var attempt = 0
             val circuit =
                 generateSequence {
                     attempt++
+                    val before = relayDiagnostics()
+                    val started = System.currentTimeMillis()
                     runCatching {
                         sender.wire
                             .circuitFactory()
                             .build(path, 20.seconds)
                             .get(60, TimeUnit.SECONDS)
+                    }.onFailure { e ->
+                        failedWarmBuilds.incrementAndGet()
+                        val delta =
+                            relayDiagnostics()
+                                .mapValues { (k, v) -> v - (before[k] ?: 0) }
+                                .filterValues { it != 0 }
+                        println(
+                            "warm build attempt $attempt failed after " +
+                                "${System.currentTimeMillis() - started} ms: ${e.message}; relay counters: $delta",
+                        )
                     }.also { if (it.isFailure && attempt >= 3) throw it.exceptionOrNull()!! }
                 }.first { it.isSuccess }.getOrThrow()
             return WarmCircuitPool.Prebuilt(circuit, descriptors[lastIdx], System.currentTimeMillis())
@@ -124,7 +156,8 @@ class WarmCircuitUsageTest :
         test("descriptors converge") {
             descriptors = meshed.map { it.wire.currentDescriptor()!! }
             awaitTrue(java.time.Duration.ofSeconds(90)) {
-                (listOf(sender, receiver)).all { n ->
+                // the relays too: an extend needs the descriptor of its target at the extending relay
+                (listOf(sender, receiver) + meshed).all { n ->
                     descriptors.all { d -> n.wire.descriptors.current(d.identity, now()) != null }
                 }
             } shouldBe true

@@ -37,4 +37,6 @@ dependencies {
 // providers.gradleProperty keeps the task configuration-cache compatible.
 tasks.test {
     systemProperty("lapis.sybil.full", providers.gradleProperty("lapisSybilFull").getOrElse("false"))
+    // WarmCircuitBuildStressTest (investigation of INTERNAL during circuit builds) runs only with -PlapisWarmStress=true.
+    systemProperty("lapis.warm.stress", providers.gradleProperty("lapisWarmStress").getOrElse("false"))
 }

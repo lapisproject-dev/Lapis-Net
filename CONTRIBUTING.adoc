@@ -50,3 +50,6 @@ Never make such a test pass by retrying it or by loosening what it asserts; find
 
 See link:docs/architecture.adoc[docs/architecture.adoc] and link:docs/roadmap.adoc[docs/roadmap.adoc] for more.
 
+== Shared build machines
+
+If other build sessions on the same machine may stop Gradle or Kotlin daemons ("Gradle build daemon disappeared unexpectedly"), run builds with `scripts/gradle-isolated.sh clean check`. The build then runs without a process named like a daemon. It is slower to start than a daemon build.

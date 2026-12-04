@@ -114,6 +114,7 @@ class OnionWireLoggingHygieneTest :
                     }
                 ) shouldBe
                     true
+                own.any { it.formattedMessage.startsWith("extend failed: ") } shouldBe true
             } finally {
                 root.detachAppender(appender)
                 root.level = oldLevel

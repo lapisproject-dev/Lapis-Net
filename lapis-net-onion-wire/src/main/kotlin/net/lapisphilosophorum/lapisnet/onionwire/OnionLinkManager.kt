@@ -28,6 +28,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 private val logger = KotlinLogging.logger {}
 
@@ -86,6 +87,35 @@ internal class PeerLinkCounter<K : Any> {
     fun size(): Int = counts.size
 }
 
+/** Why a link ended. Coarse enum for diagnostics: counted and logged, never combined with a peer or link id. */
+internal enum class LinkCloseCause {
+    HANDSHAKE_TIMEOUT,
+    IDLE_WITHOUT_CIRCUIT,
+    CELL_RATE,
+    MALFORMED_CELL,
+    HANDLER_FAILED,
+    WRITE_OVERFLOW,
+    EGRESS_OVERFLOW,
+    WRITE_FAILED,
+    TRANSPORT_ERROR,
+    TIE_BREAK,
+    ATTACH_FAILED,
+    ADMISSION_RACE,
+    MANAGER_CLOSED,
+    LOCAL_CLOSE,
+
+    /** The channel became inactive without a local cause (this includes the incomplete-cell timeout of the decoder). */
+    REMOTE_END,
+}
+
+/** Facts about an ended link that are safe to log. */
+internal data class LinkCloseInfo(
+    val cause: LinkCloseCause,
+    val inbound: Boolean,
+    val ageMillis: Long,
+    val idleMillis: Long,
+)
+
 /** One open link (a libp2p stream to a neighbour). The remote [peer] comes from the Noise-authenticated connection,
  * never from payload data. It is internal bookkeeping and must never reach a log. */
 internal class OnionLink(
@@ -108,8 +138,25 @@ internal class OnionLink(
     @Volatile var lastUsefulMillis: Long = 0
     val ended = AtomicBoolean(false)
 
-    /** Set (once) as soon as this link's id may have been given to a caller; a link claimed this way is never closed by the dial tie-break. */
-    val handedOut = AtomicBoolean(false)
+    @Volatile var createdMillis: Long = 0
+
+    /** Set once, by whoever ends the link first. */
+    val closeCause = AtomicReference<LinkCloseCause?>(null)
+
+    private val handOff = AtomicReference(HandOff.FREE)
+
+    /**
+     * Marks the id as given to a caller; a link claimed this way is never closed by the dial tie-break. `false` if the
+     * tie-break already retired the link (it is about to be closed and must not be reported as usable).
+     */
+    fun claim(): Boolean = handOff.compareAndSet(HandOff.FREE, HandOff.CLAIMED) || handOff.get() == HandOff.CLAIMED
+
+    /** The tie-break's side of [claim]: `true` only if the link was never handed out; it can then never be claimed. */
+    fun retire(): Boolean = handOff.compareAndSet(HandOff.FREE, HandOff.RETIRED)
+
+    val retired: Boolean get() = handOff.get() == HandOff.RETIRED
+
+    private enum class HandOff { FREE, CLAIMED, RETIRED }
 
     fun attach(c: ChannelHandlerContext) {
         ctx = c
@@ -145,7 +192,12 @@ internal class OnionLinkManager(
     private val sinks = CopyOnWriteArrayList<CellSink>()
     private val closedFlag = AtomicBoolean(false)
 
-    private val closedSinks = CopyOnWriteArrayList<(LinkId) -> Unit>()
+    private val closedSinks = CopyOnWriteArrayList<(LinkId, LinkCloseInfo) -> Unit>()
+
+    /** Bounded by the enum. */
+    private val closeCounts = ConcurrentHashMap<LinkCloseCause, AtomicInteger>()
+
+    internal fun closeCountsForTest(): Map<LinkCloseCause, Int> = closeCounts.mapValues { it.value.get() }
 
     /** Tells whether the relay holds circuits on a link; set by the relay service. Without it, no link counts as busy. */
     @Volatile var hasCircuits: (LinkId) -> Boolean = { false }
@@ -190,6 +242,9 @@ internal class OnionLinkManager(
      */
     @Volatile internal var beforeDialForTest: ((PeerId) -> Unit)? = null
 
+    /** Test seam (null in production): runs after a link was picked for a caller and before it is handed out. */
+    @Volatile internal var beforeHandOutForTest: ((OnionLink) -> Unit)? = null
+
     val protocolHandler = OnionProtocolHandler(this, config)
     val binding = OnionProtocolBinding(protocolHandler)
 
@@ -202,6 +257,11 @@ internal class OnionLinkManager(
     }
 
     fun addClosedSink(sink: (LinkId) -> Unit) {
+        closedSinks += { id: LinkId, _: LinkCloseInfo -> sink(id) }
+    }
+
+    /** Like [addClosedSink], with the cause of the closing. */
+    internal fun addClosedInfoSink(sink: (LinkId, LinkCloseInfo) -> Unit) {
         closedSinks += sink
     }
 
@@ -278,10 +338,11 @@ internal class OnionLinkManager(
             id = LinkId(random.nextLong())
             link = OnionLink(id, peer, inbound, stream, CellRateLimiter(config.cellsPerSecondPerLink, clock))
             link.lastUsefulMillis = clock.millis()
+            link.createdMillis = link.lastUsefulMillis
         } while (id.value == 0L || links.putIfAbsent(id.value, link) != null)
         if (closedFlag.get()) {
             // close() raced with admission and may have missed this link
-            close(id)
+            close(id, LinkCloseCause.ADMISSION_RACE)
             return null
         }
         if (inbound) {
@@ -289,7 +350,7 @@ internal class OnionLinkManager(
             schedule(deadline) {
                 if (!link.sawCell) {
                     logger.debug { "inbound onion link closed: no cell within the handshake window" }
-                    close(link.id)
+                    close(link.id, LinkCloseCause.HANDSHAKE_TIMEOUT)
                 }
             }
             scheduleIdleCheck(link)
@@ -305,7 +366,7 @@ internal class OnionLinkManager(
             val idleFor = clock.millis() - link.lastUsefulMillis
             if (!hasCircuits(link.id) && idleFor >= timeout) {
                 logger.debug { "inbound onion link closed: no circuit and no useful cell" }
-                close(link.id)
+                close(link.id, LinkCloseCause.IDLE_WITHOUT_CIRCUIT)
             } else {
                 scheduleIdleCheck(link)
             }
@@ -323,7 +384,7 @@ internal class OnionLinkManager(
         link.sawCell = true
         if (!link.rate.tryAcquire()) {
             logger.debug { "onion link closed: cell rate limit" }
-            close(link.id)
+            close(link.id, LinkCloseCause.CELL_RATE)
             return
         }
         val cell =
@@ -331,7 +392,7 @@ internal class OnionLinkManager(
                 CellCodec.decode(bytes)
             } catch (e: CellFormatException) {
                 logger.debug { "onion link closed: malformed cell" }
-                close(link.id)
+                close(link.id, LinkCloseCause.MALFORMED_CELL)
                 return
             }
         // Activity = a cell for a circuit that exists (checked before processing, DESTROY removes it) or an accepted CREATE
@@ -347,7 +408,7 @@ internal class OnionLinkManager(
             }
         } catch (e: RuntimeException) {
             logger.debug { "onion cell handler failed: ${e.javaClass.simpleName}" }
-            close(link.id)
+            close(link.id, LinkCloseCause.HANDLER_FAILED)
         }
     }
 
@@ -380,7 +441,7 @@ internal class OnionLinkManager(
         val shaper = egress ?: return writeNow(linkId, cell)
         if (shaper.enqueue(linkId, cell)) return true
         logger.debug { "onion link closed: egress queue overflow" }
-        close(linkId)
+        close(linkId, LinkCloseCause.EGRESS_OVERFLOW)
         return false
     }
 
@@ -395,7 +456,7 @@ internal class OnionLinkManager(
         if (link.pending.incrementAndGet() > config.maxQueuedCellsPerLink) {
             link.pending.decrementAndGet()
             logger.debug { "onion link closed: write queue overflow" }
-            close(linkId)
+            close(linkId, LinkCloseCause.WRITE_OVERFLOW)
             return false
         }
         egressTapForTest?.invoke(linkId, cell)
@@ -403,7 +464,7 @@ internal class OnionLinkManager(
             .writeAndFlush(Unpooled.wrappedBuffer(CellCodec.encode(cell)))
             .addListener {
                 link.pending.decrementAndGet()
-                if (!it.isSuccess) close(linkId)
+                if (!it.isSuccess) close(linkId, LinkCloseCause.WRITE_FAILED)
             }
         return true
     }
@@ -418,8 +479,14 @@ internal class OnionLinkManager(
         return true
     }
 
-    fun close(linkId: LinkId) {
+    fun close(linkId: LinkId) = close(linkId, LinkCloseCause.LOCAL_CLOSE)
+
+    internal fun close(
+        linkId: LinkId,
+        cause: LinkCloseCause,
+    ) {
         val link = links[linkId.value] ?: return
+        link.closeCause.compareAndSet(null, cause)
         linkEnded(link)
         runCatching { link.stream.reset() }
     }
@@ -427,6 +494,11 @@ internal class OnionLinkManager(
     /** Idempotent cleanup of all bookkeeping of [link] and notification of the relay. */
     fun linkEnded(link: OnionLink) {
         if (!link.ended.compareAndSet(false, true)) return
+        link.closeCause.compareAndSet(null, LinkCloseCause.REMOTE_END)
+        val cause = link.closeCause.get() ?: LinkCloseCause.REMOTE_END
+        closeCounts.computeIfAbsent(cause) { AtomicInteger() }.incrementAndGet()
+        val now = clock.millis()
+        val info = LinkCloseInfo(cause, link.inbound, now - link.createdMillis, now - link.lastUsefulMillis)
         egress?.linkClosed(link.id)
         links.remove(link.id.value, link)
         slots.decrementAndGet()
@@ -437,7 +509,7 @@ internal class OnionLinkManager(
         link.ready.completeExceptionally(IllegalStateException("link closed"))
         for (sink in closedSinks) {
             try {
-                sink(link.id)
+                sink(link.id, info)
             } catch (e: RuntimeException) {
                 logger.debug { "link closed handler failed: ${e.javaClass.simpleName}" }
             }
@@ -467,7 +539,7 @@ internal class OnionLinkManager(
      */
     private fun existingLinkTo(peer: PeerId): OnionLink? =
         links.values
-            .filter { it.peer == peer && !it.ended.get() }
+            .filter { it.peer == peer && !it.ended.get() && !it.retired }
             .minWithOrNull(compareBy<OnionLink>({ !isCanonical(it) }, { it.ctx == null }, { it.inbound }))
 
     /**
@@ -477,15 +549,30 @@ internal class OnionLinkManager(
      * are bounded by the handshake timer, outbound ones by the dial timeout.
      */
     private fun whenReady(link: OnionLink): CompletableFuture<LinkId> {
-        link.handedOut.set(true)
+        beforeHandOutForTest?.invoke(link)
+        val closed = IllegalStateException("link closed")
+        // `ready` stays successfully completed after the link ended, so the end has to be checked separately
+        if (!link.claim() || link.ended.get()) return CompletableFuture.failedFuture(closed)
         val ready = link.ready
         if (ready.isDone && !ready.isCompletedExceptionally) return CompletableFuture.completedFuture(link.id)
         val out = CompletableFuture<LinkId>()
         ready.whenComplete { _, e ->
-            val finish = Runnable { if (e != null) out.completeExceptionally(e) else out.complete(link.id) }
+            val finish =
+                Runnable {
+                    val failure = e ?: closed.takeIf { link.ended.get() }
+                    if (failure != null) out.completeExceptionally(failure) else out.complete(link.id)
+                }
             if (!submit(finish)) finish.run()
         }
         return out
+    }
+
+    /** Diagnostics: a circuit-less link that the remote side may be about to reap is being reused. */
+    private fun logIdleReuse(link: OnionLink) {
+        val idle = clock.millis() - link.lastUsefulMillis
+        if (idle >= config.inboundIdleWithoutCircuitTimeout.inWholeMilliseconds / 2 && !hasCircuits(link.id)) {
+            logger.debug { "reusing a link idle for $idle ms without circuits" }
+        }
     }
 
     /**
@@ -496,7 +583,10 @@ internal class OnionLinkManager(
         peer: PeerId,
         addresses: List<Multiaddr>,
     ): CompletableFuture<LinkId> {
-        existingLinkTo(peer)?.let { return whenReady(it) }
+        existingLinkTo(peer)?.let {
+            logIdleReuse(it)
+            return whenReady(it)
+        }
         val lan = node ?: return CompletableFuture.failedFuture(IllegalStateException("no node"))
         if (closedFlag.get()) return CompletableFuture.failedFuture(IllegalStateException("closed"))
         val fresh = CompletableFuture<LinkId>()
@@ -544,9 +634,10 @@ internal class OnionLinkManager(
                         isCanonical(winner) &&
                         !isCanonical(mine) &&
                         !hasCircuits(mine.id) &&
-                        mine.handedOut.compareAndSet(false, true)
+                        mine.retire()
                     ) {
-                        close(mine.id)
+                        logger.debug { "dial tie-break: own link closed in favour of the canonical one" }
+                        close(mine.id, LinkCloseCause.TIE_BREAK)
                         redirect = whenReady(winner)
                     }
                 }
@@ -560,8 +651,12 @@ internal class OnionLinkManager(
                             if (e != null) fresh.completeExceptionally(e) else fresh.complete(id)
                         }
                     else -> {
-                        links[linkId.value]?.handedOut?.set(true)
-                        fresh.complete(linkId)
+                        val own = links[linkId.value]
+                        if (own != null && own.claim() && !own.ended.get()) {
+                            fresh.complete(linkId)
+                        } else {
+                            fresh.completeExceptionally(IllegalStateException("link closed"))
+                        }
                     }
                 }
             }
@@ -575,7 +670,7 @@ internal class OnionLinkManager(
     override fun close() {
         if (!closedFlag.compareAndSet(false, true)) return
         runCatching { egress?.closeAndFlush() }
-        for (link in links.values.toList()) close(link.id)
+        for (link in links.values.toList()) close(link.id, LinkCloseCause.MANAGER_CLOSED)
         dials.values.forEach { it.completeExceptionally(IllegalStateException("closed")) }
         dials.clear()
         sinks.clear()

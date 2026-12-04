@@ -97,7 +97,7 @@ internal class OnionLinkChannelHandler(
         cause: Throwable,
     ) {
         logger.debug { "onion link error: ${cause.javaClass.simpleName}" }
-        manager.close(link.id)
+        manager.close(link.id, LinkCloseCause.TRANSPORT_ERROR)
     }
 }
 
@@ -125,7 +125,7 @@ internal class OnionProtocolHandler(
             return true
         } catch (e: Exception) {
             logger.debug { "onion link handler attach failed: ${e.javaClass.simpleName}" }
-            manager.close(link.id)
+            manager.close(link.id, LinkCloseCause.ATTACH_FAILED)
             return false
         }
     }

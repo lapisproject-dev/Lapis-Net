@@ -30,12 +30,27 @@ import net.lapisphilosophorum.lapisnet.onionwire.lookup.OnionLookupService
 import net.lapisphilosophorum.lapisnet.onionwire.lookup.OnionLookupSink
 import java.security.SecureRandom
 import java.time.Clock
+import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 private val logger = KotlinLogging.logger {}
+
+/** How the link step of an EXTEND ended. Coarse enum for diagnostics; never combined with the target. */
+internal enum class ExtendOutcome {
+    LINKED,
+    NO_DESCRIPTOR,
+    LINK_SPECIFIER,
+    SELF,
+    SERVICE_CLOSED,
+    LINK_TIMEOUT,
+    LINK_FAILED,
+}
 
 /**
  * Hosts the pure [OnionRelay] state machine on the network: feeds it the cells of the links, executes the
@@ -166,9 +181,45 @@ class OnionRelayService private constructor(
         return true
     }
 
-    private fun onLinkClosed(link: LinkId) {
+    // Diagnostics, bounded by the enums.
+    private val extendOutcomes = ConcurrentHashMap<ExtendOutcome, AtomicInteger>()
+    private val internalTeardowns = ConcurrentHashMap<LinkCloseCause, AtomicInteger>()
+
+    internal fun extendOutcomesForTest(): Map<ExtendOutcome, Int> = extendOutcomes.mapValues { it.value.get() }
+
+    /** Circuits torn down with INTERNAL because a link closed, by the cause of the closing. */
+    internal fun internalTeardownsByLinkCauseForTest(): Map<LinkCloseCause, Int> =
+        internalTeardowns.mapValues { it.value.get() }
+
+    private fun onLinkClosed(
+        link: LinkId,
+        info: LinkCloseInfo,
+    ) {
         linkTargets.remove(link.value)
-        if (!closed) execute(relay.onLinkClosed(link))
+        if (closed) return
+        val actions = relay.onLinkClosed(link)
+        val torn = actions.count { it is RelayAction.CircuitClosed && it.reason == DestroyReason.INTERNAL }
+        if (torn > 0) {
+            internalTeardowns.computeIfAbsent(info.cause) { AtomicInteger() }.addAndGet(torn)
+            logger.debug {
+                "link closed (${info.cause}, inbound=${info.inbound}, age ${info.ageMillis} ms, " +
+                    "idle ${info.idleMillis} ms) tore down $torn circuit(s) with INTERNAL"
+            }
+        }
+        execute(actions)
+    }
+
+    private fun countExtend(
+        outcome: ExtendOutcome,
+        error: Throwable?,
+        startMillis: Long,
+    ) {
+        extendOutcomes.computeIfAbsent(outcome) { AtomicInteger() }.incrementAndGet()
+        if (outcome == ExtendOutcome.LINKED) return
+        logger.debug {
+            val kind = error?.javaClass?.simpleName ?: "none"
+            "extend failed: $outcome ($kind) after ${clock.millis() - startMillis} ms"
+        }
     }
 
     private fun execute(actions: List<RelayAction>) {
@@ -189,8 +240,16 @@ class OnionRelayService private constructor(
     private fun extend(action: RelayAction.OpenLinkForExtend) {
         val now = nowSeconds()
         val target = descriptors.byRelayIdDigest(action.targetRelayIdDigest, now)
+        val started = clock.millis()
         // No client-chosen link specifier in this wave, only peers with a verified descriptor, never ourselves.
         if (action.linkSpecifier.isNotEmpty() || target == null || target.identity == ownIdentity) {
+            val refusal =
+                when {
+                    action.linkSpecifier.isNotEmpty() -> ExtendOutcome.LINK_SPECIFIER
+                    target == null -> ExtendOutcome.NO_DESCRIPTOR
+                    else -> ExtendOutcome.SELF
+                }
+            countExtend(refusal, null, started)
             execute(relay.onExtendResult(action.pendingId, null))
             return
         }
@@ -202,14 +261,26 @@ class OnionRelayService private constructor(
             .orTimeout(config.extendTimeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
             .whenComplete { linkId, error ->
                 if (error != null || linkId == null || closed) {
+                    val cause = unwrap(error)
+                    val outcome =
+                        when {
+                            cause is TimeoutException -> ExtendOutcome.LINK_TIMEOUT
+                            cause != null || linkId == null -> ExtendOutcome.LINK_FAILED
+                            else -> ExtendOutcome.SERVICE_CLOSED
+                        }
+                    countExtend(outcome, cause, started)
                     execute(relay.onExtendResult(action.pendingId, null))
                 } else {
+                    countExtend(ExtendOutcome.LINKED, null, started)
                     quality.recordExtendLinkSuccess(target.identity)
                     linkTargets[linkId.value] = target.identity
                     execute(relay.onExtendResult(action.pendingId, linkId))
                 }
             }
     }
+
+    private fun unwrap(error: Throwable?): Throwable? =
+        if (error is CompletionException || error is ExecutionException) error.cause ?: error else error
 
     private fun deliver(action: RelayAction.DeliverLocal) {
         val handler = localDeliveryHandler
@@ -237,6 +308,7 @@ class OnionRelayService private constructor(
                         try {
                             sink.publish(action.type, action.objectBytes)
                         } catch (e: RuntimeException) {
+                            logger.debug { "directory publish sink failed: ${e.javaClass.simpleName}" }
                             DirectoryPublishStatus.RATE_LIMITED
                         }
                     replyPublished(action.circuitHandle, status)
@@ -258,6 +330,7 @@ class OnionRelayService private constructor(
                         try {
                             sink.publish(action.itemBytes)
                         } catch (e: RuntimeException) {
+                            logger.debug { "mailbox publish sink failed: ${e.javaClass.simpleName}" }
                             MailboxPublishStatus.RATE_LIMITED
                         }
                     replyMailbox(action.circuitHandle, status)
@@ -454,7 +527,7 @@ class OnionRelayService private constructor(
                             random = random,
                         )
                 }
-                links.addClosedSink { svc.onLinkClosed(it) }
+                links.addClosedInfoSink(svc::onLinkClosed)
                 links.hasCircuits = { relay.hasCircuitsOn(it) }
                 links.circuitKnown = { l, id -> relay.knowsCircuit(l, id) }
                 links.addSink(CellSink { link, cell -> svc.onCell(link, cell) })
