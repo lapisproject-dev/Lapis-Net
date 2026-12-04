@@ -346,6 +346,9 @@ class OnionRelay(
     /** `true` if at least one circuit currently uses [link] as its previous hop. */
     fun hasCircuitsOn(link: LinkId): Boolean = (perLink[link.value]?.get() ?: 0) > 0
 
+    /** `true` if at least one circuit uses [link] as previous OR next hop (O(circuits), for rare idle checks). */
+    fun usesLink(link: LinkId): Boolean = hasCircuitsOn(link) || table.keys.any { it.link == link.value }
+
     /** `true` if a circuit with [circuitId] currently exists on [link] (as previous or next hop). */
     fun knowsCircuit(
         link: LinkId,

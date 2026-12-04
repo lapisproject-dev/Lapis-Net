@@ -42,7 +42,16 @@ class BrowserServerAnonymityTest :
             val server = startWiredTestServer(dataDirectory = dir)
             try {
                 val port = server.boundPort
-                val (code, body) = rawHttp(port, "GET", "/api/node/status", mapOf("Host" to "127.0.0.1:$port"))
+                val (code, body) =
+                    rawHttp(
+                        port,
+                        "GET",
+                        "/api/node/status",
+                        mapOf(
+                            "Host" to "127.0.0.1:$port",
+                            "Sec-Fetch-Site" to "same-origin",
+                        ),
+                    )
                 code shouldBe 200
                 val parsed = json.decodeFromString<NodeStatusResponse>(body)
                 parsed.anonymityMode shouldBe "off"
@@ -159,7 +168,16 @@ class BrowserServerAnonymityTest :
                 val deadline = System.nanoTime() + 20_000_000_000L
                 do {
                     Thread.sleep(200)
-                    body = rawHttp(port, "GET", "/api/node/status", mapOf("Host" to "127.0.0.1:$port")).second
+                    body =
+                        rawHttp(
+                            port,
+                            "GET",
+                            "/api/node/status",
+                            mapOf(
+                                "Host" to "127.0.0.1:$port",
+                                "Sec-Fetch-Site" to "same-origin",
+                            ),
+                        ).second
                     parsed = json.decodeFromString<NodeStatusResponse>(body)
                 } while (parsed.lastAnonymityError != "insufficient-relays" && System.nanoTime() < deadline)
                 parsed.anonymityMode shouldBe "on"
@@ -220,7 +238,16 @@ class BrowserServerAnonymityTest :
                 val server = startWiredTestServer(config = BrowserConfig(options))
                 try {
                     val port = server.boundPort
-                    val (code, body) = rawHttp(port, "GET", "/api/node/status", mapOf("Host" to "127.0.0.1:$port"))
+                    val (code, body) =
+                        rawHttp(
+                            port,
+                            "GET",
+                            "/api/node/status",
+                            mapOf(
+                                "Host" to "127.0.0.1:$port",
+                                "Sec-Fetch-Site" to "same-origin",
+                            ),
+                        )
                     code shouldBe 200
                     json.decodeFromString<NodeStatusResponse>(body).callMedia shouldBe expected
                     (server.anonymityRuntimeForTesting != null) shouldBe anonymous

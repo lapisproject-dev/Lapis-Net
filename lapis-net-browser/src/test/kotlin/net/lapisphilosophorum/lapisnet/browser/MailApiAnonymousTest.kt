@@ -336,12 +336,18 @@ class MailApiAnonymousTest :
                         }
                     sent.status shouldBe HttpStatusCode.OK
                     val localCid = MessageBodyCodec.cidFor(content).toString()
-                    val served = client.get("/api/mail/attachment/$localCid")
+                    val served =
+                        client.get(
+                            "/api/mail/attachment/$localCid",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     served.status shouldBe HttpStatusCode.OK
                     served.bodyAsText() shouldBe "attachment bytes"
 
                     val started = System.nanoTime()
-                    val missing = client.get("/api/mail/attachment/$foreign")
+                    val missing =
+                        client.get(
+                            "/api/mail/attachment/$foreign",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     missing.status shouldBe HttpStatusCode.NotFound
                     missing.bodyAsText() shouldBe """{"error":"attachments-unavailable-anonymous"}"""
                     // a provider lookup / Bitswap round would take far longer than this
@@ -403,8 +409,13 @@ class MailApiAnonymousTest :
                         HttpStatusCode.Forbidden
                     client.get(crossUrl) { header(HttpHeaders.Origin, "https://attacker.example") }.status shouldBe
                         HttpStatusCode.Forbidden
+                    // fix wave F7: no Sec-Fetch-Site, Origin or Referer at all (old Safari, cross-site <img>)
+                    client.get(crossUrl).status shouldBe HttpStatusCode.Forbidden
                     h.client.calls.get() shouldBe 0
-                    val plain = client.get("/api/mail/attachment/${plainRef.cid}")
+                    val plain =
+                        client.get(
+                            "/api/mail/attachment/${plainRef.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     plain.status shouldBe HttpStatusCode.NotFound
                     plain.bodyAsText() shouldBe """{"error":"attachments-unavailable-anonymous"}"""
                     h.client.calls.get() shouldBe 0
@@ -413,14 +424,20 @@ class MailApiAnonymousTest :
                         net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchResult.Unavailable(
                             net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchFailure.TIMEOUT,
                         )
-                    val slow = client.get("/api/mail/attachment/${encryptedRef.cid}")
+                    val slow =
+                        client.get(
+                            "/api/mail/attachment/${encryptedRef.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     slow.status shouldBe HttpStatusCode.GatewayTimeout
                     slow.bodyAsText() shouldBe """{"error":"attachment-fetch-timeout-anonymous"}"""
 
                     h.client.next =
                         net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchResult
                             .Found(blob)
-                    val ok = client.get("/api/mail/attachment/${encryptedRef.cid}")
+                    val ok =
+                        client.get(
+                            "/api/mail/attachment/${encryptedRef.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     ok.status shouldBe HttpStatusCode.OK
                     ok.bodyAsText() shouldBe "mail attachment"
                     h.client.senders.toSet() shouldBe setOf(sender.secp256k1KeyPair.publicKey)
@@ -481,14 +498,27 @@ class MailApiAnonymousTest :
                     for (ref in refs) {
                         h.storage.isServed(ref.cid) shouldBe false
                         // still readable locally (the onion attachment server loads via getLocal)
-                        val response = client.get("/api/mail/attachment/${ref.cid}")
+                        val response =
+                            client.get(
+                                "/api/mail/attachment/${ref.cid}",
+                            ) { header("Sec-Fetch-Site", "same-origin") }
                         response.status shouldBe HttpStatusCode.OK
                     }
                     refs.single { it.encryptionKey == null }.let {
-                        client.get("/api/mail/attachment/${it.cid}").bodyAsText() shouldBe "plain attachment"
+                        client
+                            .get(
+                                "/api/mail/attachment/${it.cid}",
+                            ) { header("Sec-Fetch-Site", "same-origin") }
+                            .bodyAsText() shouldBe
+                            "plain attachment"
                     }
                     refs.single { it.encryptionKey != null }.let {
-                        client.get("/api/mail/attachment/${it.cid}").bodyAsText() shouldBe "secret attachment"
+                        client
+                            .get(
+                                "/api/mail/attachment/${it.cid}",
+                            ) { header("Sec-Fetch-Site", "same-origin") }
+                            .bodyAsText() shouldBe
+                            "secret attachment"
                     }
                 }
                 h.client.calls.get() shouldBe 0

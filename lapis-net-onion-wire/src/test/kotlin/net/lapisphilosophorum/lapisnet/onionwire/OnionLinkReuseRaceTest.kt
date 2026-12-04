@@ -253,11 +253,10 @@ class OnionLinkReuseRaceTest :
             low.connectTo(high)
             val lLinks = low.wire.linksForTest()
             val hLinks = high.wire.linksForTest()
-            // The 2 s idle check at low must not run out while the dial and the checks of the intermediate state below
+            // The 2 s idle check (1 s for outbound links since fix wave F7) at low must not run out while the dial and the checks of the intermediate state below
             // are still going on (under load they took longer than 2 s): until then low reports a circuit on every
             // link, which only defers its idle check (rescheduled every 2 s). low's tie-break does not depend on it,
             // its own link is the canonical one.
-            val lowCircuits = lLinks.hasCircuits
             lLinks.hasCircuits = { true }
             // high reports circuits on its link, so it must not close it: the loser is handed out
             val (ids, met, _) = simultaneousDial(low, high, highKeepsOwn = true)
@@ -269,9 +268,10 @@ class OnionLinkReuseRaceTest :
             canonical shouldBe ids.low
             (hLinks.linkTo(low.peerId, emptyList()).get(WAIT_SECONDS, TimeUnit.SECONDS) != ids.high) shouldBe true
             // the inbound loser at low carries no circuit and goes idle; the canonical link keeps its circuits at high.
-            // Nothing in the test closes a link: only low's idle check can retire the loser from here on.
-            hLinks.hasCircuits = { it != ids.high }
-            lLinks.hasCircuits = lowCircuits
+            // Nothing in the test closes a link: only low's idle check can retire the loser from here on (high reports
+            // circuits on all its links, so its own checks close nothing; low keeps the canonical link).
+            hLinks.hasCircuits = { true }
+            lLinks.hasCircuits = { it == canonical }
             awaitTrue(WAIT) {
                 hLinks.linkCount() == 1 &&
                     lLinks.linkCount() == 1 &&

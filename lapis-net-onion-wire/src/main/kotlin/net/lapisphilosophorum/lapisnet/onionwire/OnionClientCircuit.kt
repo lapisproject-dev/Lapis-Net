@@ -338,6 +338,16 @@ internal class OnionCircuitFactory(
             } ?: false
         }, priority = true)
         links.addClosedSink { link -> routes.values.filter { it.linkId == link }.forEach { it.linkLost() } }
+        links.addCircuitView(
+            object : LinkCircuitView {
+                override fun hasCircuits(link: LinkId): Boolean = routes.keys.any { it.first == link.value }
+
+                override fun knows(
+                    link: LinkId,
+                    circuitId: Int,
+                ): Boolean = routes.containsKey(link.value to circuitId)
+            },
+        )
     }
 
     fun openRoutes(): Int = routes.size

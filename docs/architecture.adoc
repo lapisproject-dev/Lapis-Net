@@ -113,6 +113,9 @@ Virtus, Karma, and Madli are tools for views, not a protocol requirement.
   above)
 * `lapis-net-onion` — traffic-anonymisation foundation (wave V0.10.0-A, released in `v0.13.0`): cell format, ntor-style handshake, onion layers, a pure relay state machine, and (V0.10.0-B) the onion key ring for rotation; (V0.10.0-C) hidden-service roles and splice in the relay, onion addresses and descriptors, the HPKE introduction, the end-to-end layer and the two pure hidden-service state machines. Deliberately ZERO network/libp2p/Nabu dependencies; see `link:anonymity.adoc[anonymity.adoc]`
 * `lapis-net-onion-wire` — wire integration of the onion foundation (wave V0.10.0-B, released in `v0.13.0`): stream protocol `/lapis/onion/1.0.0`, link management, onion key file and rotation, relay service, quality tracker, diagnostic circuit client, and (V0.10.0-C) the onion service host, the rendezvous client and the rendezvous stream. Opt-in relay mode (`lapis-net-cli node --onion-relay=true`) in the CLI only. Since wave V0.10.0-E the package `path` (selector, guards, circuit governor) and `anonymity` (`AnonymityRuntime`) add the experimental `--anonymity=on`, wired into the CLI node and the browser; this adds the dependency edge `lapis-net-browser` to `lapis-net-onion-wire` and `lapis-net-onion` (no cycle: onion-wire depends on core, identity, onion, networking and directory only). DM, mail and call are not wired and no user traffic is anonymised. Wave V0.10.0-J1b (released in `v0.13.0`) adds `anonymity/AnonymousConnectionController` (keeps a node in anonymity mode connected to its two guards only, with the bootstrap peers allowed while it lacks relays or a guard connection), the gate of the guard choice (`path/GuardChoiceGate`), and, in `lapis-net-networking`, the package `confinement` (`ConnectionConfinement`, `ConfiningTransport`, `ConnectionConfinementHandler`: no listener, dials outside the allowed set refused before TCP); in `lapis-net-directory` the stream protocol `/lapis/onion-relay-directory/1.0.0` (`OnionRelayDirectoryCodec`, `OnionRelayDirectoryServer` registered on every node in normal mode, `OnionRelayDirectoryClient` opening its stream on an existing connection without host registration, `RelayDirectorySnapshotIngest`). No new module edge. Wave V0.10.0-H (released in `v0.13.0`) adds, without a new module edge, the egress shaper hooked into `OnionLinkManager.send` (installed only by `AnonymityRuntime`, never on a relay node), the cover scheduler and the warm circuit pool; `lapis-net-dm-onion` adds `FrameSizeClasses` and the padding phase of the frame reader. No persistent state and no migration.
+  Link reuse (fix wave F7): `OnionLinkManager` judges "has circuits" over the relay table (previous and next hop) and
+  every client route table (`LinkCircuitView`), and does not reuse or tie-break towards a circuit-less link idle for
+  `linkReuseMaxIdle`; see `anonymity.adoc`, "Links are limited". No wire format change.
 * `lapis-net-dm-onion` — direct messages over circuits (wave V0.10.0-F1, released in `v0.13.0`): the adapter between `lapis-net-dm` (which knows only the `AnonymousDmTransport` interface and the sealed mailbox item format) and `lapis-net-onion-wire` (which knows nothing about direct messages). Contains `OnionDmTransport`, the rendezvous framing with a constant acknowledgement, the receiving handler, the re-announcement queue of sealed items and the subscriber of the shared mailbox topic. Neither of the two modules it joins may depend on the other, hence this module.
 * `lapis-net-networking` — libp2p node bootstrap (V0.1.3) and GossipSub pub/sub (V0.1.7, see below),
   now with operator-configurable bootstrap peers and listen address (V0.4, see below)
@@ -552,6 +555,10 @@ reset at once. An initiator that never closes therefore cannot keep streams open
   (one sequential `get` per post) stays fast - but `fetchTransient` (the relay's lookup) waits for the
   shared want up to its deadline instead, because nothing else would deliver the block to the waiting
   anonymous client. The shared future is never cancelled and no per-call callback is attached to it.
+  Fixed in wave F7: a concurrent caller could see the mark of a pair before its want was registered, take it for
+  stale and send a second request (a second re-send thread for the same (block, peer)). Callers no longer remove
+  marks; `claimRequest` checks, marks and registers the want under one lock (lock order: repeat-window lock, then the
+  engine's per-want monitor).
 * **Decode before the caps.** A response is decoded by protobuf (up to 1 MiB) before the entry caps
   apply.
 * **No republish.** Provider records are held in memory and are lost on restart; nothing re-announces.
@@ -586,7 +593,15 @@ re-announces them. The browser wires it for post bodies: `PostAnnouncementGossip
   records of `DirectoryDht` (offline mail and DM, onion relays): with many distinct posts they can displace those
   records on other nodes (open point F2). A gossip flood can push legitimate CIDs out of the 256 tracked ones; that
   affects only findability.
-* *Not reloaded after a restart.* The tracked set and the post index live in memory.
+* *Reload after a restart (fix wave F7).* The post index and the tracked set live in memory; the CID of every durably
+  stored announcement wrapper is additionally listed in `post-index.manifest` in the data directory (header
+  `lapis-post-index v1`, one CID per line, owner-only, at most 8,000 lines of at most 128 characters, bounded read,
+  unreadable lines skipped, a file with an unknown header left alone). `PostAnnouncementGossip.attach` restores from
+  it before subscribing, synchronously and from LOCAL stores only (`getLocal`, `isServed`; no Bitswap, DHT or
+  circuits, also in anonymity mode): the block must hash to its CID and the signature must verify, anything else is
+  skipped. The persistence caps are reserved again. In normal mode the restored bodies that are in the served store
+  are tracked and therefore announced again. Own posts beyond the cap do not survive a restart. The manifest is a
+  plain list of what this node holds: whoever reads the data directory reads it.
 * *Bitswap resend (fix wave F6).* `javap -c` on `nabu-v0.8.0.jar`, `BitswapEngine.receiveMessage`:
   `recentBlocksSent` is a `private final Map<PeerId, Map<Want, Boolean>>` (an LRU of 100 peers, each with an LRU of
   1000 wants, no expiry). For a WANT_BLOCK whose want is in the peer's map the responder does a plain `continue` - no
@@ -4788,6 +4803,13 @@ c4Model(name = "CallRemoteControl") {
 . POST bodies must be `application/json`, declare a length and stay within 4 KiB (`415`/`411`/`413`);
 . except for `POST /api/call/session`, the path must lie under the secret `/api/call/<scope>/` prefix and the
   `lapis_call` cookie must match the token (`401`).
+
+This is the call API's guard. Routes outside it (`GET /api/node/status`, both attachment downloads, the state-changing
+DM and mail routes) use `requireLoopbackRequest`: the same `Host`, `Sec-Fetch-Site` and `Origin` checks. Since fix wave
+F7 a `GET`/`HEAD` that carries neither `Sec-Fetch-Site` nor `Origin` (Safari before 16.4, old Firefox, a script) is
+accepted only with a `Referer` of this server (loopback name and bound port) and refused with `403` otherwise, because
+a cross-site `<img>` from such a browser carries no other trace. Scripts send `Sec-Fetch-Site: none`. The call guard's
+own `Sec-Fetch-Site`/`Origin` checks remain "if present"; it additionally requires `Host`, cookie and token.
 
 The checks run before an SSE slot is handed out, so a foreign page cannot exhaust the subscriber limit. No CORS
 header is ever emitted. Every response is `Cache-Control: no-store`, `Referrer-Policy: no-referrer`; `/call.html` is

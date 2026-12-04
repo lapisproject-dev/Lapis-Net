@@ -220,6 +220,10 @@ class NabuStorage private constructor(
     /** Number of Bitswap requests actually sent by [get]; lets tests observe the repeat window. */
     internal val bitswapRequestsSent = AtomicInteger()
 
+    /** Tests only (fix wave F7): runs in the fetch task after the pair was claimed, before Bitswap is asked. */
+    @Volatile
+    internal var afterRequestClaimedForTest: ((Cid, PeerId) -> Unit)? = null
+
     /** Bitswap requests this storage sent so far (tests and diagnostics of other modules; a number only). */
     val bitswapRequestCount: Int get() = bitswapRequestsSent.get()
 
@@ -346,7 +350,8 @@ class NabuStorage private constructor(
      * while that request is still being re-sent, so repeated `get` calls do not multiply those threads
      * and return `null` at once (a block that arrives through the running re-send lands in the
      * blockstore, the next `get` finds it locally). A mark whose want completed or expired meanwhile
-     * is dropped and the request is sent again (fix wave F6); once the five minutes are over, the next
+     * is overwritten and the request is sent again (fix wave F6). Checking and claiming a pair is atomic since fix
+     * wave F7 ([claimRequest]), so concurrent calls can not send the same request twice; once the five minutes are over, the next
      * `get` really sends the request again and renews the want's lifetime for that peer - Nabu alone
      * would never send it again. Since F6 the holder answers such a re-send even for a block it already
      * sent to this node once ([RefreshableBitswapEngine]).
@@ -515,26 +520,20 @@ class NabuStorage private constructor(
         // targets whose earlier request for this want is still being re-sent (fix wave F6)
         var live = 0
         for (peer in targets) {
-            if (recentlyRequested(cid, peer)) {
-                // the request of the repeat window is still running its course: nothing new to send
-                if (bitswapEngine.isRequestedFrom(Want(cid), peer)) {
-                    live++
-                    continue
-                }
-                // a stale mark: that want completed (or expired) since - this call has to ask again
-                forgetRequested(cid, peer)
+            // the request of the repeat window is still running its course: nothing new to send. Read only: a stale
+            // mark (that want completed or expired since) is overwritten by claimRequest, never removed here
+            if (recentlyRequested(cid, peer) && bitswapEngine.isRequestedFrom(Want(cid), peer)) {
+                live++
+                continue
             }
             try {
                 fetchExecutor.execute {
                     // a task that waited in the queue past this call's deadline has nobody left to serve
                     val connected =
                         System.nanoTime() < deadlineNanos && connectForFetch(peer, hints[peer].orEmpty(), deadlineNanos)
-                    if (connected && markRequested(cid, peer)) {
-                        // Nabu's want expires five minutes after its creation; a request that is really sent
-                        // starts a new lifetime, or a block whose first fetch failed could never be fetched again.
-                        // The want is registered for THIS peer only, so it is put in no other peer's wantlist.
-                        bitswapEngine.refresh(Want(cid), peer)
+                    if (connected && claimRequest(cid, peer)) {
                         bitswapRequestsSent.incrementAndGet()
+                        afterRequestClaimedForTest?.invoke(cid, peer)
                         runCatching { bitswap.get(Want(cid), host, setOf(peer), persist) }
                             .onFailure { logger.debug { "bitswap request failed: ${it.javaClass.simpleName}" } }
                     }
@@ -645,14 +644,6 @@ class NabuStorage private constructor(
         return clock() - last < FETCH_REPEAT_WINDOW.toNanos()
     }
 
-    /** Fix wave F6: drops the mark of a pair whose want is no longer re-sent (completed or expired). */
-    private fun forgetRequested(
-        cid: Cid,
-        peer: PeerId,
-    ) {
-        synchronized(recentFetches) { recentFetches.remove(cid.toString() to peer) }
-    }
-
     /** Fix wave F6, tests only: is the want for [cid] still pending and re-sent to [peer]? */
     internal fun isWantLiveFor(
         cid: Cid,
@@ -663,20 +654,35 @@ class NabuStorage private constructor(
     internal fun bitswapResendStats(): ResendStats = bitswapEngine.resendStats()
 
     /**
-     * Called only when a Bitswap request is about to be sent (a connection exists): records the pair
-     * and returns `false` if another call did so within the repeat window. A pair whose connect failed,
-     * whose task was rejected or whose deadline passed in the queue is therefore never marked.
+     * Called only when a Bitswap request is about to be sent (a connection exists): claims the pair and returns
+     * `false` if another call claimed it within the repeat window and that request is still being re-sent. A pair
+     * whose connect failed, whose task was rejected or whose deadline passed in the queue is therefore never marked.
+     * A mark whose want completed or expired meanwhile is stale and simply overwritten.
+     *
+     * **Atomic (fix wave F7).** Mark and want registration ([RefreshableBitswapEngine.refresh]) happen under one lock,
+     * so no concurrent caller can see a mark without a registered want, take it for stale and send a second request
+     * (a second Nabu re-send thread for the same (block, peer) pair). Nabu's want expires five minutes after its
+     * creation; the refresh starts a new lifetime, or a block whose first fetch failed could never be fetched again.
+     * The want is registered for THIS peer only, so it is put in no other peer's wantlist.
+     *
+     * **Lock order:** `recentFetches`, then the engine's per-want entry monitor. [RefreshableBitswapEngine] never calls
+     * into this class, so the reverse order can not happen; keep it that way.
      */
-    private fun markRequested(
+    private fun claimRequest(
         cid: Cid,
         peer: PeerId,
     ): Boolean {
         val key = cid.toString() to peer
-        val now = clock()
         synchronized(recentFetches) {
+            val now = clock()
             val last = recentFetches[key]
-            if (last != null && now - last < FETCH_REPEAT_WINDOW.toNanos()) return false
+            val running =
+                last != null &&
+                    now - last < FETCH_REPEAT_WINDOW.toNanos() &&
+                    bitswapEngine.isRequestedFrom(Want(cid), peer)
+            if (running) return false
             recentFetches[key] = now
+            bitswapEngine.refresh(Want(cid), peer)
             return true
         }
     }

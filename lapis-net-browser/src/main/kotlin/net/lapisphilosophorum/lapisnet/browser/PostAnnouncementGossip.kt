@@ -10,6 +10,7 @@ import net.lapisphilosophorum.lapisnet.core.crypto.fingerprintHex
 import net.lapisphilosophorum.lapisnet.networking.GossipPubSub
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
+import java.nio.file.Path
 import java.security.MessageDigest
 
 private val logger = KotlinLogging.logger {}
@@ -95,6 +96,9 @@ internal fun deriveBodyCid(bytes: ByteArray): Cid {
  *    persistence, exactly like [net.lapisphilosophorum.lapisnet.virtus.LtrGossip]'s persistence
  *    cap gates its record bytes. Declining either cap never declines the announcement itself - it
  *    is still accepted/indexed/gossiped, just without one or both durable copies (see call sites).
+ *
+ * **Restart (fix wave F7).** With a manifest path, the CID of every durably stored wrapper is listed in a
+ * [PostIndexManifest]; [attach] rebuilds the index from it BEFORE subscribing, reading the local stores only.
  */
 class PostAnnouncementGossip private constructor(
     private val pubsub: GossipPubSub,
@@ -102,6 +106,7 @@ class PostAnnouncementGossip private constructor(
     private val index: PostAnnouncementIndex,
     private val subscription: PubsubSubscription,
     private val onBodyStored: ((Cid) -> Unit)?,
+    private val manifest: PostIndexManifest?,
 ) {
     /**
      * Derives the post body's [Cid] and persists it iff [PostAnnouncementIndex.tryReserveBodyPersistence]
@@ -132,7 +137,9 @@ class PostAnnouncementGossip private constructor(
             }
         }
         val bytes = PostAnnouncementCodec.encode(announcement)
-        storage.put(bytes)
+        val wrapper = storage.put(bytes)
+        // the manifest's own cap applies: own posts beyond it do not survive a restart
+        remember(manifest, wrapper)
         pubsub.publish(POST_ANNOUNCEMENT_GOSSIP_TOPIC, bytes)
         return cid
     }
@@ -148,6 +155,7 @@ class PostAnnouncementGossip private constructor(
      * [net.lapisphilosophorum.lapisnet.virtus.LtrGossip.stop] exactly. */
     fun stop() {
         subscription.unsubscribe()
+        manifest?.close()
     }
 
     companion object {
@@ -169,18 +177,96 @@ class PostAnnouncementGossip private constructor(
          * not called when the body-persistence cap declines the write, the write fails or the message is a duplicate.
          * It runs on the GossipSub validator thread: it must be O(1) and must not block. A throwing callback changes
          * neither the validation result nor the outcome of [announce].
+         *
          */
         fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
             onBodyStored: ((Cid) -> Unit)? = null,
+        ): PostAnnouncementGossip = attach(pubsub, storage, null, onBodyStored)
+
+        /**
+         * Fix wave F7: like the other [attach], and with [manifestPath] the posts listed there are restored first (see
+         * [restore]), synchronously; newly stored wrappers are listed there. A broken or unreadable manifest never
+         * prevents the start.
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            onBodyStored: ((Cid) -> Unit)?,
         ): PostAnnouncementGossip {
             val index = PostAnnouncementIndex()
+            val manifest = manifestPath?.let { PostIndexManifest(it) }
+            // before subscribe: the persistence caps count the restored posts before gossip can add one
+            manifest?.let { restore(it, storage, index, onBodyStored) }
             val subscription =
                 pubsub.subscribe(POST_ANNOUNCEMENT_GOSSIP_TOPIC) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index, onBodyStored)
+                    acceptGossip(bytes, from, storage, index, manifest, onBodyStored)
                 }
-            return PostAnnouncementGossip(pubsub, storage, index, subscription, onBodyStored)
+            return PostAnnouncementGossip(pubsub, storage, index, subscription, onBodyStored, manifest)
+        }
+
+        /**
+         * Rebuilds [index] from the wrapper CIDs of [manifest], reading LOCAL stores only ([NabuStorage.getLocal],
+         * [NabuStorage.isServed]): no Bitswap, DHT or circuit traffic. Every wrapper must hash to its CID (the
+         * blockstore does not check on read) and carry a valid signature ([PostAnnouncementIndex.add]); anything else
+         * is skipped and counted. Both persistence caps are reserved again, so they hold across restarts. For a body
+         * that is present in the SERVED store [onBodyStored] is called (the wave Q20 re-provide after a restart).
+         */
+        private fun restore(
+            manifest: PostIndexManifest,
+            storage: NabuStorage,
+            index: PostAnnouncementIndex,
+            onBodyStored: ((Cid) -> Unit)?,
+        ) {
+            val listed =
+                runCatching { manifest.load() }
+                    .onFailure { logger.warn { "post index could not be read (${it.javaClass.simpleName})" } }
+                    .getOrDefault(emptyList())
+            if (listed.isEmpty()) return
+            val restored =
+                listed.count {
+                    runCatching {
+                        restoreOne(
+                            it,
+                            storage,
+                            index,
+                            onBodyStored,
+                        )
+                    }.getOrDefault(false)
+                }
+            logger.info { "restored $restored posts from the local post index, ${listed.size - restored} skipped" }
+        }
+
+        private fun restoreOne(
+            wrapper: Cid,
+            storage: NabuStorage,
+            index: PostAnnouncementIndex,
+            onBodyStored: ((Cid) -> Unit)?,
+        ): Boolean {
+            val bytes = storage.getLocal(wrapper) ?: return false
+            if (deriveBodyCid(bytes) != wrapper) return false
+            val announcement = PostAnnouncementCodec.decode(bytes)
+            val body = deriveBodyCid(announcement.bodyBytes)
+            if (!index.add(announcement, body)) return false
+            index.tryReservePersistence(announcement)
+            val localBody = storage.getLocal(body)
+            if (localBody != null && deriveBodyCid(localBody) == body) {
+                index.tryReserveBodyPersistence(body)
+                if (onBodyStored != null && storage.isServed(body)) notifyBodyStored(onBodyStored, body)
+            }
+            return true
+        }
+
+        /** Lists a stored wrapper; a manifest fault never affects the announcement. */
+        private fun remember(
+            manifest: PostIndexManifest?,
+            wrapper: Cid,
+        ) {
+            if (manifest == null) return
+            runCatching { manifest.append(wrapper) }
+                .onFailure { logger.debug { "post index append failed (${it.javaClass.simpleName})" } }
         }
 
         private fun notifyBodyStored(
@@ -212,6 +298,16 @@ class PostAnnouncementGossip private constructor(
             storage: NabuStorage,
             index: PostAnnouncementIndex,
             onBodyStored: ((Cid) -> Unit)? = null,
+        ): ValidationResult = acceptGossip(bytes, from, storage, index, null, onBodyStored)
+
+        /** [onGossipMessage] which additionally lists a stored wrapper in [manifest] (fix wave F7). */
+        internal fun acceptGossip(
+            bytes: ByteArray,
+            from: PeerId,
+            storage: NabuStorage,
+            index: PostAnnouncementIndex,
+            manifest: PostIndexManifest?,
+            onBodyStored: ((Cid) -> Unit)?,
         ): ValidationResult {
             val announcement =
                 try {
@@ -267,7 +363,7 @@ class PostAnnouncementGossip private constructor(
 
             if (index.tryReservePersistence(announcement)) {
                 try {
-                    storage.put(bytes)
+                    remember(manifest, storage.put(bytes))
                 } catch (e: NabuStorageException) {
                     // Mirrors LtrGossip.onGossipMessage's identical reasoning: don't vouch for an
                     // announcement whose own wrapper bytes we failed to durably persist.

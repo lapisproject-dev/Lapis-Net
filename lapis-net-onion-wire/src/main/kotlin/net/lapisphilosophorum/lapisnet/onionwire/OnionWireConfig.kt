@@ -31,6 +31,12 @@ data class OnionWireConfig(
      * count as activity, so it cannot keep an otherwise useless link (and its slot) alive.
      */
     val inboundIdleWithoutCircuitTimeout: Duration = 30.seconds,
+    /**
+     * Fix wave F7: a link without circuits that was idle this long is no longer reused (the other side may be about to
+     * reap it); see [effectiveLinkReuseMaxIdle]. `null`: half of [inboundIdleWithoutCircuitTimeout]. Nullable so that
+     * `copy` of a config with a shorter idle timeout does not keep a cut-off derived from the former one.
+     */
+    val linkReuseMaxIdle: Duration? = null,
     /** Cells per second a single link may deliver before it is closed. */
     val cellsPerSecondPerLink: Int = 4000,
     /** Cells written but not yet flushed per link before the link is closed (about 256 KiB). */
@@ -61,6 +67,11 @@ data class OnionWireConfig(
         require(maxLinks > 0 && maxInboundLinksPerPeer > 0) { "link limits must be positive" }
         require(reservedOutboundLinks in 0 until maxLinks) { "reservedOutboundLinks must be in 0 until maxLinks" }
         require(inboundIdleWithoutCircuitTimeout.isPositive()) { "inboundIdleWithoutCircuitTimeout must be positive" }
+        require(
+            effectiveLinkReuseMaxIdle.isPositive() && effectiveLinkReuseMaxIdle < inboundIdleWithoutCircuitTimeout,
+        ) {
+            "linkReuseMaxIdle must be positive and shorter than inboundIdleWithoutCircuitTimeout"
+        }
         require(cellsPerSecondPerLink > 0 && maxQueuedCellsPerLink > 0) { "cell limits must be positive" }
         require(extendTimeout.isPositive() && linkIdleTimeout.isPositive() && linkHandshakeTimeout.isPositive()) {
             "timeouts must be positive"
@@ -80,4 +91,7 @@ data class OnionWireConfig(
         ) { "descriptorInitialRepublishDelay must not be negative" }
         require(dialThreads > 0 && maxQueuedDials > 0 && maxPendingDials > 0) { "dial limits must be positive" }
     }
+
+    /** The reuse cut-off in force: [linkReuseMaxIdle], or half of [inboundIdleWithoutCircuitTimeout]. */
+    val effectiveLinkReuseMaxIdle: Duration get() = linkReuseMaxIdle ?: (inboundIdleWithoutCircuitTimeout / 2)
 }

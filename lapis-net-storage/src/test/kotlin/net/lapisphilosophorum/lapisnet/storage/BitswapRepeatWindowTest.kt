@@ -6,6 +6,9 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import org.peergos.Hash
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.seconds
@@ -127,6 +130,46 @@ class BitswapRepeatWindowTest :
                 relay.getLocal(cid) shouldBe null
             } finally {
                 listOf(holder, dht, relayNode).forEach { runCatching { it.stop() } }
+            }
+        }
+
+        test("a second call between claiming the pair and asking Bitswap sends no second request").config(
+            timeout = 90.seconds,
+        ) {
+            val nodeA = newNode()
+            val nodeB = newNode()
+            val stranger = newNode()
+            val claimed = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val claims = AtomicInteger()
+            var first: Thread? = null
+            try {
+                storageOn(nodeA) // A is only an (empty) provider
+                val storageB = storageOn(nodeB)
+                storageB.registerPeerAddress(addressOf(nodeA))
+                val missing = storageOn(stranger).put("held by nobody B can reach (race)".toByteArray())
+                // hold the first fetch task between its claim and bitswap.get
+                storageB.afterRequestClaimedForTest = { _, _ ->
+                    if (claims.incrementAndGet() == 1) {
+                        claimed.countDown()
+                        release.await(60, TimeUnit.SECONDS)
+                    }
+                }
+                first =
+                    thread {
+                        storageB.get(missing, peers = setOf(nodeA.peerId), timeout = Duration.ofSeconds(5))
+                    }
+                claimed.await(30, TimeUnit.SECONDS) shouldBe true
+                storageB.isWantLiveFor(missing, nodeA.peerId) shouldBe true
+
+                // the pair counts as live: the second call submits nothing and returns without a request
+                storageB.get(missing, peers = setOf(nodeA.peerId), timeout = Duration.ofSeconds(5)) shouldBe null
+                claims.get() shouldBe 1
+                storageB.bitswapRequestsSent.get() shouldBe 1
+            } finally {
+                release.countDown()
+                first?.join(30_000)
+                listOf(nodeA, nodeB, stranger).forEach { runCatching { it.stop() } }
             }
         }
 

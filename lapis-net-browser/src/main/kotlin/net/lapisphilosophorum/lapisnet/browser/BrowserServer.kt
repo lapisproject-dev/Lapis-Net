@@ -127,6 +127,9 @@ const val DEFAULT_BROWSER_HTTP_PORT = 7878
 private const val DIRECTORY_MODE_FILE = "directory-mode.state"
 private const val ONION_KEY_FILE = "onion-relay.onionkeys"
 
+/** Fix wave F7: the wrapper CIDs of the stored posts, so that the timeline survives a restart. */
+internal const val POST_INDEX_FILE = "post-index.manifest"
+
 /** How long a self [PeerRecord]/prekey-bundle publish stays valid for. Since V0.9.15 [SelfRecordRepublisher]
  * re-publishes it (on address changes and well before this expires), so this is no longer the dialability limit of a
  * long-running session. */
@@ -617,6 +620,7 @@ class BrowserServer private constructor(
                     PostAnnouncementGossip.attach(
                         pubsub,
                         storage,
+                        dataDirectory.resolve(POST_INDEX_FILE),
                         postBodyProvider?.let { p ->
                             { cid -> p.track(cid) }
                         },

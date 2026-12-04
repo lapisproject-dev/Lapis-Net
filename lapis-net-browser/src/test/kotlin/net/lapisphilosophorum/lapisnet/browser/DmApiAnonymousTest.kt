@@ -459,6 +459,8 @@ class DmApiAnonymousTest :
                     sameSite.status shouldBe HttpStatusCode.Forbidden
                     val foreignOrigin = client.get(url) { header(HttpHeaders.Origin, "https://attacker.example") }
                     foreignOrigin.status shouldBe HttpStatusCode.Forbidden
+                    // fix wave F7: no Sec-Fetch-Site, Origin or Referer at all (old Safari, cross-site <img>)
+                    client.get(url).status shouldBe HttpStatusCode.Forbidden
                     c.calls.get() shouldBe 0
                     for ((result, expected) in listOf(
                         AttachmentFetchResult.NotFound to
@@ -475,29 +477,35 @@ class DmApiAnonymousTest :
                             (HttpStatusCode.PayloadTooLarge to "attachment-too-large-anonymous"),
                     )) {
                         c.next = result
-                        val response = client.get(url)
+                        val response = client.get(url) { header("Sec-Fetch-Site", "same-origin") }
                         response.status shouldBe expected.first
                         response.bodyAsText() shouldBe """{"error":"${expected.second}"}"""
                     }
                     // bytes that do not decrypt under the ref's key: 404, no plaintext
                     c.next = AttachmentFetchResult.Found(EncryptedDmAttachmentBlobCodec.encode(own.blob))
-                    val wrong = client.get(url)
+                    val wrong = client.get(url) { header("Sec-Fetch-Site", "same-origin") }
                     wrong.status shouldBe HttpStatusCode.NotFound
                     wrong.bodyAsText() shouldBe """{"error":"attachments-unavailable-anonymous"}"""
                     // the genuine blob: the plaintext; the request named the inbound peer as the sender
                     c.next = AttachmentFetchResult.Found(remoteBlob)
-                    val ok = client.get(url)
+                    val ok = client.get(url) { header("Sec-Fetch-Site", "same-origin") }
                     ok.status shouldBe HttpStatusCode.OK
                     ok.bodyAsText() shouldBe "remote attachment"
                     c.senders.all { it == peer } shouldBe true
                     c.maxBytes.last() shouldBe plaintext.size + EncryptedDmAttachmentBlobCodec.OVERHEAD_BYTES
                     // stored unserved: the second download is local and asks nobody
                     val calls = c.calls.get()
-                    client.get(url).bodyAsText() shouldBe "remote attachment"
+                    client.get(url) { header("Sec-Fetch-Site", "same-origin") }.bodyAsText() shouldBe
+                        "remote attachment"
                     c.calls.get() shouldBe calls
                     h.storage.isServed(remote.cid) shouldBe false
                     // the outbound (own) blob is local
-                    client.get("/api/dm/attachment/${hexOf(peer)}/${local.cid}").status shouldBe HttpStatusCode.OK
+                    client
+                        .get(
+                            "/api/dm/attachment/${hexOf(peer)}/${local.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
+                        .status shouldBe
+                        HttpStatusCode.OK
                 }
                 // never a direct connection: the node dialled nobody
                 h.connections.get() shouldBe 0
@@ -525,11 +533,18 @@ class DmApiAnonymousTest :
                 )
                 testApplication {
                     application { installBrowserApi(h.deps) }
-                    val response = client.get("/api/dm/attachment/${hexOf(peer)}/${remote.cid}")
+                    val response =
+                        client.get(
+                            "/api/dm/attachment/${hexOf(peer)}/${remote.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     response.status shouldBe HttpStatusCode.ServiceUnavailable
                     response.bodyAsText() shouldBe """{"error":"anonymity-not-ready"}"""
                     h.storage.putUnserved(blob)
-                    client.get("/api/dm/attachment/${hexOf(peer)}/${remote.cid}").bodyAsText() shouldBe "zz"
+                    client
+                        .get("/api/dm/attachment/${hexOf(peer)}/${remote.cid}") {
+                            header("Sec-Fetch-Site", "same-origin")
+                        }.bodyAsText() shouldBe
+                        "zz"
                 }
             } finally {
                 h.stop()

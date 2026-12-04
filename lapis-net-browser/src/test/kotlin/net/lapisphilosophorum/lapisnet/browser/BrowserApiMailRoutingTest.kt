@@ -4,6 +4,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -684,7 +685,10 @@ class BrowserApiMailRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val unknownCid = harness.storage.put("never part of any attachment".toByteArray())
-                    val response = client.get("/api/mail/attachment/$unknownCid")
+                    val response =
+                        client.get(
+                            "/api/mail/attachment/$unknownCid",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     response.status shouldBe HttpStatusCode.NotFound
                 }
             } finally {
@@ -729,7 +733,10 @@ class BrowserApiMailRoutingTest :
                     val attachment = sentEntries.single().attachments.single()
                     attachment.encrypted shouldBe false
 
-                    val fetchResponse = client.get("/api/mail/attachment/${attachment.cid}")
+                    val fetchResponse =
+                        client.get(
+                            "/api/mail/attachment/${attachment.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     fetchResponse.status shouldBe HttpStatusCode.OK
                     fetchResponse.bodyAsText() shouldBe "hello attachment"
                 }
@@ -777,7 +784,10 @@ class BrowserApiMailRoutingTest :
                     val attachment = sentEntries.single().attachments.single()
                     attachment.encrypted shouldBe true
 
-                    val fetchResponse = client.get("/api/mail/attachment/${attachment.cid}")
+                    val fetchResponse =
+                        client.get(
+                            "/api/mail/attachment/${attachment.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     fetchResponse.status shouldBe HttpStatusCode.OK
                     fetchResponse.bodyAsText() shouldBe "top secret attachment"
                 }
@@ -835,7 +845,10 @@ class BrowserApiMailRoutingTest :
                     val attachment = sentEntries.single().attachments.single()
                     attachment.name shouldBe craftedName
 
-                    val fetchResponse = client.get("/api/mail/attachment/${attachment.cid}")
+                    val fetchResponse =
+                        client.get(
+                            "/api/mail/attachment/${attachment.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     fetchResponse.status shouldBe HttpStatusCode.OK
 
                     // 1. Exactly one Content-Disposition header - if the CRLF pairs above had

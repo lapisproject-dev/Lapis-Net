@@ -66,6 +66,9 @@ internal const val MAX_TRACKED_PEERS_PER_WANT = 32
  * Nabu's map is READ through reflection once (the field is final and is never written); if that fails, nothing
  * changes and Nabu's own behaviour remains ([resendWorkaroundActive] is then `false`, which a test watches).
  *
+ * **Lock order (fix wave F7).** [NabuStorage] calls [refresh] and [isRequestedFrom] while holding its repeat-window
+ * lock. This class must therefore never call into [NabuStorage] while holding a want's entry monitor (it does not).
+ *
  * [clock] returns nanoseconds and is injectable only so tests can age wants without sleeping.
  */
 internal class RefreshableBitswapEngine(

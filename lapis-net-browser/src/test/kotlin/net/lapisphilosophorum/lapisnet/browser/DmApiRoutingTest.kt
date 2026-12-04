@@ -311,7 +311,10 @@ class DmApiRoutingTest :
 
                 testApplication {
                     application { installBrowserApi(harness.deps) }
-                    val response = client.get("/api/dm/attachment/${hexOf(peer)}/${attachment.cid}")
+                    val response =
+                        client.get("/api/dm/attachment/${hexOf(peer)}/${attachment.cid}") {
+                            header("Sec-Fetch-Site", "same-origin")
+                        }
                     response.status shouldBe HttpStatusCode.OK
                     response.bodyAsText() shouldBe "secret bytes"
                 }

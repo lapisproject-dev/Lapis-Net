@@ -41,6 +41,8 @@ const DM_ATTACHMENT_DOWNLOAD_TEXTS = {
   "rate-limited": "Too many attachment fetches right now. Please try again shortly.",
 };
 const DM_ATTACHMENT_DOWNLOAD_FALLBACK = "The attachment could not be fetched.";
+const DM_ATTACHMENT_DOWNLOAD_REFUSED =
+  "The download was refused: this node could not verify where the request came from. Please use a current browser.";
 const DM_ATTACHMENT_DOWNLOAD_PENDING = "fetching through circuits…";
 const DM_ERROR_FALLBACK = "The message could not be sent.";
 const DM_DELIVERY_TEXTS = {
@@ -81,6 +83,8 @@ function downloadAttachmentAnonymously(url, fileName, statusEl) {
           setText(statusEl, "");
         });
       }
+      // fix wave F7: the request guard refused the download
+      if (response.status === 403) return setText(statusEl, DM_ATTACHMENT_DOWNLOAD_REFUSED);
       const contentType = response.headers.get("content-type") || "";
       const bodyPromise = contentType.includes("application/json") ? response.json() : Promise.resolve(null);
       return bodyPromise.then((body) => setText(statusEl, attachmentDownloadText(body && body.error)));

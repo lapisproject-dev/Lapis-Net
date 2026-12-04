@@ -19,8 +19,10 @@ class WarmStressEnabled : io.kotest.core.annotation.Condition {
 
 /**
  * Investigation of circuit builds torn down with INTERNAL; only with `-PlapisWarmStress=true`, never in `check`.
- * It reports, it does not guard behaviour: the first test pins down how a relay's reuse of a link that the other side
- * reaps as idle ends today, the second counts failures of many builds around the idle timeout.
+ * It reports, it does not guard behaviour. Since fix wave F7 a link that is stale by the reuse cut-off is not reused
+ * (guarded in `check` by [WarmCircuitStaleLinkRegressionTest]); the first test pins down the remaining residual: a
+ * CREATE sent on a link still young enough to be reused but held back past the remote's idle timeout still ends in
+ * INTERNAL. The second counts failures of many builds around the idle timeout.
  */
 @EnabledIf(WarmStressEnabled::class)
 @OptIn(ExperimentalOnionApi::class)

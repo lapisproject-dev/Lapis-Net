@@ -2,6 +2,7 @@ package net.lapisphilosophorum.lapisnet.browser
 
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.serialization.json.Json
@@ -11,6 +12,9 @@ import net.lapisphilosophorum.lapisnet.networking.config.NodeWiringOptions
 import kotlin.time.Duration.Companion.seconds
 
 private val json = Json { ignoreUnknownKeys = true }
+
+/** What a current browser sends with a same-origin GET of the page (fix wave F7 requires it or a Referer). */
+private fun uiHeaders(port: Int) = mapOf("Host" to "127.0.0.1:$port", "Sec-Fetch-Site" to "same-origin")
 
 class NodeStatusAndGuardTest :
     FunSpec({
@@ -23,7 +27,7 @@ class NodeStatusAndGuardTest :
             val server = startWiredTestServer(config = config)
             try {
                 val port = server.boundPort
-                val (status, body) = rawHttp(port, "GET", "/api/node/status", mapOf("Host" to "127.0.0.1:$port"))
+                val (status, body) = rawHttp(port, "GET", "/api/node/status", uiHeaders(port))
                 status shouldBe 200
                 val parsed = json.decodeFromString<NodeStatusResponse>(body)
                 parsed.reachability shouldBe "public"
@@ -93,11 +97,70 @@ class NodeStatusAndGuardTest :
             }
         }
 
+        // Fix wave F7: Safari before 16.4 sends no Sec-Fetch-Site, and a cross-site <img> sends no Origin.
+        test("a GET without Sec-Fetch-Site and Origin needs a Referer of this server").config(timeout = 90.seconds) {
+            val server = startWiredTestServer()
+            try {
+                val port = server.boundPort
+                val peer = hexOfKey(DualKeyIdentity.generate().secp256k1KeyPair.publicKey)
+                val host = mapOf("Host" to "127.0.0.1:$port")
+
+                fun get(
+                    path: String,
+                    extra: Map<String, String> = emptyMap(),
+                ) = rawHttp(port, "GET", path, host + extra)
+                val guarded =
+                    listOf("/api/node/status", "/api/dm/attachment/$peer/x", "/api/mail/attachment/x")
+                for (path in guarded) {
+                    val (code, body) = get(path)
+                    code shouldBe 403
+                    body shouldContain "request origin unverifiable"
+                    // with a header a current browser sends the request reaches the handler
+                    get(path, mapOf("Sec-Fetch-Site" to "same-origin")).first shouldNotBe 403
+                    get(path, mapOf("Sec-Fetch-Site" to "none")).first shouldNotBe 403
+                    for (own in listOf("127.0.0.1", "localhost", "[::1]")) {
+                        get(path, mapOf("Referer" to "http://$own:$port/dm.html")).first shouldNotBe 403
+                    }
+                    val foreign =
+                        listOf(
+                            "https://evil.example/",
+                            "http://evil.example/",
+                            "http://localhost:${port + 1}/",
+                            "http://127.0.0.1:$port@evil.example/",
+                            "http://evil@127.0.0.1:$port/",
+                            "https://127.0.0.1:$port/",
+                            "http://127.0.0.1:$port/#fragment",
+                            "file:///tmp/page.html",
+                            "http://127.0.0.1/",
+                            "",
+                            "not a uri",
+                        )
+                    for (referer in foreign) get(path, mapOf("Referer" to referer)).first shouldBe 403
+                    // the earlier checks are unchanged: an own Referer does not outweigh them
+                    val ownReferer = "Referer" to "http://127.0.0.1:$port/"
+                    get(path, mapOf(ownReferer, "Sec-Fetch-Site" to "cross-site")).first shouldBe 403
+                    get(path, mapOf(ownReferer, "Origin" to "http://evil.example")).first shouldBe 403
+                    rawHttp(port, "GET", path, mapOf("Host" to "evil.example:$port", ownReferer)).first shouldBe 421
+                }
+                get("/api/node/status", mapOf("Referer" to "http://127.0.0.1:$port/")).first shouldBe 200
+                // POST is not affected: browsers always send Origin there
+                rawHttp(
+                    port,
+                    "POST",
+                    "/api/dm/$peer/accept",
+                    host + ("Content-Type" to "application/json"),
+                    "{}",
+                ).first shouldBe 200
+            } finally {
+                server.stop()
+            }
+        }
+
         test("the status route tells the DHT fallback state, and the page shows it").config(timeout = 90.seconds) {
             val server = startWiredTestServer()
             try {
                 val port = server.boundPort
-                val (_, body) = rawHttp(port, "GET", "/api/node/status", mapOf("Host" to "127.0.0.1:$port"))
+                val (_, body) = rawHttp(port, "GET", "/api/node/status", uiHeaders(port))
                 json.decodeFromString<NodeStatusResponse>(body).dhtFallback shouldBe true
                 val (pageStatus, page) = rawHttp(port, "GET", "/index.html", mapOf("Host" to "127.0.0.1:$port"))
                 pageStatus shouldBe 200
@@ -122,7 +185,7 @@ class NodeStatusAndGuardTest :
                 val port = server.boundPort
 
                 fun status(): Pair<NodeStatusResponse, String> {
-                    val (code, body) = rawHttp(port, "GET", "/api/node/status", mapOf("Host" to "127.0.0.1:$port"))
+                    val (code, body) = rawHttp(port, "GET", "/api/node/status", uiHeaders(port))
                     code shouldBe 200
                     return json.decodeFromString<NodeStatusResponse>(body) to body
                 }

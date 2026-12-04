@@ -104,6 +104,9 @@ internal enum class LinkCloseCause {
     MANAGER_CLOSED,
     LOCAL_CLOSE,
 
+    /** Fix wave F7: idle without circuits for too long to be reused; closed before a fresh dial or by the idle check. */
+    STALE_WITHOUT_CIRCUIT,
+
     /** The channel became inactive without a local cause (this includes the incomplete-cell timeout of the decoder). */
     REMOTE_END,
 }
@@ -136,6 +139,16 @@ internal class OnionLink(
 
     /** Millis of admission or of the last cell that was processed on an existing circuit (or created one); PADDING and cells for unknown circuits are not activity. */
     @Volatile var lastUsefulMillis: Long = 0
+
+    /** Millis of admission or of the last cell SENT on an existing circuit (PADDING and CREATE excluded). */
+    @Volatile var lastSentUsefulMillis: Long = 0
+
+    /** Millis of the last time the id was handed to a caller, who may not have registered its circuit yet; 0: never. */
+    @Volatile var lastHandOutMillis: Long = 0
+
+    /** The last circuit activity seen in either direction. */
+    fun lastActivityMillis(): Long = maxOf(lastUsefulMillis, lastSentUsefulMillis)
+
     val ended = AtomicBoolean(false)
 
     @Volatile var createdMillis: Long = 0
@@ -162,6 +175,16 @@ internal class OnionLink(
         ctx = c
         ready.complete(Unit)
     }
+}
+
+/** Fix wave F7: circuits of one local user of the links (the client routes), next to the relay's. */
+internal interface LinkCircuitView {
+    fun hasCircuits(link: LinkId): Boolean
+
+    fun knows(
+        link: LinkId,
+        circuitId: Int,
+    ): Boolean
 }
 
 /** Receives every cell that arrives on a link; returns `true` if it consumed the cell. First claim wins. */
@@ -204,6 +227,20 @@ internal class OnionLinkManager(
 
     /** `true` if a circuit with this circuit id exists on the link; only cells for existing circuits count as activity. */
     @Volatile var circuitKnown: (LinkId, Int) -> Boolean = { _, _ -> false }
+
+    private val circuitViews = CopyOnWriteArrayList<LinkCircuitView>()
+
+    /** Registers further circuits (client routes); [hasCircuits] and [circuitKnown] remain the relay's part. */
+    internal fun addCircuitView(view: LinkCircuitView) {
+        circuitViews.add(view)
+    }
+
+    private fun anyCircuits(link: LinkId): Boolean = hasCircuits(link) || circuitViews.any { it.hasCircuits(link) }
+
+    private fun anyKnows(
+        link: LinkId,
+        circuitId: Int,
+    ): Boolean = circuitKnown(link, circuitId) || circuitViews.any { it.knows(link, circuitId) }
 
     /** Inbound streams are only admitted in relay mode (the handler is registered on the host only then, this is a second guard). */
     @Volatile var acceptInbound: Boolean = false
@@ -339,6 +376,7 @@ internal class OnionLinkManager(
             link = OnionLink(id, peer, inbound, stream, CellRateLimiter(config.cellsPerSecondPerLink, clock))
             link.lastUsefulMillis = clock.millis()
             link.createdMillis = link.lastUsefulMillis
+            link.lastSentUsefulMillis = link.lastUsefulMillis
         } while (id.value == 0L || links.putIfAbsent(id.value, link) != null)
         if (closedFlag.get()) {
             // close() raced with admission and may have missed this link
@@ -353,23 +391,58 @@ internal class OnionLinkManager(
                     close(link.id, LinkCloseCause.HANDSHAKE_TIMEOUT)
                 }
             }
-            scheduleIdleCheck(link)
         }
+        scheduleIdleCheck(link)
         return link
     }
 
-    /** Closes an inbound link that carries no circuit and saw no cell on an existing circuit for the circuit-less idle timeout. */
+    /**
+     * Closes a link without circuits that stayed idle: an inbound one after the circuit-less idle timeout without a cell
+     * on an existing circuit, an outbound one after the (shorter) reuse cut-off without activity in either direction -
+     * it would not be reused anyway. A link handed out within [OnionWireConfig.extendTimeout] is left alone.
+     */
     private fun scheduleIdleCheck(link: OnionLink) {
-        val timeout = config.inboundIdleWithoutCircuitTimeout.inWholeMilliseconds
-        schedule(timeout) {
+        val timeout =
+            if (link.inbound) {
+                config.inboundIdleWithoutCircuitTimeout.inWholeMilliseconds
+            } else {
+                config.effectiveLinkReuseMaxIdle.inWholeMilliseconds
+            }
+        schedule(timeout.coerceAtLeast(1)) {
             if (link.ended.get()) return@schedule
-            val idleFor = clock.millis() - link.lastUsefulMillis
-            if (!hasCircuits(link.id) && idleFor >= timeout) {
-                logger.debug { "inbound onion link closed: no circuit and no useful cell" }
-                close(link.id, LinkCloseCause.IDLE_WITHOUT_CIRCUIT)
+            val last = if (link.inbound) link.lastUsefulMillis else link.lastActivityMillis()
+            if (!anyCircuits(link.id) && clock.millis() - last >= timeout && !recentlyHandedOut(link)) {
+                if (link.inbound) {
+                    logger.debug { "inbound onion link closed: no circuit and no useful cell" }
+                    close(link.id, LinkCloseCause.IDLE_WITHOUT_CIRCUIT)
+                } else {
+                    logger.debug { "outbound onion link closed: no circuit and idle" }
+                    close(link.id, LinkCloseCause.STALE_WITHOUT_CIRCUIT)
+                }
             } else {
                 scheduleIdleCheck(link)
             }
+        }
+    }
+
+    private fun recentlyHandedOut(link: OnionLink): Boolean =
+        clock.millis() - link.lastHandOutMillis < config.extendTimeout.inWholeMilliseconds
+
+    /** A link may be handed out: it carries circuits, or the other side is far from reaping it as idle. */
+    private fun reusable(link: OnionLink): Boolean =
+        anyCircuits(link.id) ||
+            clock.millis() - link.lastActivityMillis() < config.effectiveLinkReuseMaxIdle.inWholeMilliseconds
+
+    /**
+     * Before a fresh dial: closes the links to [peer] that are too stale to be reused, so that the remote's per-peer cap
+     * does not refuse the new one.
+     */
+    private fun closeStaleLinksTo(peer: PeerId) {
+        for (link in links.values) {
+            if (link.peer != peer || link.ended.get() || reusable(link) || recentlyHandedOut(link)) continue
+            val idle = clock.millis() - link.lastActivityMillis()
+            logger.debug { "closed a stale circuit-less link before reuse, idle $idle ms" }
+            close(link.id, LinkCloseCause.STALE_WITHOUT_CIRCUIT)
         }
     }
 
@@ -398,12 +471,12 @@ internal class OnionLinkManager(
         // Activity = a cell for a circuit that exists (checked before processing, DESTROY removes it) or an accepted CREATE
         // (checked after). Cells for unknown circuits, PADDING included, never keep a circuit-less link alive.
         val checkBefore = cell.command != CellCommand.PADDING && cell.command != CellCommand.CREATE
-        val knownBefore = checkBefore && circuitKnown(link.id, cell.circuitId)
+        val knownBefore = checkBefore && anyKnows(link.id, cell.circuitId)
         try {
             for (sink in sinks) {
                 if (sink.onCell(link.id, cell)) break
             }
-            if (knownBefore || (cell.command == CellCommand.CREATE && circuitKnown(link.id, cell.circuitId))) {
+            if (knownBefore || (cell.command == CellCommand.CREATE && anyKnows(link.id, cell.circuitId))) {
                 link.lastUsefulMillis = clock.millis()
             }
         } catch (e: RuntimeException) {
@@ -460,6 +533,13 @@ internal class OnionLinkManager(
             return false
         }
         egressTapForTest?.invoke(linkId, cell)
+        // at the real write (after the egress shaper). CREATE does not count: the remote counts it only once accepted
+        if (cell.command != CellCommand.PADDING &&
+            cell.command != CellCommand.CREATE &&
+            anyKnows(linkId, cell.circuitId)
+        ) {
+            link.lastSentUsefulMillis = clock.millis()
+        }
         ctx
             .writeAndFlush(Unpooled.wrappedBuffer(CellCodec.encode(cell)))
             .addListener {
@@ -535,11 +615,12 @@ internal class OnionLinkManager(
 
     /**
      * Best open or opening link to [peer]: canonical first, then attached (ctx != null), then outbound. Includes links that
-     * are admitted (and counted) but not yet attached, so counting and reuse see the same entry.
+     * are admitted (and counted) but not yet attached, so counting and reuse see the same entry. Stale circuit-less links
+     * ([reusable]) are never picked, neither for a request nor as the winner of the dial tie-break.
      */
     private fun existingLinkTo(peer: PeerId): OnionLink? =
         links.values
-            .filter { it.peer == peer && !it.ended.get() && !it.retired }
+            .filter { it.peer == peer && !it.ended.get() && !it.retired && reusable(it) }
             .minWithOrNull(compareBy<OnionLink>({ !isCanonical(it) }, { it.ctx == null }, { it.inbound }))
 
     /**
@@ -553,6 +634,7 @@ internal class OnionLinkManager(
         val closed = IllegalStateException("link closed")
         // `ready` stays successfully completed after the link ended, so the end has to be checked separately
         if (!link.claim() || link.ended.get()) return CompletableFuture.failedFuture(closed)
+        link.lastHandOutMillis = clock.millis()
         val ready = link.ready
         if (ready.isDone && !ready.isCompletedExceptionally) return CompletableFuture.completedFuture(link.id)
         val out = CompletableFuture<LinkId>()
@@ -560,19 +642,16 @@ internal class OnionLinkManager(
             val finish =
                 Runnable {
                     val failure = e ?: closed.takeIf { link.ended.get() }
-                    if (failure != null) out.completeExceptionally(failure) else out.complete(link.id)
+                    if (failure != null) {
+                        out.completeExceptionally(failure)
+                    } else {
+                        link.lastHandOutMillis = clock.millis()
+                        out.complete(link.id)
+                    }
                 }
             if (!submit(finish)) finish.run()
         }
         return out
-    }
-
-    /** Diagnostics: a circuit-less link that the remote side may be about to reap is being reused. */
-    private fun logIdleReuse(link: OnionLink) {
-        val idle = clock.millis() - link.lastUsefulMillis
-        if (idle >= config.inboundIdleWithoutCircuitTimeout.inWholeMilliseconds / 2 && !hasCircuits(link.id)) {
-            logger.debug { "reusing a link idle for $idle ms without circuits" }
-        }
     }
 
     /**
@@ -583,10 +662,8 @@ internal class OnionLinkManager(
         peer: PeerId,
         addresses: List<Multiaddr>,
     ): CompletableFuture<LinkId> {
-        existingLinkTo(peer)?.let {
-            logIdleReuse(it)
-            return whenReady(it)
-        }
+        existingLinkTo(peer)?.let { return whenReady(it) }
+        closeStaleLinksTo(peer)
         val lan = node ?: return CompletableFuture.failedFuture(IllegalStateException("no node"))
         if (closedFlag.get()) return CompletableFuture.failedFuture(IllegalStateException("closed"))
         val fresh = CompletableFuture<LinkId>()
@@ -633,7 +710,7 @@ internal class OnionLinkManager(
                         winner !== mine &&
                         isCanonical(winner) &&
                         !isCanonical(mine) &&
-                        !hasCircuits(mine.id) &&
+                        !anyCircuits(mine.id) &&
                         mine.retire()
                     ) {
                         logger.debug { "dial tie-break: own link closed in favour of the canonical one" }
@@ -653,6 +730,7 @@ internal class OnionLinkManager(
                     else -> {
                         val own = links[linkId.value]
                         if (own != null && own.claim() && !own.ended.get()) {
+                            own.lastHandOutMillis = clock.millis()
                             fresh.complete(linkId)
                         } else {
                             fresh.completeExceptionally(IllegalStateException("link closed"))

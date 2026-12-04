@@ -528,7 +528,7 @@ class OnionRelayService private constructor(
                         )
                 }
                 links.addClosedInfoSink(svc::onLinkClosed)
-                links.hasCircuits = { relay.hasCircuitsOn(it) }
+                links.hasCircuits = { relay.usesLink(it) }
                 links.circuitKnown = { l, id -> relay.knowsCircuit(l, id) }
                 links.addSink(CellSink { link, cell -> svc.onCell(link, cell) })
                 links.acceptInbound = true

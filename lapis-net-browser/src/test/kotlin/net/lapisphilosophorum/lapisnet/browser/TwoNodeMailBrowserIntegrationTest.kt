@@ -6,6 +6,7 @@ import io.kotest.matchers.shouldBe
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -177,7 +178,9 @@ class TwoNodeMailBrowserIntegrationTest :
                 // attachment blob locally, fetches its own just-sent attachment via its own real
                 // GET /api/mail/attachment/{cid}.
                 val attachmentOnA =
-                    httpClient.get("http://127.0.0.1:${serverA.boundPort}/api/mail/attachment/${attachmentOnB.cid}")
+                    httpClient.get("http://127.0.0.1:${serverA.boundPort}/api/mail/attachment/${attachmentOnB.cid}") {
+                        header("Sec-Fetch-Site", "same-origin")
+                    }
                 attachmentOnA.status.value shouldBe 200
                 attachmentOnA.bodyAsText() shouldBe "attachment from node A"
             } finally {
