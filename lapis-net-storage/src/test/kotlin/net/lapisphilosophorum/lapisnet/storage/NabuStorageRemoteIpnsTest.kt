@@ -8,6 +8,7 @@ import io.kotest.matchers.shouldBe
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.networking.LapisNode
 import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
@@ -154,6 +155,81 @@ class NabuStorageRemoteIpnsTest :
                 storage.remoteIpnsHighWaterSizeForTest() shouldBe 1
                 storage.stop()
                 storage.remoteIpnsHighWaterSizeForTest() shouldBe 0
+            } finally {
+                node.stop()
+            }
+        }
+
+        fun persistent(
+            source: RemoteContentSource,
+            directory: Path,
+            identity: DualKeyIdentity,
+            mode: StorageNetworkMode = StorageNetworkMode.LOCAL_ONLY,
+        ): Pair<LapisNode, NabuStorage> {
+            val node = LapisNode.create(identity, mdnsEnabled = false).also { it.start() }
+            val storage =
+                NabuStorage.attach(
+                    node,
+                    directory,
+                    networkMode = mode,
+                    remote = source,
+                    ipnsHighWaterStore =
+                        EncryptedFileIpnsHighWaterStore(
+                            directory.resolve("onion").resolve(IPNS_HIGH_WATER_FILE),
+                            identity,
+                        ),
+                )
+            return node to storage
+        }
+
+        test("Q18-E: the mark survives a restart and rejects an older record without a new network action") {
+            val directory = Files.createTempDirectory("q18e-restart")
+            val identity = DualKeyIdentity.generate()
+            val id = IpnsIdentity.generate()
+            val first = ScriptedIpnsSource()
+            first.answers += id.record("v5".toByteArray(), sequence = 5)
+            val (node1, storage1) = persistent(first, directory, identity)
+            try {
+                storage1.persistsIpnsHighWater shouldBe true
+                storage1.resolveIpnsValue(id.peerId, timeout)?.sequence shouldBe 5L
+                storage1.stop()
+            } finally {
+                node1.stop()
+            }
+            val second = ScriptedIpnsSource()
+            second.answers += id.record("v3".toByteArray(), sequence = 3)
+            second.answers += id.record("v7".toByteArray(), sequence = 7)
+            val (node2, storage2) = persistent(second, directory, identity)
+            try {
+                storage2.resolveIpnsValue(id.peerId, timeout).shouldBeNull()
+                storage2.remoteIpnsRollbackRejected shouldBe 1L
+                second.minSequences.toList() shouldContainExactly listOf(5L)
+                storage2.resolveIpnsValue(id.peerId, timeout)?.sequence shouldBe 7L
+                second.minSequences.toList() shouldContainExactly listOf(5L, 5L)
+                storage2.stop()
+            } finally {
+                node2.stop()
+            }
+            val third = ScriptedIpnsSource()
+            third.answers += null
+            val (node3, storage3) = persistent(third, directory, identity)
+            try {
+                storage3.resolveIpnsValue(id.peerId, timeout).shouldBeNull()
+                third.minSequences.toList() shouldContainExactly listOf(7L)
+            } finally {
+                storage3.stop()
+                node3.stop()
+            }
+        }
+
+        test("Q18-E: network mode never uses the store and writes no file") {
+            val directory = Files.createTempDirectory("q18e-network")
+            val (node, storage) =
+                persistent(ScriptedIpnsSource(), directory, DualKeyIdentity.generate(), StorageNetworkMode.NETWORK)
+            try {
+                storage.persistsIpnsHighWater shouldBe false
+                storage.stop()
+                Files.exists(directory.resolve("onion")) shouldBe false
             } finally {
                 node.stop()
             }

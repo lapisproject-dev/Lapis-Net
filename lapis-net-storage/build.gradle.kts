@@ -29,6 +29,8 @@ dependencies {
         exclude(group = "com.github.peergos", module = "jvm-libp2p")
     }
     api(rootProject.libs.java.cid)
+    // wave Q18-E - HKDF for the encrypted IPNS high-water file (same construction as the guard state file).
+    implementation(rootProject.libs.bouncycastle.provider)
     // wave Q20 - BlockProvideSchedulerTest attaches a logback ListAppender to prove no CID is logged.
     testImplementation(rootProject.libs.logback.classic)
 }

@@ -90,6 +90,8 @@ import net.lapisphilosophorum.lapisnet.ratchet.PrekeyStore
 import net.lapisphilosophorum.lapisnet.storage.BlockProvideConfig
 import net.lapisphilosophorum.lapisnet.storage.BlockProvideScheduler
 import net.lapisphilosophorum.lapisnet.storage.DeferredRemoteContentSource
+import net.lapisphilosophorum.lapisnet.storage.EncryptedFileIpnsHighWaterStore
+import net.lapisphilosophorum.lapisnet.storage.IPNS_HIGH_WATER_FILE
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
@@ -587,13 +589,31 @@ class BrowserServer private constructor(
                 // V0.10.0-J1a: in anonymity mode the node neither serves the DHT and content nor queries them directly;
                 // V0.10.0-J2: its misses go through circuits to LOOKUP relays (the source is bound after the runtime runs)
                 val remoteContent = if (anonymousNode) DeferredRemoteContentSource() else null
+                // Wave Q18-E: only in anonymity mode the IPNS high-water marks are persisted (encrypted, next to the
+                // guard state); the storage owns the store and closes it in stop().
+                val ipnsHighWater =
+                    if (anonymousNode) {
+                        EncryptedFileIpnsHighWaterStore(
+                            dataDirectory.resolve("onion").resolve(IPNS_HIGH_WATER_FILE),
+                            identity,
+                        )
+                    } else {
+                        null
+                    }
                 val storage =
-                    NabuStorage.attach(
-                        node,
-                        dataDirectory,
-                        networkMode = if (anonymousNode) StorageNetworkMode.LOCAL_ONLY else StorageNetworkMode.NETWORK,
-                        remote = remoteContent,
-                    )
+                    try {
+                        NabuStorage.attach(
+                            node,
+                            dataDirectory,
+                            networkMode =
+                                if (anonymousNode) StorageNetworkMode.LOCAL_ONLY else StorageNetworkMode.NETWORK,
+                            remote = remoteContent,
+                            ipnsHighWaterStore = ipnsHighWater,
+                        )
+                    } catch (e: Throwable) {
+                        ipnsHighWater?.close()
+                        throw e
+                    }
                 cleanupOnFailure += { runCatching { storage.stop() } }
                 // GossipPubSub must attach before any LapisNode.connect() call - see
                 // GossipPubSub.attach's doc comment. BrowserServer.start() never calls connect()

@@ -121,6 +121,8 @@ class NabuStorage private constructor(
     val networkMode: StorageNetworkMode = StorageNetworkMode.NETWORK,
     /** Wave V0.10.0-J1a: the only way to content not held locally in [StorageNetworkMode.LOCAL_ONLY]; may be `null`. */
     private val remote: RemoteContentSource? = null,
+    /** Wave Q18-E: persistence of the IPNS high-water marks; only in [StorageNetworkMode.LOCAL_ONLY]. Owned here. */
+    ipnsHighWaterStore: IpnsHighWaterStore? = null,
 ) {
     /** Number of network operations refused in [StorageNetworkMode.LOCAL_ONLY] (tests, status). */
     val refusedNetworkOperations: Long get() = refused.get()
@@ -129,8 +131,14 @@ class NabuStorage private constructor(
         java.util.concurrent.atomic
             .AtomicLong(0)
 
-    /** Wave Q18: newest validated record per publisher seen through the remote source; memory only, LOCAL_ONLY only. */
-    private val remoteIpnsHighWater = RemoteIpnsHighWater(wallClock = wallClock)
+    /** Wave Q18-E: `true` when the IPNS high-water marks of this storage survive a restart. */
+    val persistsIpnsHighWater: Boolean = ipnsHighWaterStore != null
+
+    /**
+     * Wave Q18: newest validated record per publisher seen through the remote source, LOCAL_ONLY only. Records stay in
+     * memory; with a store (Q18-E) only the marks are persisted.
+     */
+    private val remoteIpnsHighWater = RemoteIpnsHighWater(wallClock = wallClock, store = ipnsHighWaterStore)
     private val remoteIpnsRollbackRejectedCount =
         java.util.concurrent.atomic
             .AtomicLong(0)
@@ -983,9 +991,9 @@ class NabuStorage private constructor(
         timeout: Duration,
     ): IpnsValue? {
         val source = remote ?: return null
-        val known = remoteIpnsHighWater.current(publisher)
+        val minSequence = remoteIpnsHighWater.minSequence(publisher)
         val raw =
-            runCatching { source.resolveIpnsRecord(key.copyOf(), timeout, known?.sequence ?: -1L) }.getOrNull()
+            runCatching { source.resolveIpnsRecord(key.copyOf(), timeout, minSequence) }.getOrNull()
                 ?: return null
         val fresh =
             IpnsRecordCodec.validate(key, raw, wallClock(), limits)?.takeIf { it.publisher == publisher }
@@ -993,13 +1001,27 @@ class NabuStorage private constructor(
                     logger.debug { "remote content source returned an IPNS record that does not validate - dropped" }
                     return null
                 }
-        val record = remoteIpnsHighWater.offer(fresh)
-        if (record !== fresh && fresh.sequence < record.sequence) {
-            remoteIpnsRollbackRejectedCount.incrementAndGet()
-            logger.debug { "remote content source returned an older IPNS record than already seen - rejected" }
+        return when (val offer = remoteIpnsHighWater.offerResult(fresh)) {
+            is RemoteIpnsHighWater.Offer.Accepted -> offer.record.toValue()
+            is RemoteIpnsHighWater.Offer.Held -> {
+                if (fresh.sequence < offer.record.sequence) {
+                    remoteIpnsRollbackRejectedCount.incrementAndGet()
+                    logger.debug { "remote content source returned an older IPNS record than already seen - rejected" }
+                }
+                offer.record.toValue()
+            }
+            RemoteIpnsHighWater.Offer.BelowPersistedMark -> {
+                remoteIpnsRollbackRejectedCount.incrementAndGet()
+                logger.debug {
+                    "remote content source returned an IPNS record older than a mark from an earlier run - rejected"
+                }
+                null
+            }
+            RemoteIpnsHighWater.Offer.Closed -> null
         }
-        return IpnsValue(record.publisher, record.value, record.sequence, record.notValidAfter, record.ttl)
     }
+
+    private fun ValidatedIpnsRecord.toValue(): IpnsValue = IpnsValue(publisher, value, sequence, notValidAfter, ttl)
 
     /**
      * Registers [address] (must include a `/p2p/<peerId>` component, e.g. via
@@ -1080,12 +1102,13 @@ class NabuStorage private constructor(
     /**
      * Ends every blocking DHT wait early and stops accepting new network work: afterwards [provide]
      * and [findProviders] throw and [get] only consults the local blockstore. The libp2p [Host] is
-     * owned by [LapisNode], which stops it on its own. Idempotent.
+     * owned by [LapisNode], which stops it on its own. Idempotent. A pending IPNS high-water mark is written and the
+     * [IpnsHighWaterStore] closed (wave Q18-E).
      */
     fun stop() {
         if (stopped.compareAndSet(false, true)) {
             stopSignal.complete(Unit)
-            remoteIpnsHighWater.clear()
+            remoteIpnsHighWater.stopAndClear()
             fetchExecutor.shutdown()
             rpcPool.shutdown()
         }
@@ -1249,6 +1272,11 @@ class NabuStorage private constructor(
             networkMode: StorageNetworkMode = StorageNetworkMode.NETWORK,
             /** Wave V0.10.0-J1a: content source for [StorageNetworkMode.LOCAL_ONLY]; ignored in [StorageNetworkMode.NETWORK]. */
             remote: RemoteContentSource? = null,
+            /**
+             * Wave Q18-E: persistence of the IPNS high-water marks. The storage owns it and closes it in [stop]; in
+             * [StorageNetworkMode.NETWORK] it is closed at once and never used.
+             */
+            ipnsHighWaterStore: IpnsHighWaterStore? = null,
         ): NabuStorage =
             attachWithClock(
                 node,
@@ -1258,6 +1286,7 @@ class NabuStorage private constructor(
                 System::nanoTime,
                 networkMode = networkMode,
                 remote = remote,
+                ipnsHighWaterStore = ipnsHighWaterStore,
             )
 
         /** [attach] with an injectable clock for the repeat window and the want lifetime (tests age both). */
@@ -1271,6 +1300,7 @@ class NabuStorage private constructor(
             networkMode: StorageNetworkMode = StorageNetworkMode.NETWORK,
             remote: RemoteContentSource? = null,
             resendLimits: BitswapResendLimits = BitswapResendLimits(),
+            ipnsHighWaterStore: IpnsHighWaterStore? = null,
         ): NabuStorage {
             val serving = networkMode == StorageNetworkMode.NETWORK
             val host = node.host
@@ -1345,6 +1375,12 @@ class NabuStorage private constructor(
                 wallClock,
                 networkMode,
                 if (serving) null else remote,
+                if (serving) {
+                    ipnsHighWaterStore?.close()
+                    null
+                } else {
+                    ipnsHighWaterStore
+                },
             )
         }
     }

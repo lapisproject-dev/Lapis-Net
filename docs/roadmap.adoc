@@ -2257,7 +2257,7 @@ _Released in `v0.13.0`. Internal wave identifier._ Cut into four parts (J1a, J1b
 ** Q15, circuit reuse (J3), *confirmed by the user (2026-11-22)*: 4 requests per timeline circuit, reuse at most 10 minutes (minus the answer and build timeouts), no idle hold, contexts separated; deviates from the confirmed Q8 ("1 by the client"); the governor is unchanged (1 open, 2 builds per minute) [built with 4; one constant switches back to 1].
 ** Q16, batch operation (J3): none in J3; implemented in wave Q16 as LOOKUP version 2 without new size classes and without a negotiation round trip; the key budget per circuit stays 4 (Q16-A to Q16-F in `anonymity.adoc` are open decisions, each implemented conservatively) [built, not yet released].
 ** Q17, NOT_FOUND cross-check (J3), *confirmed by the user (2026-11-22)*: through a second relay; unconfirmed results cached for 2 minutes; no penalty for a contradicted NOT_FOUND; no positive cache at the relay [built].
-** Q18, rendezvous records and IPNS (J3), deferred: rendezvous records stay unreachable, no new LOOKUP operation; no IPNS consumer wired in anonymity mode (directory reads through circuits would show the exit "someone wants to reach X") [conservative variant built].
+** Q18, rendezvous records and IPNS (J3), deferred: rendezvous records stay unreachable, no new LOOKUP operation; no IPNS consumer wired in anonymity mode (directory reads through circuits would show the exit "someone wants to reach X") [conservative variant built; Q18-E, persistence of the IPNS high-water mark, done in wave Q18-E].
 ** Q19, wording (J3), *confirmed by the user (2026-11-22)*: the final warning text and four timeline states (instead of three) deviate from the design draft for honesty [built].
 ** Q20, post bodies in the DHT (J3): should nodes in normal mode `provide` the post CIDs they hold? [implemented in wave Q20 (released in `v0.13.0`) with the plan's defaults; the decision is *confirmed by the user (2026-11-22)*: provide on by default, `--provide-post-bodies=false` switches it off; F1 to F6 stay open, see the wave Q20 entry below].
 ** Q21, attachments in anonymity mode (J3): J3 built no attachment (MAILBOX) consumer [implemented in wave Q21; the design is *confirmed by the user (2026-11-22)*: attachments are fetched from the sender's onion service, see the wave Q21 entry below].
@@ -2327,6 +2327,13 @@ _Released in `v0.13.0`. Internal wave identifier. No external cryptographic revi
 * *Done:* `AttachmentFetchToken` no longer uses the attachment key directly as an HMAC key. It derives a token key `K_t = HKDF-SHA256(ikm = attachment key, salt = empty, info = "LapisNet:attachment-fetch-token-key:v1" || cid bytes, L = 32)` and computes `HMAC-SHA256(K_t, "LapisNet:attachment-fetch:v1" || cid bytes)` (BouncyCastle `HKDFBytesGenerator`/`HMac`, new instances per call, the derived key zeroed after use). The attachment key is used for AES-GCM and as HKDF input only. The wire format is unchanged (720-byte request, 32-byte token); Q21 was unreleased, so there is no compatibility path and the label stays `:v1`. `lapis-net-dm-onion` now depends on `bcprov-jdk18on` (already in the version catalog). Server, client and browser logic are unchanged.
 * *Tests:* a reference vector computed independently (Python `hashlib`/`hmac`, RFC 5869) for the token key and the token; the token differs from the former direct HMAC; the token key differs from the attachment key and per CID and per key; the server answers a token made with the former direct HMAC byte-identically to a wrong token, after the same delay (NOT_FOUND); the logging test also checks that the derived key appears in no log line.
 * *Open:* no external cryptographic review of the construction.
+
+== Wave Q18-E — persistent IPNS high-water mark
+
+_Status: implemented, unreleased; loopback only, no external review._
+
+* *Done:* in anonymity mode the sequence and expiry per looked-up IPNS name survive a restart in the encrypted, constant-size file `onion/ipns-high-water.bin` (names only as keyed tags, no records); see `anonymity.adoc`, "Persisted high-water mark".
+* *Open:* confirmation of the defaults (retention until record expiry; same sequence accepted after a restart; a damaged file is replaced; no deletion when anonymity mode is switched off, no status code); detection of a deleted or rolled-back file.
 
 == Fix wave F7 — four minor defects (link reuse, repeat window, restart, loopback guard)
 

@@ -32,6 +32,10 @@ Mail acceptance is wired in the browser node (since `v0.12.0`). Keys: `--mail-ve
 
 An invalid option aborts the start. See `docs/release-notes/v0.11.0.adoc`, `docs/release-notes/v0.12.0.adoc` and `docs/release-notes/v0.13.0.adoc` for all options, defaults and the metadata warning about the DHT fallback.
 
+== Files in the data directory
+
+In anonymity mode the `onion` subdirectory also holds `ipns-high-water.bin` (not created in normal mode): the encrypted marks that let the node reject older IPNS records after a restart. It can be deleted, which loses that protection. Back it up, if at all, together with the identity; restoring an old copy weakens the protection. See `anonymity.adoc`, "Persisted high-water mark".
+
 == Building and running from source
 
 [source,bash]

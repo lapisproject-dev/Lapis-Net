@@ -112,6 +112,24 @@ class HeadlessNodeTest :
             (seen[0] == seen[1]) shouldBe false
         }
 
+        test("Q18-E: only anonymity mode persists the IPNS high-water mark, and nothing is written without one").config(
+            timeout = 120.seconds,
+        ) {
+            for ((options, persisted) in listOf(
+                NodeWiringOptions() to false,
+                NodeWiringOptions.resolve(mapOf("anonymity" to "on")) to true,
+            )) {
+                val directory = Files.createTempDirectory("headless-ipns-hw")
+                val node = start(options, directory)
+                try {
+                    node.storage.persistsIpnsHighWater shouldBe persisted
+                } finally {
+                    node.stop()
+                }
+                Files.exists(directory.resolve("onion").resolve("ipns-high-water.bin")) shouldBe false
+            }
+        }
+
         test(
             "V0.10.0-J1b: anonymity on listens nowhere, is confined and refuses a bootstrap address without /p2p",
         ).config(
