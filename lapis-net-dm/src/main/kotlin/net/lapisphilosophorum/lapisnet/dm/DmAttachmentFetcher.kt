@@ -7,6 +7,7 @@ import net.lapisphilosophorum.lapisnet.directory.PeerDirectoryGossip
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
+import java.time.Duration
 
 private val logger = KotlinLogging.logger {}
 
@@ -91,11 +92,13 @@ object DmAttachmentFetcher {
         return plaintext
     }
 
+    /** [timeout] bounds the network fetch (wave Q21-DF); `null` keeps the storage default. */
     fun fetch(
         cid: Cid,
         sender: Secp256k1PublicKey,
         peerDirectory: PeerDirectoryGossip,
         storage: NabuStorage,
+        timeout: Duration? = null,
     ): ByteArray? {
         storage.getLocal(cid)?.let { return it }
 
@@ -121,7 +124,11 @@ object DmAttachmentFetcher {
                     storage.registerPeerAddress(addressWithP2P)
                 }
             }
-            storage.get(cid, peers = setOf(senderRecord.peerId))
+            if (timeout == null) {
+                storage.get(cid, peers = setOf(senderRecord.peerId))
+            } else {
+                storage.get(cid, peers = setOf(senderRecord.peerId), timeout = timeout)
+            }
         } catch (e: NabuStorageException) {
             logger.debug(
                 e,

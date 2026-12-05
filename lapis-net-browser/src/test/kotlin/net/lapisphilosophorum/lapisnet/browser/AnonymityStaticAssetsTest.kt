@@ -317,4 +317,33 @@ class AnonymityStaticAssetsTest :
             fn shouldNotContain "setTimeout"
             fn shouldNotContain "location.reload"
         }
+
+        test("Q21-DF: the DM forward structure and fixed texts, no innerHTML") {
+            val js = resource("dm.js")
+            val html = resource("dm.html")
+            for (id in listOf(
+                "dm-forward-picker-template",
+                "dm-forwarded-row-template",
+                "dm-forward-banner",
+                "dm-forwarded-rows",
+                "dm-forward-note",
+                "dm-add-attachment-forward-note",
+                "dm-stop-waiting",
+            )) {
+                html shouldContain "id=\"$id\""
+            }
+            html shouldContain "<span id=\"dm-compose-status\" aria-live=\"polite\">"
+            html shouldContain "Cancel forward</button>"
+            js shouldContain "DM_FORWARD_ERROR_TEXTS"
+            js
+                .lines()
+                .filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }
+                .joinToString("\n") shouldNotContain "innerHTML"
+            val stopped =
+                js.substring(
+                    js.indexOf("const DM_FORWARD_FALLBACK"),
+                    js.indexOf("const DM_FORWARD_PENDING_DIRECT"),
+                )
+            stopped shouldNotContain "Nothing was sent"
+        }
     })

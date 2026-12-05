@@ -1262,6 +1262,27 @@ class DmSessionManager private constructor(
     }
 
     /**
+     * Wave Q21-DF: the refusal checks of an "auto" send without any session, ratchet or lane work and without sending.
+     * Anonymity mode: the encoded size of [content] against the sealed-mailbox limit, the installed transport and
+     * `transport.resolve(recipient)` (lookups through circuits only). Throws [DmAnonymousDeliveryException] with the
+     * same fixed codes as [sendAuto]. Direct mode: no-op (the direct path falls back to an offline deposit, there is
+     * nothing to check). Never dials, never logs the recipient. [sendAuto] resolves again later, on purpose: a target
+     * can go stale.
+     */
+    fun preflightAuto(
+        recipient: Secp256k1PublicKey,
+        content: DmContent,
+    ) {
+        if (!anonymous) return
+        val plaintext = DmContentCodec.encode(content)
+        try {
+            resolveAnonymousTarget(recipient, plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    /**
      * V0.8.7 - sends a raw [payload] (opaque to this module - see [DmInboundCallSignal]'s own doc
      * comment) to [recipient] as a `CALL_SIGNAL` envelope, over an EXISTING session only - unlike
      * [send]/[sendOffline]/[sendAuto], this method NEVER bootstraps a fresh session via

@@ -5,6 +5,9 @@ import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -34,12 +37,13 @@ import net.lapisphilosophorum.lapisnet.dmonion.attachment.AnonymousAttachmentLim
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import java.util.Base64
+import java.util.concurrent.Semaphore
 
 private val logger = KotlinLogging.logger {}
 
 /**
  * V0.8.6b DM browser routes: `GET /api/dm`, `GET /api/dm/{peerHex}`, `POST /api/dm/{peerHex}`,
- * `POST /api/dm/{peerHex}/accept`, `GET /api/dm/attachment/{peerHex}/{cid}`. Kept in this dedicated
+ * `POST /api/dm/{peerHex}/accept`, `POST /api/dm/{peerHex}/forward` (wave Q21-DF), `GET /api/dm/attachment/{peerHex}/{cid}`. Kept in this dedicated
  * file for the exact same readability reason `MailApi.kt` gives for its own routes - see that
  * file's class doc comment, which applies verbatim here.
  *
@@ -64,7 +68,8 @@ private val logger = KotlinLogging.logger {}
  * both `MailboxGossip.attach` (offline pre-check, gossip and DHT path) and `DmSessionManager.attach` (post-decrypt
  * classification), built from the operator's `BrowserConfig`. With no gate configured (the default) everybody is
  * accepted as before; with a gate on, a sender who passes none of the gates is quarantined:
- *   - [DmMessageResponse.quarantined] carries the real classification of an inbound message.
+ *   - [DmMessageResponse.quarantined] carries the classification of an inbound message while its sender is not an
+ *     accepted contact; after "Accept" it is reported as `false` (the stored entry keeps its flag).
  *   - `POST /api/dm/{peerHex}/accept` marks the peer as an accepted contact, which makes the policy accept that peer
  *     regardless of the gates from then on. It is therefore guarded like a state-changing call route (loopback host and
  *     origin, see [requireLoopbackRequest]).
@@ -86,7 +91,8 @@ data class DmMessageResponse(
     val attachments: List<DmAttachmentSummary>,
     val epochSecond: Long,
     /** `true` only for an [DmHistoryEntry.Inbound] entry [net.lapisphilosophorum.lapisnet.dm.DmAcceptancePolicy]
-     * quarantined - always `false` for [DmHistoryEntry.Outbound]. */
+     * quarantined, and only while the peer is not an accepted contact - always `false` for
+     * [DmHistoryEntry.Outbound]. */
     val quarantined: Boolean,
     /** `null` for [DmHistoryEntry.Inbound] - mirrors [DmDeliveryState]'s own enum name for
      * `Outbound`. */
@@ -122,6 +128,24 @@ data class NewDmResponse(
     val deliveryState: String,
     /** V0.10.0-F1: `"direct"` or `"circuit"`. */
     val route: String = "direct",
+)
+
+/**
+ * Wave Q21-DF: `POST /api/dm/{peerHex}/forward`. Only these four fields exist; an unknown field is rejected.
+ */
+@Serializable
+data class DmForwardRequest(
+    val body: String,
+    val sourcePeerHex: String,
+    val sourceEpochSecond: Long,
+    val sourceAttachmentCids: List<String> = emptyList(),
+)
+
+@Serializable
+data class DmForwardResponse(
+    val deliveryState: String,
+    val route: String,
+    val attachments: Int,
 )
 
 @Serializable
@@ -178,6 +202,9 @@ class DmApiDependencies(
     val anonymousAttachments: AnonymousAttachmentFetcher? = null,
 )
 
+/** Wave Q21-DF: how many forwards may be in their network phase at once; more are answered `rate-limited`. */
+internal const val MAX_CONCURRENT_DM_FORWARDS = 2
+
 /** Wave Q21: refusal codes of the anonymity-mode attachment routes (fixed, content-free). */
 internal const val CODE_ATTACHMENTS_UNAVAILABLE_ANONYMOUS = "attachments-unavailable-anonymous"
 internal const val CODE_ATTACHMENT_TOO_LARGE_ANONYMOUS = "attachment-too-large-anonymous"
@@ -211,7 +238,10 @@ internal fun AnonymousAttachmentFetcher.Outcome.refusal(): Pair<HttpStatusCode, 
     }
 
 /** [inboundRoute] is the route of this node's own mode: an anonymity-mode node receives over circuits only. */
-private fun DmHistoryEntry.toResponse(inboundRoute: DmRoute): DmMessageResponse =
+private fun DmHistoryEntry.toResponse(
+    inboundRoute: DmRoute,
+    peerAccepted: Boolean,
+): DmMessageResponse =
     when (this) {
         is DmHistoryEntry.Inbound ->
             DmMessageResponse(
@@ -219,7 +249,8 @@ private fun DmHistoryEntry.toResponse(inboundRoute: DmRoute): DmMessageResponse 
                 body = content.body,
                 attachments = content.attachments.map { it.toSummary() },
                 epochSecond = epochSecond,
-                quarantined = quarantined,
+                // the entry's flag stays after "Accept"; the client must not see it any more
+                quarantined = quarantined && !peerAccepted,
                 deliveryState = null,
                 route = inboundRoute.wire,
             )
@@ -246,15 +277,18 @@ internal fun Route.installDmRoutes(
 ) {
     val route = deps.dmSessionManager.routeMode()
     val anonymous = route == DmRoute.CIRCUIT
+    // Wave Q21-DF: at most this many forwards use the network at once (normal mode has no fetch semaphore of its own).
+    val forwardSlots = Semaphore(MAX_CONCURRENT_DM_FORWARDS)
     get("/api/dm") {
         val conversations =
             deps.dmStore.peers().mapNotNull { peer ->
                 val last = deps.dmStore.lastEntryFor(peer) ?: return@mapNotNull null
+                val accepted = deps.dmAcceptedContacts.isAccepted(peer)
                 DmConversationSummary(
                     peerPublicKeyHex = peer.bytes.toHexString(),
                     peerFingerprint = peer.fingerprint(),
-                    lastMessage = last.toResponse(route),
-                    accepted = deps.dmAcceptedContacts.isAccepted(peer),
+                    lastMessage = last.toResponse(route, accepted),
+                    accepted = accepted,
                 )
             }
         call.respond(conversations)
@@ -266,7 +300,8 @@ internal fun Route.installDmRoutes(
             call.respond(HttpStatusCode.BadRequest, ErrorResponse("peerHex must be a valid secp256k1 public key hex"))
             return@get
         }
-        call.respond(deps.dmStore.historyFor(peer).map { it.toResponse(route) })
+        val accepted = deps.dmAcceptedContacts.isAccepted(peer)
+        call.respond(deps.dmStore.historyFor(peer).map { it.toResponse(route, accepted) })
     }
 
     post("/api/dm/{peerHex}") {
@@ -416,34 +451,15 @@ internal fun Route.installDmRoutes(
                 return@post
             }
 
-        val outcome =
-            try {
-                deps.dmSessionManager.sendAuto(peer, content)
-            } catch (e: DmAnonymousDeliveryException) {
-                // Fixed codes only; never a cause chain, an address, a peer id or a fingerprint.
-                logger.debug { "anonymous DM send refused: ${e.failure.code}" }
-                val status =
-                    if (e.failure == DmAnonymousFailure.MESSAGE_TOO_LARGE) {
-                        HttpStatusCode.PayloadTooLarge
-                    } else {
-                        HttpStatusCode.ServiceUnavailable
-                    }
-                call.respond(status, ErrorResponse(e.failure.code))
-                return@post
-            } catch (e: DmSessionException) {
-                // The message (which names peers) is never passed on to the client or logged.
-                logger.debug { "DM send failed (${e.javaClass.simpleName})" }
-                call.respond(HttpStatusCode.BadGateway, ErrorResponse("dm-send-failed"))
-                return@post
-            }
+        val outcome = call.sendOrRespond { deps.dmSessionManager.sendAuto(peer, content) } ?: return@post
 
-        val deliveryState =
-            when (outcome) {
-                DmSendOutcome.SENT_ONLINE -> DmDeliveryState.SENT
-                DmSendOutcome.QUEUED_FOR_PICKUP -> DmDeliveryState.QUEUED_FOR_PICKUP
-            }
+        val deliveryState = outcome.toDeliveryState()
         deps.dmStore.recordOutbound(peer, content, deliveryState, route = route)
         call.respond(NewDmResponse(deliveryState.name, route.wire))
+    }
+
+    post("/api/dm/{peerHex}/forward") {
+        handleDmForward(call, deps, storage, localPublicKey, route, forwardSlots)
     }
 
     post("/api/dm/{peerHex}/accept") {
@@ -553,6 +569,199 @@ internal fun Route.installDmRoutes(
     }
 }
 
+private fun DmSendOutcome.toDeliveryState(): DmDeliveryState =
+    when (this) {
+        DmSendOutcome.SENT_ONLINE -> DmDeliveryState.SENT
+        DmSendOutcome.QUEUED_FOR_PICKUP -> DmDeliveryState.QUEUED_FOR_PICKUP
+    }
+
+private fun DmAnonymousFailure.status(): HttpStatusCode =
+    if (this == DmAnonymousFailure.MESSAGE_TOO_LARGE) {
+        HttpStatusCode.PayloadTooLarge
+    } else {
+        HttpStatusCode.ServiceUnavailable
+    }
+
+/**
+ * Runs [send] and answers a failure with its fixed code (shared by the send and the forward route); `null` means the
+ * call has been answered. [codeOf] names the code of an anonymity-mode refusal.
+ */
+private suspend fun ApplicationCall.sendOrRespond(
+    codeOf: (DmAnonymousFailure) -> String = { it.code },
+    send: () -> DmSendOutcome,
+): DmSendOutcome? =
+    try {
+        send()
+    } catch (e: DmAnonymousDeliveryException) {
+        // Fixed codes only; never a cause chain, an address, a peer id or a fingerprint.
+        logger.debug { "anonymous DM send refused: ${e.failure.code}" }
+        respond(e.failure.status(), ErrorResponse(codeOf(e.failure)))
+        null
+    } catch (e: DmSessionException) {
+        // The message (which names peers) is never passed on to the client or logged.
+        logger.debug { "DM send failed (${e.javaClass.simpleName})" }
+        respond(HttpStatusCode.BadGateway, ErrorResponse("dm-send-failed"))
+        null
+    }
+
+private suspend fun ApplicationCall.refuseForward(
+    status: HttpStatusCode,
+    code: String,
+) {
+    logger.debug { "DM forward refused: $code" }
+    respond(status, ErrorResponse(code))
+}
+
+/**
+ * Wave Q21-DF: `POST /api/dm/{peerHex}/forward` - forwards a RECEIVED message to `peerHex`. The client names only the
+ * source conversation, the source time and a subset of the source's attachment CIDs; name, MIME type, size, key and
+ * original sender come from the DM store. Order: resolve, quarantine, sizes, preflight (circuit lookups only), fetch,
+ * verify, re-seal, ONE send. Nothing is sent unless every attachment succeeded.
+ */
+private suspend fun handleDmForward(
+    call: ApplicationCall,
+    deps: DmApiDependencies,
+    storage: NabuStorage,
+    localPublicKey: Secp256k1PublicKey,
+    route: DmRoute,
+    forwardSlots: Semaphore,
+) {
+    val anonymous = route == DmRoute.CIRCUIT
+    val target = parseHexPublicKeyOrNull(call.parameters["peerHex"] ?: "")
+    if (target == null) {
+        call.respond(HttpStatusCode.BadRequest, ErrorResponse("peerHex must be a valid secp256k1 public key hex"))
+        return
+    }
+    // before anything: this route makes the node fetch from the original sender at a time the requester chooses
+    if (!call.requireLoopbackRequest()) return
+    // answered here: the generic handler would log the parse error, which quotes the request
+    val request =
+        try {
+            call.receive<DmForwardRequest>()
+        } catch (e: BadRequestException) {
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid forward request"))
+            return
+        } catch (e: ContentTransformationException) {
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid forward request"))
+            return
+        }
+
+    if (request.body.toByteArray(Charsets.UTF_8).size > DmContentCodec.MAX_DM_BODY_BYTES) {
+        call.respond(
+            HttpStatusCode.BadRequest,
+            ErrorResponse("body must be at most ${DmContentCodec.MAX_DM_BODY_BYTES} UTF-8 bytes"),
+        )
+        return
+    }
+    if (request.sourceAttachmentCids.size > DmContentCodec.MAX_DM_ATTACHMENTS) {
+        call.refuseForward(HttpStatusCode.PayloadTooLarge, CODE_FORWARD_TOO_MANY_ATTACHMENTS)
+        return
+    }
+    val sourcePeer = parseHexPublicKeyOrNull(request.sourcePeerHex)
+    val parsedCids = request.sourceAttachmentCids.map { parseCidOrNull(it) }
+    val wanted = parsedCids.filterNotNull()
+    if (sourcePeer == null || wanted.size != parsedCids.size) {
+        call.refuseForward(HttpStatusCode.NotFound, CODE_FORWARD_SOURCE_NOT_FOUND)
+        return
+    }
+    if (wanted.toSet().size != wanted.size) {
+        call.respond(HttpStatusCode.BadRequest, ErrorResponse("duplicate attachment CIDs"))
+        return
+    }
+
+    // exactly one received message may match; zero and several look the same
+    val entry =
+        deps.dmStore
+            .historyFor(sourcePeer)
+            .filterIsInstance<DmHistoryEntry.Inbound>()
+            .filter { candidate ->
+                candidate.epochSecond == request.sourceEpochSecond &&
+                    candidate.content.attachments
+                        .map { it.cid }
+                        .containsAll(wanted)
+            }.singleOrNull()
+    if (entry == null) {
+        call.refuseForward(HttpStatusCode.NotFound, CODE_FORWARD_SOURCE_NOT_FOUND)
+        return
+    }
+    // the entry's flag stays after "Accept", so an accepted contact lifts it
+    if (entry.quarantined && !deps.dmAcceptedContacts.isAccepted(sourcePeer)) {
+        call.refuseForward(HttpStatusCode.Conflict, CODE_FORWARD_SOURCE_QUARANTINED)
+        return
+    }
+    val sourceRefs = wanted.map { cid -> entry.content.attachments.first { it.cid == cid } }
+    if (anonymous) {
+        if (sourceRefs.any { it.size > MAX_ANONYMOUS_DM_ATTACHMENT_BYTES }) {
+            call.refuseForward(HttpStatusCode.PayloadTooLarge, CODE_ATTACHMENT_TOO_LARGE_ANONYMOUS)
+            return
+        }
+    } else if (sourceRefs.any { it.size > DmContentCodec.MAX_DM_ATTACHMENT_BYTES } ||
+        sourceRefs.sumOf { it.size } > DmContentCodec.MAX_DM_ATTACHMENT_TOTAL_BYTES
+    ) {
+        call.refuseForward(HttpStatusCode.PayloadTooLarge, CODE_FORWARD_ATTACHMENTS_TOO_LARGE)
+        return
+    }
+    // never sent: it has the shape (and so the encoded size) of the content that will be sent
+    val provisional =
+        try {
+            DmContent(request.body, sourceRefs)
+        } catch (e: IllegalArgumentException) {
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid forward request"))
+            return
+        }
+
+    if (!forwardSlots.tryAcquire()) {
+        call.refuseForward(HttpStatusCode.ServiceUnavailable, CODE_RATE_LIMITED)
+        return
+    }
+    try {
+        try {
+            deps.dmSessionManager.preflightAuto(target, provisional)
+        } catch (e: DmAnonymousDeliveryException) {
+            call.refuseForward(e.failure.status(), e.failure.code)
+            return
+        }
+        val resolver =
+            DmForwardResolver(
+                anonymous = anonymous,
+                localKey = localPublicKey,
+                local = { storage.getLocal(it) },
+                store = { bytes -> if (anonymous) storage.putUnserved(bytes) else storage.put(bytes) },
+                anonymousFetcher = if (anonymous) deps.anonymousAttachments else null,
+                directFetch = { ref, sender, timeout ->
+                    // never reached in anonymity mode (the resolver takes the circuit path); refuse to dial anyway
+                    check(!anonymous) { "no direct fetch in anonymity mode" }
+                    DmAttachmentFetcher.fetch(ref.cid, sender, deps.peerDirectory, storage, timeout)
+                },
+            )
+        val refs =
+            when (val step = resolver.resolve(sourceRefs.map { DmForwardSource(it, sourcePeer) })) {
+                is ForwardStep.Ok -> step.value
+                is ForwardStep.Refused -> {
+                    call.refuseForward(step.refusal.status, step.refusal.code)
+                    return
+                }
+            }
+        val content = DmContent(request.body, refs)
+        // after a fetch, "not reachable" must not claim that no attachment was fetched
+        val codeOf = { failure: DmAnonymousFailure ->
+            if (failure == DmAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY && refs.isNotEmpty()) {
+                CODE_FORWARD_RECIPIENT_LOST
+            } else {
+                failure.code
+            }
+        }
+        val outcome =
+            call.sendOrRespond(codeOf) { deps.dmSessionManager.sendAuto(target, content) } ?: return
+        val deliveryState = outcome.toDeliveryState()
+        deps.dmStore.recordOutbound(target, content, deliveryState, route = route)
+        logger.debug { "DM forward sent (${refs.size} attachments)" }
+        call.respond(DmForwardResponse(deliveryState.name, route.wire, refs.size))
+    } finally {
+        forwardSlots.release()
+    }
+}
+
 /**
  * Wave Q21: the encrypted blob of [ref] in anonymity mode - local, or fetched from [sender]'s onion service. An outbound
  * attachment (sender = this node) is only ever local. `null` when no fetcher is wired (not ready).
@@ -582,7 +791,7 @@ private suspend fun anonymousDmBlob(
 }
 
 /** Sends [bytes] as a download named [name] with content type [mime] (or octet-stream). */
-internal suspend fun io.ktor.server.application.ApplicationCall.respondAttachmentBytes(
+internal suspend fun ApplicationCall.respondAttachmentBytes(
     name: String,
     mime: String,
     bytes: ByteArray,

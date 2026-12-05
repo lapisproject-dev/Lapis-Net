@@ -335,4 +335,36 @@ class DmAttachmentFetcherTest :
                     ),
                 ).shouldBeNull()
         }
+
+        test("fetch: a caller timeout bounds the network fetch") {
+            val fetcher = buildDmTestNode()
+            // accepts TCP connections (the backlog) and never speaks, so the dial hangs
+            val silent = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+            try {
+                val senderIdentity = DualKeyIdentity.generate()
+                fetcher.peerDirectory.announce(
+                    PeerRecord.create(
+                        identity = senderIdentity,
+                        addresses = listOf(Multiaddr("/ip4/127.0.0.1/tcp/${silent.localPort}")),
+                        capabilities = setOf(PeerCapability.DM),
+                        sequenceNumber = 1,
+                        notValidAfterEpochSecond = Instant.now().epochSecond + 3600,
+                    ),
+                )
+                val neverStoredCid = Cid.buildCidV1(Cid.Codec.Raw, Multihash.Type.sha2_256, ByteArray(32) { 11 })
+                val start = System.nanoTime()
+                DmAttachmentFetcher
+                    .fetch(
+                        neverStoredCid,
+                        senderIdentity.secp256k1KeyPair.publicKey,
+                        fetcher.peerDirectory,
+                        fetcher.storage,
+                        java.time.Duration.ofSeconds(1),
+                    ).shouldBeNull()
+                ((System.nanoTime() - start) / 1_000_000 < 4_000) shouldBe true
+            } finally {
+                silent.close()
+                fetcher.stop()
+            }
+        }
     })

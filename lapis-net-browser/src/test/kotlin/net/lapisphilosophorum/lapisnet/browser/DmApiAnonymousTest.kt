@@ -14,6 +14,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import net.lapisphilosophorum.lapisnet.directory.PeerDirectoryGossip
@@ -69,11 +73,16 @@ private class ScriptedTransport(
     @Volatile var failure: DmAnonymousFailure? = null
 
     @Volatile var online = true
+
+    /** Every resolve after this many fails as "not reachable". */
+    @Volatile var failAfter = Int.MAX_VALUE
     val resolves = AtomicInteger()
     val deposits = AtomicInteger()
 
     override fun resolve(recipient: Secp256k1PublicKey): AnonymousDmTarget {
-        resolves.incrementAndGet()
+        if (resolves.incrementAndGet() > failAfter) {
+            throw DmAnonymousDeliveryException(DmAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY)
+        }
         failure?.let { throw DmAnonymousDeliveryException(it) }
         return AnonymousDmTarget(recipient, requireNotNull(bundles.lookup(recipient)).x25519IdentityKey, null, online)
     }
@@ -102,6 +111,11 @@ internal class ScriptedAttachmentClient : AttachmentFetchClient {
     val senders = java.util.concurrent.CopyOnWriteArrayList<Secp256k1PublicKey>()
     val maxBytes = java.util.concurrent.CopyOnWriteArrayList<Int>()
 
+    /** While `true` a fetch stays open until the test completes its future in [hanging]. */
+    @Volatile var hang = false
+    val hanging =
+        java.util.concurrent.CopyOnWriteArrayList<java.util.concurrent.CompletableFuture<AttachmentFetchResult>>()
+
     override fun fetch(
         sender: Secp256k1PublicKey,
         cid: io.ipfs.cid.Cid,
@@ -111,6 +125,11 @@ internal class ScriptedAttachmentClient : AttachmentFetchClient {
         calls.incrementAndGet()
         senders += sender
         this.maxBytes += maxBytes
+        if (hang) {
+            return java.util.concurrent
+                .CompletableFuture<AttachmentFetchResult>()
+                .also { hanging += it }
+        }
         return java.util.concurrent.CompletableFuture
             .completedFuture(next)
     }
@@ -131,6 +150,7 @@ private class AnonHarness(
     val identity: DualKeyIdentity = DualKeyIdentity.generate(),
     /** Wave Q21: the scripted fetch over circuits; `null` wires no fetcher at all (anonymity not ready). */
     val client: ScriptedAttachmentClient? = ScriptedAttachmentClient(),
+    fetcherSlots: Int = 2,
 ) {
     val node: LapisNode = LapisNode.create(identity).also { it.start(bootstrapPeers = emptyList()) }
 
@@ -152,7 +172,9 @@ private class AnonHarness(
     val prekeyBundleGossip = PrekeyBundleGossip.attach(pubsub, storage)
     val dmStore = DmStore()
     val fetcher: AnonymousAttachmentFetcher? =
-        client?.let { c -> AnonymousAttachmentFetcher(NabuAttachmentBlobStore(storage), { c }) }
+        client?.let { c ->
+            AnonymousAttachmentFetcher(NabuAttachmentBlobStore(storage), { c }, maxConcurrent = fetcherSlots)
+        }
     val sessionDir = Files.createTempDirectory("dm-api-anon-sessions")
     val dmSessionManager: DmSessionManager
     val transport: ScriptedTransport
@@ -214,6 +236,22 @@ private class AnonHarness(
         return recipient.secp256k1KeyPair.publicKey
     }
 
+    fun inbound(
+        sender: Secp256k1PublicKey,
+        epochSecond: Long,
+        body: String,
+        attachments: List<DmAttachmentRef>,
+    ) = dmStore.recordInbound(
+        net.lapisphilosophorum.lapisnet.dm.DmInboundMessage(
+            sender,
+            ByteArray(0),
+            DmContent(body, attachments),
+            false,
+            ByteArray(1),
+            epochSecond,
+        ),
+    )
+
     fun sessionFiles(): Int =
         Files.list(sessionDir).use { s ->
             s
@@ -239,6 +277,24 @@ private class AnonHarness(
 }
 
 private fun hexOf(key: Secp256k1PublicKey): String = key.bytes.joinToString("") { "%02x".format(it) }
+
+/** An attachment that is not local: its ref and the blob the original sender would serve. */
+private fun remoteRef(plaintext: ByteArray): Pair<DmAttachmentRef, ByteArray> {
+    val encrypted = DmAttachmentCipher.encrypt(plaintext, SecureRandom())
+    val blob = EncryptedDmAttachmentBlobCodec.encode(encrypted.blob)
+    return DmAttachmentRef(rawCidOf(blob), "r.txt", "text/plain", plaintext.size.toLong(), encrypted.key) to blob
+}
+
+private suspend fun io.ktor.client.HttpClient.forwardAnon(
+    target: Secp256k1PublicKey,
+    source: Secp256k1PublicKey,
+    epochSecond: Long,
+    refs: List<DmAttachmentRef>,
+    body: String = "fwd",
+) = post("/api/dm/${hexOf(target)}/forward") {
+    contentType(ContentType.Application.Json)
+    setBody(anonJson.encodeToString(DmForwardRequest(body, hexOf(source), epochSecond, refs.map { it.cid.toString() })))
+}
 
 class DmApiAnonymousTest :
     FunSpec({
@@ -546,6 +602,225 @@ class DmApiAnonymousTest :
                         }.bodyAsText() shouldBe
                         "zz"
                 }
+            } finally {
+                h.stop()
+            }
+        }
+
+        // Wave Q21-DF: forwarding in anonymity mode.
+        test("forward: fetched over circuits only, sealed again unserved, only the new blob is offered") {
+            val h = AnonHarness()
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = h.knownRecipient()
+                val (ref, blob) = remoteRef("remote forward".toByteArray())
+                h.inbound(source, 1_000, "original", listOf(ref))
+                val c = checkNotNull(h.client)
+                c.next = AttachmentFetchResult.Found(blob)
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val response = client.forwardAnon(target, source, 1_000, listOf(ref))
+                    response.status shouldBe HttpStatusCode.OK
+                    response.bodyAsText() shouldBe """{"deliveryState":"SENT","route":"circuit","attachments":1}"""
+                }
+                val fresh =
+                    h.dmStore
+                        .historyFor(target)
+                        .single()
+                        .content.attachments
+                        .single()
+                fresh.cid shouldNotBe ref.cid
+                c.calls.get() shouldBe 1
+                c.senders.single() shouldBe source
+                h.storage.getLocal(fresh.cid) shouldNotBe null
+                h.storage.isServed(fresh.cid) shouldBe false
+                h.storage.isServed(ref.cid) shouldBe false
+                val offered = BrowserOutboundAttachmentSource(h.dmStore, SentFolder(), { h.storage.getLocal(it) })
+                offered.find(fresh.cid) shouldNotBe null
+                offered.find(ref.cid) shouldBe null
+                h.connections.get() shouldBe 0
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("forward: refusals before the fetch never ask for an attachment") {
+            val h = AnonHarness()
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = h.knownRecipient()
+                val (ref, _) = remoteRef("x".toByteArray())
+                val big =
+                    DmAttachmentRef(
+                        rawCidOf(ByteArray(3)),
+                        "b",
+                        "a/b",
+                        MAX_ANONYMOUS_DM_ATTACHMENT_BYTES + 1L,
+                        ByteArray(32) { 1 },
+                    )
+                h.inbound(source, 1_000, "original", listOf(ref))
+                h.inbound(source, 2_000, "original", listOf(big))
+                val c = checkNotNull(h.client)
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+
+                    suspend fun expect(
+                        response: io.ktor.client.statement.HttpResponse,
+                        status: HttpStatusCode,
+                        code: String,
+                    ) {
+                        response.status shouldBe status
+                        response.bodyAsText() shouldBe """{"error":"$code"}"""
+                    }
+                    expect(
+                        client.forwardAnon(target, source, 2_000, listOf(big)),
+                        HttpStatusCode.PayloadTooLarge,
+                        "attachment-too-large-anonymous",
+                    )
+                    expect(
+                        client.forwardAnon(target, source, 1_000, listOf(ref), "y".repeat(6_000)),
+                        HttpStatusCode.PayloadTooLarge,
+                        "message-too-large-anonymous",
+                    )
+                    h.transport.failure = DmAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY
+                    expect(
+                        client.forwardAnon(target, source, 1_000, listOf(ref)),
+                        HttpStatusCode.ServiceUnavailable,
+                        "recipient-not-reachable-anonymously",
+                    )
+                }
+                c.calls.get() shouldBe 0
+                h.transport.deposits.get() shouldBe 0
+                h.sessionFiles() shouldBe 0
+                h.dmStore.historyFor(target).size shouldBe 0
+                h.connections.get() shouldBe 0
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("forward: every failed fetch has its code and nothing is sent") {
+            val h = AnonHarness()
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = h.knownRecipient()
+                val (ref, _) = remoteRef("x".toByteArray())
+                h.inbound(source, 1_000, "original", listOf(ref))
+                val c = checkNotNull(h.client)
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    for (
+                    (result, expected) in
+                    listOf(
+                        AttachmentFetchResult.NotFound to "attachments-unavailable",
+                        AttachmentFetchResult.Unavailable(AttachmentFetchFailure.TIMEOUT) to "attachment-fetch-timeout",
+                        AttachmentFetchResult.Unavailable(AttachmentFetchFailure.RATE_LIMITED) to "rate-limited",
+                        AttachmentFetchResult.Unavailable(AttachmentFetchFailure.NOT_READY) to "anonymity-not-ready",
+                    )
+                    ) {
+                        c.next = result
+                        client.forwardAnon(target, source, 1_000, listOf(ref)).bodyAsText() shouldBe
+                            """{"error":"$expected"}"""
+                    }
+                }
+                h.sessionFiles() shouldBe 0
+                h.dmStore.historyFor(target).size shouldBe 0
+                h.connections.get() shouldBe 0
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("forward: only two at once, a third is rate-limited, and every refusal gives its slot back") {
+            // more fetcher slots than forward slots: a "rate-limited" here can only come from the route
+            val h = AnonHarness(fetcherSlots = 10)
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = h.knownRecipient()
+                val (ref, blob) = remoteRef("slots".toByteArray())
+                h.inbound(source, 1_000, "original", listOf(ref))
+                val attachments = h.client!!
+                val unavailable = """{"error":"attachments-unavailable"}"""
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+
+                    suspend fun forward() = client.forwardAnon(target, source, 1_000, listOf(ref))
+
+                    // two forwards hang in their fetch, a third is refused; afterwards both slots are free again
+                    suspend fun expectTwoSlots() {
+                        attachments.hanging.clear()
+                        attachments.hang = true
+                        coroutineScope {
+                            val running = List(MAX_CONCURRENT_DM_FORWARDS) { async { forward() } }
+                            try {
+                                withTimeout(30_000) {
+                                    while (attachments.hanging.size < MAX_CONCURRENT_DM_FORWARDS) delay(20)
+                                }
+                                val third = withTimeout(30_000) { forward() }
+                                third.status shouldBe HttpStatusCode.ServiceUnavailable
+                                third.bodyAsText() shouldBe """{"error":"rate-limited"}"""
+                                attachments.hanging.size shouldBe MAX_CONCURRENT_DM_FORWARDS
+                            } finally {
+                                attachments.hang = false
+                                attachments.hanging.forEach { it.complete(AttachmentFetchResult.NotFound) }
+                            }
+                            running.forEach { it.await().bodyAsText() shouldBe unavailable }
+                        }
+                    }
+
+                    // preflight refusal, more often than there are slots
+                    h.transport.failure = DmAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY
+                    repeat(MAX_CONCURRENT_DM_FORWARDS + 1) {
+                        forward().bodyAsText() shouldBe """{"error":"recipient-not-reachable-anonymously"}"""
+                    }
+                    h.transport.failure = null
+                    expectTwoSlots()
+
+                    // resolver refusal
+                    repeat(MAX_CONCURRENT_DM_FORWARDS + 1) { forward().bodyAsText() shouldBe unavailable }
+                    expectTwoSlots()
+
+                    // send failure: the preflight's resolve succeeds, the send's does not
+                    attachments.next = AttachmentFetchResult.Found(blob)
+                    repeat(MAX_CONCURRENT_DM_FORWARDS + 1) {
+                        h.transport.failAfter = h.transport.resolves.get() + 1
+                        forward().bodyAsText() shouldBe """{"error":"forward-recipient-lost"}"""
+                    }
+                    h.transport.failAfter = Int.MAX_VALUE
+                    // the blob is local by now, so a successful forward shows the slot came back
+                    forward().status shouldBe HttpStatusCode.OK
+                }
+            } finally {
+                h.stop()
+            }
+        }
+
+        test(
+            "forward: a recipient lost after the fetch gets forward-recipient-lost; without attachments the old code",
+        ) {
+            val h = AnonHarness()
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = h.knownRecipient()
+                val (ref, blob) = remoteRef("x".toByteArray())
+                h.inbound(source, 1_000, "original", listOf(ref))
+                h.inbound(source, 2_000, "text only", emptyList())
+                val c = checkNotNull(h.client)
+                c.next = AttachmentFetchResult.Found(blob)
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    // the preflight resolve passes, the one of the send fails
+                    h.transport.failAfter = h.transport.resolves.get() + 1
+                    val lost = client.forwardAnon(target, source, 1_000, listOf(ref))
+                    lost.status shouldBe HttpStatusCode.ServiceUnavailable
+                    lost.bodyAsText() shouldBe """{"error":"forward-recipient-lost"}"""
+                    h.transport.failAfter = h.transport.resolves.get() + 1
+                    client.forwardAnon(target, source, 2_000, emptyList()).bodyAsText() shouldBe
+                        """{"error":"recipient-not-reachable-anonymously"}"""
+                }
+                c.calls.get() shouldBe 1
+                h.sessionFiles() shouldBe 0
+                h.dmStore.historyFor(target).size shouldBe 0
             } finally {
                 h.stop()
             }

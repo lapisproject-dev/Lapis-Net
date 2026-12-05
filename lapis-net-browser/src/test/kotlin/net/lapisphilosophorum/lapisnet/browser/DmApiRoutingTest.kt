@@ -143,6 +143,35 @@ private class DmTestHarness(
         return DmAttachmentRef(cid, "note.txt", "text/plain", bytes.size.toLong(), encrypted.key)
     }
 
+    /** A recipient whose prekey bundle this node knows; it is offline, so a send is queued. */
+    fun forwardRecipient(): net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey {
+        val recipient = DualKeyIdentity.generate()
+        val store =
+            PrekeyStore.create(
+                Files.createTempDirectory("dm-api-routing-peer"),
+                recipient,
+                oneTimePrekeyCount = 2,
+            )
+        runCatching { prekeyBundleGossip.announce(store.publishBundle(recipient, Instant.now().epochSecond + 3600)) }
+        return recipient.secp256k1KeyPair.publicKey
+    }
+
+    fun inbound(
+        sender: net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey,
+        epochSecond: Long,
+        attachments: List<DmAttachmentRef>,
+        quarantined: Boolean = false,
+    ) = dmStore.recordInbound(
+        net.lapisphilosophorum.lapisnet.dm.DmInboundMessage(
+            sender,
+            ByteArray(0),
+            DmContent("original", attachments),
+            quarantined,
+            ByteArray(1),
+            epochSecond,
+        ),
+    )
+
     fun stop() {
         runCatching { dmSessionManager.stop() }
         mailboxGossip.stop()
@@ -161,6 +190,23 @@ private class DmTestHarness(
 
 private fun hexOf(publicKey: net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey): String =
     publicKey.bytes.joinToString("") { "%02x".format(it) }
+
+private fun forwardBody(
+    source: net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey,
+    epochSecond: Long,
+    cids: List<String>,
+    body: String = "fwd",
+): String = json.encodeToString(DmForwardRequest(body, hexOf(source), epochSecond, cids))
+
+private suspend fun io.ktor.client.HttpClient.forward(
+    target: net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey,
+    body: String,
+    extra: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {},
+) = post("/api/dm/${hexOf(target)}/forward") {
+    contentType(ContentType.Application.Json)
+    setBody(body)
+    extra()
+}
 
 class DmApiRoutingTest :
     FunSpec({
@@ -627,6 +673,142 @@ class DmApiRoutingTest :
                 pubsub.stop()
                 storage.stop()
                 runCatching { node.stop() }
+            }
+        }
+
+        // Wave Q21-DF: forwarding in normal mode. Sources are injected into the store, their blobs are local.
+        test("forward: new refs are sent and recorded, the copy downloads to the original plaintext") {
+            val h = DmTestHarness()
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = h.forwardRecipient()
+                val original = h.putEncryptedAttachment("forwarded text".toByteArray())
+                h.inbound(source, 1_000, listOf(original))
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val response = client.forward(target, forwardBody(source, 1_000, listOf(original.cid.toString())))
+                    response.status shouldBe HttpStatusCode.OK
+                    val parsed = json.decodeFromString<DmForwardResponse>(response.bodyAsText())
+                    parsed.attachments shouldBe 1
+                    parsed.route shouldBe "direct"
+                    val sent = h.dmStore.historyFor(target).single()
+                    val fresh = sent.content.attachments.single()
+                    (fresh.cid == original.cid) shouldBe false
+                    fresh.encryptionKey.contentEquals(original.encryptionKey) shouldBe false
+                    client
+                        .get(
+                            "/api/dm/attachment/${hexOf(target)}/${fresh.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
+                        .bodyAsText() shouldBe "forwarded text"
+                }
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("forward: guards, strict body and source checks; nothing is sent") {
+            val h = DmTestHarness()
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = h.forwardRecipient()
+                val ref = h.putEncryptedAttachment("a".toByteArray())
+                val foreign = h.putEncryptedAttachment("b".toByteArray())
+                val cid = ref.cid.toString()
+                h.inbound(source, 1_000, listOf(ref))
+                h.inbound(source, 2_000, emptyList())
+                h.inbound(source, 2_000, emptyList())
+                h.inbound(source, 3_000, listOf(foreign), quarantined = true)
+                h.dmStore.recordOutbound(source, DmContent("own", listOf(ref)), DmDeliveryState.SENT, 4_000)
+                val valid = forwardBody(source, 1_000, listOf(cid))
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    client
+                        .forward(
+                            target,
+                            valid,
+                        ) { header(HttpHeaders.Origin, "https://attacker.example") }
+                        .status shouldBe
+                        HttpStatusCode.Forbidden
+                    client.forward(target, valid) { header("Sec-Fetch-Site", "cross-site") }.status shouldBe
+                        HttpStatusCode.Forbidden
+                    client.forward(target, valid) { header(HttpHeaders.Host, "evil.example") }.status.value shouldBe 421
+                    // not JSON: never accepted
+                    val form =
+                        client.post("/api/dm/${hexOf(target)}/forward") {
+                            contentType(ContentType.Text.Plain)
+                            setBody(valid)
+                        }
+                    form.status shouldBe HttpStatusCode.BadRequest
+                    for (extra in listOf("key", "name")) {
+                        client.forward(target, valid.dropLast(1) + ",\"$extra\":\"x\"}").status shouldBe
+                            HttpStatusCode.BadRequest
+                    }
+
+                    suspend fun expect(
+                        body: String,
+                        status: HttpStatusCode,
+                        code: String,
+                    ) {
+                        val response = client.forward(target, body)
+                        response.status shouldBe status
+                        response.bodyAsText() shouldBe """{"error":"$code"}"""
+                    }
+                    val notFound = "forward-source-not-found"
+                    expect(forwardBody(source, 999, listOf(cid)), HttpStatusCode.NotFound, notFound)
+                    expect(forwardBody(source, 2_000, emptyList()), HttpStatusCode.NotFound, notFound)
+                    expect(
+                        forwardBody(source, 1_000, listOf(foreign.cid.toString())),
+                        HttpStatusCode.NotFound,
+                        notFound,
+                    )
+                    expect(forwardBody(source, 4_000, listOf(cid)), HttpStatusCode.NotFound, notFound)
+                    expect(forwardBody(source, 1_000, listOf("nonsense")), HttpStatusCode.NotFound, notFound)
+                    expect(
+                        forwardBody(source, 3_000, listOf(foreign.cid.toString())),
+                        HttpStatusCode.Conflict,
+                        "forward-source-quarantined",
+                    )
+                    expect(
+                        forwardBody(source, 1_000, List(5) { cid }),
+                        HttpStatusCode.PayloadTooLarge,
+                        "too-many-attachments",
+                    )
+                    client.forward(target, forwardBody(source, 1_000, listOf(cid, cid))).status shouldBe
+                        HttpStatusCode.BadRequest
+                    client.forward(target, forwardBody(source, 1_000, listOf(cid), "x".repeat(40_000))).status shouldBe
+                        HttpStatusCode.BadRequest
+                    h.dmStore.historyFor(target).size shouldBe 0
+
+                    // "Accept" lifts the quarantine although the entry keeps its flag
+                    h.dmAcceptedContacts.accept(source)
+                    // ... and the history no longer reports it, so the page offers "Forward" again
+                    val history = client.get("/api/dm/${hexOf(source)}").bodyAsText()
+                    json.decodeFromString<List<DmMessageResponse>>(history).none { it.quarantined } shouldBe true
+                    client.forward(target, forwardBody(source, 3_000, listOf(foreign.cid.toString()))).status shouldBe
+                        HttpStatusCode.OK
+                }
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("forward: a failing send is 502 dm-send-failed and records nothing") {
+            val h = DmTestHarness()
+            try {
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                // no prekey bundle known: sendAuto throws after the attachments were sealed again
+                val unknown = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val ref = h.putEncryptedAttachment("a".toByteArray())
+                h.inbound(source, 1_000, listOf(ref))
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val response = client.forward(unknown, forwardBody(source, 1_000, listOf(ref.cid.toString())))
+                    response.status shouldBe HttpStatusCode.BadGateway
+                    response.bodyAsText() shouldBe """{"error":"dm-send-failed"}"""
+                }
+                h.dmStore.historyFor(unknown).size shouldBe 0
+            } finally {
+                h.stop()
             }
         }
     })

@@ -3,8 +3,6 @@ package net.lapisphilosophorum.lapisnet.browser
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ipfs.cid.Cid
 import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
 import net.lapisphilosophorum.lapisnet.dmonion.attachment.AnonymousAttachmentLimits
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.mail.AttachmentRef
@@ -14,7 +12,6 @@ import net.lapisphilosophorum.lapisnet.mail.MailAttachmentCipher
 import net.lapisphilosophorum.lapisnet.mail.MessageBodyCodec
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 private val logger = KotlinLogging.logger {}
 
@@ -62,57 +59,72 @@ internal class MailForwardResolver(
         ) : ForwardOutcome
     }
 
-    suspend fun resolve(sources: List<ForwardSource>): ForwardOutcome {
-        // Cheap checks first, no network: an attachment that cannot be fetched at all, one that is too large, too many fetches.
-        var fetches = 0
-        for (source in sources) {
+    private val core = ForwardFetchCore(deadline = deadline)
+
+    private val codes =
+        ForwardRefusalCodes(
+            tooManyFetches =
+                ForwardRefusal(HttpStatusCode.PayloadTooLarge, MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS.wire),
+            timeout = ForwardRefusal(HttpStatusCode.GatewayTimeout, CODE_ATTACHMENT_FETCH_TIMEOUT_ANONYMOUS),
+        )
+
+    suspend fun resolve(sources: List<ForwardSource>): ForwardOutcome =
+        when (val step = core.run(sources, MailForwardAdapter(), codes)) {
+            is ForwardStep.Ok -> {
+                logger.debug { "forward resolved ${step.value.size} attachments" }
+                ForwardOutcome.Refs(step.value)
+            }
+            is ForwardStep.Refused -> ForwardOutcome.Refused(step.refusal.status, step.refusal.code)
+        }
+
+    private inner class MailForwardAdapter : ForwardSourceAdapter<ForwardSource, AttachmentRef> {
+        override fun precheck(source: ForwardSource): ForwardRefusal? {
             val ref = source.ref
             if (ref.size + EncryptedAttachmentBlobCodec.OVERHEAD_BYTES > AnonymousAttachmentLimits.MAX_BLOB_BYTES) {
-                return refused(HttpStatusCode.PayloadTooLarge, CODE_ATTACHMENT_TOO_LARGE_ANONYMOUS)
+                return ForwardRefusal(HttpStatusCode.PayloadTooLarge, CODE_ATTACHMENT_TOO_LARGE_ANONYMOUS)
             }
-            if (runCatching { local(ref.cid) }.getOrNull() != null) continue
+            if (isLocal(source)) return null
             if (ref.encryptionKey == null || source.originalSender == localKey) return unavailable()
-            fetches++
+            return null
         }
-        if (fetches > MAX_FORWARD_FETCHES) {
-            return refused(HttpStatusCode.PayloadTooLarge, MailAnonymousFailure.MAIL_TOO_LARGE_ANONYMOUS.wire)
-        }
-        return try {
-            withTimeout(deadline) { resolveAll(sources) }
-        } catch (_: TimeoutCancellationException) {
-            refused(HttpStatusCode.GatewayTimeout, CODE_ATTACHMENT_FETCH_TIMEOUT_ANONYMOUS)
-        }
-    }
 
-    private suspend fun resolveAll(sources: List<ForwardSource>): ForwardOutcome {
-        val refs = ArrayList<AttachmentRef>(sources.size)
-        for (source in sources) {
+        override fun isLocal(source: ForwardSource): Boolean = runCatching { local(source.ref.cid) }.getOrNull() != null
+
+        override suspend fun obtain(
+            source: ForwardSource,
+            remaining: Duration,
+        ): ForwardStep<ByteArray> {
             val ref = source.ref
-            val key = ref.encryptionKey
-            var bytes = runCatching { local(ref.cid) }.getOrNull()
-            if (bytes == null) {
-                val activeFetcher =
-                    fetcher ?: return refused(HttpStatusCode.ServiceUnavailable, CODE_ANONYMITY_NOT_READY)
-                val maxBytes =
-                    (ref.size + EncryptedAttachmentBlobCodec.OVERHEAD_BYTES)
-                        .coerceIn(1L, AnonymousAttachmentLimits.MAX_BLOB_BYTES.toLong())
-                        .toInt()
-                val outcome = activeFetcher.fetch(source.originalSender, ref.cid, key, maxBytes)
-                val failure = outcome.refusal()
-                if (failure != null) return forSend(failure)
-                bytes = (outcome as AnonymousAttachmentFetcher.Outcome.Bytes).bytes
-                // defense in depth: the client verified it already, never bundle bytes that do not hash to the CID
-                if (MessageBodyCodec.cidFor(bytes) != ref.cid) return unavailable()
-            }
-            val sealed = reseal(ref, key, bytes) ?: return unavailable()
-            refs += sealed
+            runCatching { local(ref.cid) }.getOrNull()?.let { return ForwardStep.Ok(it) }
+            val activeFetcher =
+                fetcher
+                    ?: return ForwardStep.Refused(
+                        ForwardRefusal(HttpStatusCode.ServiceUnavailable, CODE_ANONYMITY_NOT_READY),
+                    )
+            val maxBytes =
+                (ref.size + EncryptedAttachmentBlobCodec.OVERHEAD_BYTES)
+                    .coerceIn(1L, AnonymousAttachmentLimits.MAX_BLOB_BYTES.toLong())
+                    .toInt()
+            val outcome = activeFetcher.fetch(source.originalSender, ref.cid, ref.encryptionKey, maxBytes)
+            val failure = outcome.refusal()
+            if (failure != null) return ForwardStep.Refused(forSend(failure))
+            val bytes = (outcome as AnonymousAttachmentFetcher.Outcome.Bytes).bytes
+            // defense in depth: the client verified it already, never bundle bytes that do not hash to the CID
+            if (MessageBodyCodec.cidFor(bytes) != ref.cid) return ForwardStep.Refused(unavailable())
+            return ForwardStep.Ok(bytes)
         }
-        logger.debug { "forward resolved ${refs.size} attachments" }
-        return ForwardOutcome.Refs(refs)
+
+        override fun reseal(
+            source: ForwardSource,
+            blob: ByteArray,
+        ): ForwardStep<AttachmentRef> {
+            val sealed = sealAgain(source.ref, source.ref.encryptionKey, blob)
+            return if (sealed == null) ForwardStep.Refused(unavailable()) else ForwardStep.Ok(sealed)
+        }
     }
 
     /** Decrypts with the original key (none for an unencrypted attachment) and seals again under a fresh key; `null` on any failure (one undifferentiated code). */
-    private fun reseal(
+    private fun sealAgain(
         ref: AttachmentRef,
         key: ByteArray?,
         blobBytes: ByteArray,
@@ -140,26 +152,21 @@ internal class MailForwardResolver(
     }
 
     /** On the send path an unavailable attachment is a conflict (409), as in the sender's own refusal; the rest is as for a download. */
-    private fun forSend(failure: Pair<HttpStatusCode, String>): ForwardOutcome =
+    private fun forSend(failure: Pair<HttpStatusCode, String>): ForwardRefusal =
         if (failure.second == CODE_ATTACHMENTS_UNAVAILABLE_ANONYMOUS) {
             unavailable()
         } else {
-            refused(failure.first, failure.second)
+            ForwardRefusal(failure.first, failure.second)
         }
 
-    private fun unavailable(): ForwardOutcome =
-        refused(HttpStatusCode.Conflict, MailAnonymousFailure.ATTACHMENTS_UNAVAILABLE_ANONYMOUS.wire)
-
-    private fun refused(
-        status: HttpStatusCode,
-        code: String,
-    ): ForwardOutcome = ForwardOutcome.Refused(status, code)
+    private fun unavailable(): ForwardRefusal =
+        ForwardRefusal(HttpStatusCode.Conflict, MailAnonymousFailure.ATTACHMENTS_UNAVAILABLE_ANONYMOUS.wire)
 
     companion object {
         /** Provisional, not measured: how many attachments of one forward may be fetched through circuits. */
-        const val MAX_FORWARD_FETCHES = 4
+        const val MAX_FORWARD_FETCHES = ForwardFetchCore.MAX_FORWARD_FETCHES
 
         /** Provisional, not measured: the whole fetch phase of one forward. */
-        val FORWARD_FETCH_DEADLINE: Duration = 240.seconds
+        val FORWARD_FETCH_DEADLINE: Duration = ForwardFetchCore.FORWARD_FETCH_DEADLINE
     }
 }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import net.lapisphilosophorum.lapisnet.dm.DmAttachmentCipher
 import net.lapisphilosophorum.lapisnet.dm.DmAttachmentRef
 import net.lapisphilosophorum.lapisnet.dm.DmContent
+import net.lapisphilosophorum.lapisnet.dm.DmDeliveryState
 import net.lapisphilosophorum.lapisnet.dm.DmInboundMessage
 import net.lapisphilosophorum.lapisnet.dm.EncryptedDmAttachmentBlobCodec
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
@@ -214,6 +215,65 @@ class DmXssRenderingTest :
 
                 // 4. The serialized DOM shows the payload HTML-entity-escaped, not raw markup.
                 page.asXml() shouldContain "&lt;img src=x onerror="
+            } finally {
+                webClient.close()
+                runCatching { server.stop() }
+            }
+        }
+
+        test(
+            "a hostile body and attachment name stay text in the forward quote and rows",
+        ).config(timeout = 90.seconds) {
+            val server =
+                BrowserServer.start(
+                    identity = DualKeyIdentity.generate(),
+                    httpPort = 0,
+                    dataDirectory = Files.createTempDirectory("dm-xss-forward-test"),
+                    karmaAnchorSource = DmXssTestNoAnchorSource,
+                )
+            val webClient = WebClient(BrowserVersion.CHROME)
+            try {
+                val hostile = "<img src=x onerror=\"window.__dmXssForward = true\">"
+                val source = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val target = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val encrypted = DmAttachmentCipher.encrypt("p".toByteArray(), SecureRandom())
+                val cid = server.storageForTesting.put(EncryptedDmAttachmentBlobCodec.encode(encrypted.blob))
+                val ref = DmAttachmentRef(cid, hostile, "text/plain", 1L, encrypted.key)
+                server.dmStoreForTesting.recordInbound(
+                    DmInboundMessage(source, ByteArray(0), DmContent(hostile, listOf(ref)), false, ByteArray(1), 1_000),
+                )
+                server.dmStoreForTesting.recordOutbound(target, DmContent("hi"), DmDeliveryState.SENT)
+
+                webClient.options.isThrowExceptionOnScriptError = true
+                webClient.options.isCssEnabled = false
+                webClient.options.isFetchPolyfillEnabled = true
+                val page = webClient.getPage<HtmlPage>("http://127.0.0.1:${server.boundPort}/dm.html")
+                webClient.waitForBackgroundJavaScript(5_000)
+
+                fun js(code: String) = page.executeJavaScript(code).javaScriptResult?.toString() ?: "null"
+
+                fun waitFor(code: String) {
+                    val deadline = Instant.now().plus(Duration.ofSeconds(20))
+                    while (js(code) != "true") {
+                        check(Instant.now().isBefore(deadline)) { "timed out: $code" }
+                        webClient.waitForBackgroundJavaScript(200)
+                    }
+                }
+                val targetHex = target.bytes.joinToString("") { "%02x".format(it) }
+                val init = "{method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}"
+                js("fetch('/api/dm/$targetHex/accept', $init).then(function (r) { window.__accepted = r.ok; })")
+                waitFor("window.__accepted === true")
+                js("openConversation('${source.bytes.joinToString("") { "%02x".format(it) }}')")
+                waitFor("document.querySelector('.dm-forward-button') !== null")
+                js("document.querySelector('.dm-forward-button').click()")
+                waitFor("document.querySelector('.dm-forward-target option') !== null")
+                js("document.querySelector('.dm-forward-continue').click()")
+                waitFor("document.querySelector('.dm-forwarded-name') !== null")
+                js("document.querySelector('.dm-forwarded-name').textContent") shouldBe hostile
+                js("document.getElementById('dm-compose-body').value").contains(hostile) shouldBe true
+                webClient.waitForBackgroundJavaScript(1_000)
+                ScriptResult.isUndefined(page.executeJavaScript("window.__dmXssForward")) shouldBe true
+                page.getElementsByTagName("img").size shouldBe 0
             } finally {
                 webClient.close()
                 runCatching { server.stop() }

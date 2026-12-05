@@ -1807,8 +1807,78 @@ The download texts (second table, further below) differ on purpose: the timeout 
 * *Q21-F-B, seal again:* fresh key and CID, never the original key (see above).
 * *Q21-F-C, jitter:* none.
 * *Q21-F-D, LOOKUP fallback:* kept as for downloads.
-* *Q21-F-E, direct messages:* a later wave.
+* *Q21-F-E, direct messages:* a later wave (done in Q21-DF, see <<forwarding-direct-messages>>).
 * *Q21-F-F, limits:* at most 4 fetches and 240 s, provisional.
+
+[[forwarding-direct-messages]]
+== Forwarding direct messages (wave Q21-DF, unreleased)
+
+*Status:* implemented, unreleased; anonymity mode stays experimental and off by default. `POST /api/dm/{peerHex}/forward` forwards a RECEIVED direct message to `peerHex`, in normal and in anonymity mode. No external cryptographic or anonymity review has taken place. Verified on loopback with scripted transports only; no three-node run exists.
+
+=== Principle: fetch first, then send once
+
+[kuml, dm-forwarding, svg]
+----
+import dev.kuml.core.dsl.sequenceDiagram
+
+sequenceDiagram(name = "DM forwarding: fetch first, then send once") {
+    val browser = lifeline(name = "Browser page")
+    val api = lifeline(name = "DM forward route")
+    val sessions = lifeline(name = "DmSessionManager")
+    val resolver = lifeline(name = "Forward resolver")
+    val origin = lifeline(name = "Original sender")
+
+    message(from = browser, to = api, label = "source peer + time + attachment CIDs + text")
+    message(from = api, to = api, label = "loopback check, resolve the received entry, quarantine, sizes")
+    message(from = api, to = sessions, label = "preflightAuto (anonymity mode: lookups through circuits)")
+    message(from = api, to = resolver, label = "resolve all attachments")
+    message(from = resolver, to = origin, label = "fetch what is not local")
+    message(from = resolver, to = resolver, label = "verify, decrypt, seal under a fresh key and CID")
+    message(from = api, to = sessions, label = "sendAuto, exactly once")
+    message(from = api, to = browser, label = "delivery state or fixed code")
+}
+----
+
+The client names only the source conversation, the source time and a subset of the source's attachment CIDs. Exactly one received entry must match. Name, MIME type, size, key and original sender come from the node's own DM store. The route applies the loopback guard before it reads the body and rejects unknown JSON fields. Order: resolve the source; refuse a quarantined source whose sender has not been accepted since; check count and sizes; preflight the recipient (no session, ratchet or lane work); fetch, check against the CID, decrypt with the original key and seal again under a fresh key and CID (unserved in anonymity mode); one `sendAuto`. The original key and CID are never passed on. At most 4 fetches and 240 s per forward (provisional), at most 2 forwards in their network phase at once.
+
+=== Codes
+
+[cols="3,1,4,1",options="header"]
+|===
+|Code |Status |Meaning |Nothing was sent
+
+|`forward-source-not-found` |404 |no or more than one received entry matches |yes
+|`forward-source-quarantined` |409 |the sender has not been accepted |yes
+|`too-many-attachments` |413 |more than 4 |yes
+|`attachments-too-large` |413 |normal mode: 16 MiB each, 32 MiB in total |yes
+|`attachment-too-large-anonymous` |413 |larger than the anonymity limit (about 4 MiB) |yes
+|`message-too-large-anonymous` |413 |the message does not fit a mailbox item |yes
+|`recipient-not-reachable-anonymously` |503 |refused before any fetch when there are attachments |yes
+|`forward-recipient-lost` |503 |recipient lost after the attachments were fetched |yes
+|`anonymity-not-ready`, `rate-limited` |503 |transport not ready, or too many fetches or forwards |yes
+|`attachments-unavailable` |409 |the original sender is offline or no longer has it |yes
+|`attachment-fetch-timeout` |504 |the fetch phase took too long |yes
+|`attachment-verification-failed` |409 |bytes, key or size do not match the original |yes
+|`dm-send-failed` |502 |the send itself failed |unknown
+|===
+
+Any other failure, and a lost answer, is shown by the page as "may still be forwarded".
+
+=== Leak inventory (wave Q21-DF)
+
+. The original sender can notice the fetch. Normal mode: a direct Bitswap connection, which shows this node's IP address. Anonymity mode: its onion service, through circuits; the MAILBOX lookup fallback (Q21-B) can apply.
+. The preflight performs lookups through circuits, also for a forward that is refused later.
+. The new recipient never sees the original CID or key.
+. The quote's "From:" line names the original sender; the user can edit it.
+
+=== Honest limits of wave Q21-DF
+
+* The DM store is in memory only: after a restart the answer is `forward-source-not-found`.
+* The source is identified by a time stamp in seconds (plus the CIDs): two messages of the same second without a distinguishing attachment cannot be forwarded.
+* A failure after sealing leaves unreferenced blobs behind.
+* "Stop waiting" and the client timeout end only the waiting of the page; the node may still forward.
+* Normal mode: it is not verified that a running storage fetch reacts to an interrupt; it is bounded by the remaining time. A transfer has no size limit before it is complete (as for downloads).
+* In normal mode a fetched original blob enters the served blockstore, as for a download.
 
 [[post-body-provides]]
 === Post body provides (wave Q20, released in `v0.13.0`)

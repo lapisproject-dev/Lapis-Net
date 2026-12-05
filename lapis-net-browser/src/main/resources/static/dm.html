@@ -51,6 +51,14 @@
   #dm-anonymity-notice[hidden], #dm-attachment-note[hidden] { display: none; }
   #dm-attachment-note { font-size: 0.85rem; color: var(--muted); }
   .dm-attachment-plain { font-size: 0.85rem; }
+  .dm-forward-picker { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.4rem; font-size: 0.85rem; }
+  .dm-forward-empty { margin: 0; color: var(--muted); }
+  #dm-forwarded { border: 1px solid var(--border); border-radius: 4px; padding: 0.5rem; margin: 0; }
+  #dm-forwarded legend, #dm-forward-note, #dm-add-attachment-forward-note, .dm-forwarded-size { font-size: 0.85rem; color: var(--muted); }
+  #dm-forward-note { margin: 0; }
+  #dm-forward-banner[hidden], #dm-forwarded[hidden], #dm-forward-note[hidden], #dm-add-attachment-forward-note[hidden],
+  #dm-stop-waiting[hidden], .dm-forward-button[hidden], .dm-forward-empty[hidden], .dm-forward-target[hidden],
+  .dm-forward-continue[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -95,14 +103,25 @@
     <ul id="dm-message-list"></ul>
     <form id="dm-compose-form">
       <p id="dm-anonymity-notice" role="status" hidden></p>
+      <div id="dm-forward-banner" role="status" hidden>
+        <span id="dm-forward-banner-text"></span>
+        <button type="button" id="dm-forward-cancel" class="btn-secondary">Cancel forward</button>
+      </div>
+      <fieldset id="dm-forwarded" hidden>
+        <legend>Forwarded attachments</legend>
+        <div id="dm-forwarded-rows"></div>
+      </fieldset>
+      <p id="dm-forward-note" hidden></p>
       <textarea id="dm-compose-body" placeholder="Message"></textarea>
       <div id="dm-compose-attachments">
         <div id="dm-compose-attachment-rows"></div>
         <button type="button" id="dm-add-attachment" class="btn-secondary">Add attachment</button>
         <span id="dm-attachment-note" hidden></span>
+        <span id="dm-add-attachment-forward-note" hidden>New attachments cannot be added to a forward.</span>
       </div>
       <button type="submit" id="dm-compose-submit">Send</button>
-      <span id="dm-compose-status"></span>
+      <button type="button" id="dm-stop-waiting" class="btn-secondary" hidden>Stop waiting</button>
+      <span id="dm-compose-status" aria-live="polite"></span>
     </form>
   </section>
 </main>
@@ -124,6 +143,7 @@
       <span class="dm-message-direction"></span>
       <span class="dm-message-time"></span>
       <span class="dm-message-status"></span>
+      <button type="button" class="btn-secondary dm-forward-button" hidden>Forward</button>
     </div>
     <pre class="dm-message-body"></pre>
     <div class="dm-message-attachments"></div>
@@ -135,6 +155,24 @@
     <a class="dm-message-attachment-link" href="#" target="_blank" rel="noopener"></a>
     <span class="dm-message-attachment-meta"></span>
     <span class="dm-message-attachment-status" role="status"></span>
+  </div>
+</template>
+
+<template id="dm-forward-picker-template">
+  <div class="dm-forward-picker">
+    <label>Forward to</label>
+    <select class="dm-forward-target"></select>
+    <button type="button" class="dm-forward-continue">Continue</button>
+    <button type="button" class="btn-secondary dm-forward-picker-cancel">Cancel</button>
+    <p class="dm-forward-empty" hidden>No other accepted conversation. Open a conversation with the recipient first.</p>
+  </div>
+</template>
+
+<template id="dm-forwarded-row-template">
+  <div class="dm-attachment-row">
+    <span class="dm-forwarded-name"></span>
+    <span class="dm-forwarded-size"></span>
+    <button type="button" class="btn-secondary dm-forwarded-remove">Remove</button>
   </div>
 </template>
 

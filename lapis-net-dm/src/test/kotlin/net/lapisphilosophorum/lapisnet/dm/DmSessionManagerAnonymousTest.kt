@@ -437,4 +437,43 @@ class DmSessionManagerAnonymousTest :
                 observer.stop()
             }
         }
+
+        test("preflightAuto refuses without session, ratchet or lane work; a later send still starts with X3DH") {
+            val (a, b, transport) = nodePair()
+            try {
+                val bPub = b.identity.secp256k1KeyPair.publicKey
+                val content = DmContent(body = "x")
+                shouldThrow<DmAnonymousDeliveryException> { a.dmSessionManager.preflightAuto(bPub, content) }
+                    .message shouldBe "anonymity-not-ready"
+                a.dmSessionManager.installAnonymousTransport(transport)
+                transport.resolveFailure = DmAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY
+                shouldThrow<DmAnonymousDeliveryException> { a.dmSessionManager.preflightAuto(bPub, content) }
+                    .message shouldBe "recipient-not-reachable-anonymously"
+                transport.resolveFailure = null
+                shouldThrow<DmAnonymousDeliveryException> {
+                    a.dmSessionManager.preflightAuto(bPub, DmContent(body = "y".repeat(20_000)))
+                }.message shouldBe "message-too-large-anonymous"
+                a.dmSessionManager.preflightAuto(bPub, content)
+                a.dmSessionManager.liveSessionForTest(bPub) shouldBe null
+                transport.onlineBytes shouldHaveSize 0
+                transport.depositedBytes shouldHaveSize 0
+
+                a.dmSessionManager.sendAuto(bPub, content) shouldBe DmSendOutcome.SENT_ONLINE
+                DmEnvelopeCodec.decode(transport.onlineBytes.single()).messageType shouldBe DmMessageType.X3DH_INITIAL
+            } finally {
+                a.stop()
+                b.stop()
+            }
+        }
+
+        test("preflightAuto is a no-op in direct mode, also for an unknown recipient") {
+            val a = buildDmTestNode()
+            try {
+                val stranger = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                a.dmSessionManager.preflightAuto(stranger, DmContent(body = "x"))
+                a.dmSessionManager.liveSessionForTest(stranger) shouldBe null
+            } finally {
+                a.stop()
+            }
+        }
     })
