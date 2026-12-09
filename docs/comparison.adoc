@@ -6,38 +6,42 @@ Back to the link:../README.adoc[README]. The website has its own, maintained com
 How Lapis Net stands next to the five closest decentralized social protocols — full
 methodology and sources at https://net.lapisproject.dev/comparison[net.lapisproject.dev/comparison].
 
-[cols="3,1,1,1,1,1,1", options="header"]
+[cols="3,1,1,1,1,1,1,1", options="header"]
 |===
-| Feature | Lapis Net | Nostr | Secure Scuttlebutt | Farcaster | Bluesky / AT Proto | Mastodon / Fediverse
+| Feature | Lapis Net | Nostr | Secure Scuttlebutt | Farcaster | Bluesky / AT Proto | Mastodon / Fediverse | Lapis Cloud
 
 | Genuine peer-to-peer (no required relay, hub, or homeserver)
-| ● | ◐ | ● | ○ | ○ | ○
+| ● | ◐ | ● | ○ | ○ | ○ | ○
 
 | Cryptographic identity instead of an account
-| ● | ● | ● | ◐ | ◐ | ○
+| ● | ● | ● | ◐ | ◐ | ○ | ○
 
 | Weighted web of trust (transitive trust paths)
-| ● | ◐ | ◐ | ○ | ○ | ○
+| ● | ◐ | ◐ | ○ | ○ | ○ | ○
 
 | Bitcoin/Lightning-native value layer
-| ● | ● | ○ | ○ | ○ | ○
+| ● | ● | ○ | ○ | ○ | ○ | ○
 
 | Market-based visibility (real value at stake, not a black-box algorithm)
-| ● | ○ | ○ | ◐ | ○ | ○
+| ● | ○ | ○ | ◐ | ○ | ○ | ◐
 
 | End-to-end encrypted voice calls
-| ● | ○ | ○ | ○ | ○ | ○
+| ● | ○ | ○ | ○ | ○ | ○ | ○
 
 | Asynchronous long-lived messaging (e-mail replacement)
-| ● | ◐ | ◐ | ○ | ○ | ○
+| ● | ◐ | ◐ | ○ | ○ | ○ | ◐
 
 | Machine-to-machine node reputation (infrastructure, not opinions)
-| ◐ | ○ | ○ | ○ | ○ | ○
+| ◐ | ○ | ○ | ○ | ○ | ○ | ○
+
 | Onion-routed traffic anonymisation (experimental, unreviewed in Lapis Net)
-| ◐ | ○ | ○ | ○ | ○ | ○
+| ◐ | ○ | ○ | ○ | ○ | ○ | ○
 
 | Large user base and mature client ecosystem
-| ○ | ● | ◐ | ● | ● | ●
+| ○ | ● | ◐ | ● | ● | ● | ○
+
+| Federation of independently operated servers (each organisation keeps its own instance)
+| ○ | ◐ | ○ | ◐ | ◐ | ● | ●
 |===
 
 `●` yes · `◐` partial · `○` no
@@ -45,4 +49,4 @@ methodology and sources at https://net.lapisproject.dev/comparison[net.lapisproj
 Honest caveat: Nostr, Mastodon, Bluesky and Farcaster each already have millions of users
 and mature client ecosystems. Lapis Net is, as of this comparison, a working multi-wave
 prototype (V0.1 to V0.9 and the experimental anonymity waves implemented; current release `v0.13.0`) without a public network yet — a real trade-off against
-the table above, not a detail to gloss over. Two further caveats: the node-reputation row is only partial, because the Madli publisher is off by default, so no reputation data is published in a default setup, and the anonymisation row describes an experimental mode without any external review. One clarification on the first row: Lapis Net can use volunteer relays to reach nodes behind home routers; they forward only end-to-end-encrypted traffic and are never required for a node that is directly reachable.
+the table above, not a detail to gloss over. Two further caveats: the node-reputation row is only partial, because the Madli publisher is off by default, so no reputation data is published in a default setup, and the anonymisation row describes an experimental mode without any external review. The Lapis Cloud column (the federated sister architecture, built for organisations that run their own server and already in use with pilot organisations) was checked against the Lapis Cloud code and documentation in December 2026: it uses accounts instead of keys, has no Veritas web of trust and no end-to-end encryption in video conferences, and uses Bitcoin only as a price anchor of its internal currency. One clarification on the first row: Lapis Net can use volunteer relays to reach nodes behind home routers; they forward only end-to-end-encrypted traffic and are never required for a node that is directly reachable.
