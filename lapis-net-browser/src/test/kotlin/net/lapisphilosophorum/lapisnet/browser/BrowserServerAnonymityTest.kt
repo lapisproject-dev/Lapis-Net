@@ -256,4 +256,22 @@ class BrowserServerAnonymityTest :
                 }
             }
         }
+
+        test("Q18-E: only anonymity mode persists the IPNS high-water mark, and nothing is written without one").config(
+            timeout = 120.seconds,
+        ) {
+            for ((options, persisted) in listOf(
+                NodeWiringOptions(holePunching = HolePunchMode.OFF) to false,
+                NodeWiringOptions(anonymity = AnonymityMode.ON, holePunching = HolePunchMode.OFF) to true,
+            )) {
+                val dir = Files.createTempDirectory("browser-ipns-hw")
+                val server = startWiredTestServer(config = BrowserConfig(options), dataDirectory = dir)
+                try {
+                    server.storageForTesting.persistsIpnsHighWater shouldBe persisted
+                } finally {
+                    server.stop()
+                }
+                Files.exists(dir.resolve("onion").resolve("ipns-high-water.bin")) shouldBe false
+            }
+        }
     })

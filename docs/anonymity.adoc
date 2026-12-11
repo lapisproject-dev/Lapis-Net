@@ -1674,7 +1674,7 @@ sequenceDiagram(name = "IPNS freshness through circuits") {
 * *Q18-B, freshness check of every `FOUND`:* not done (default). A second relay for every `FOUND` would also expose a rollback at the first lookup, but the name would go to two exits and the IPNS throughput would halve (budget of two builds per minute).
 * *Q18-C, `NOT_FOUND` with a known record:* returns nothing (default). Returning the known record would be a positive cache, which contradicts "IPNS records are never cached".
 * *Q18-D, FIND_PROVIDERS:* not built. The inbox rendezvous key is derived from the recipient's public identity (`MessagingRendezvous.cidFor`), so any exit that knows the identity reads "the mailbox of Y is queried now" from the request, which is almost always Y itself, and provider records do not verify themselves (eclipse risk). The relay rendezvous key is fixed (small leak) but not needed, because relays arrive as gossiped descriptors. Recommendation: do not build.
-* *Q18-E, persistence of the mark across restarts:* done (wave Q18-E), see <<ipns-high-water-file>>. The retention, same-sequence, damaged-file and mode-switch behaviour described there are conservative defaults that await confirmation.
+* *Q18-E, persistence of the mark across restarts:* done (wave Q18-E), see <<ipns-high-water-file>>. The retention, same-sequence, damaged-file and mode-switch behaviour described there was confirmed by the user (2026-12-11).
 * *Follow-up question:* should a record that expired by slightly more than the clock skew count as stale instead of manipulated?
 
 [[ipns-high-water-file]]
@@ -1691,7 +1691,7 @@ tag key   = HKDF-SHA256(same ikm, salt empty, "LapisNet:ipns-high-water:name-tag
 nameTag   = HMAC-SHA256(tag key, "LapisNet:ipns-hw-tag:v1" | peer id)
 ----
 
-Unused slots are zero, so the file always has 12,323 bytes. Every write uses a fresh nonce and replaces the file atomically (temp file `0600`, fsync, atomic move, directory `0700`). No name, record or value is stored. A write happens only when a mark is raised or added. A failed write is logged and the marks stay in memory.
+Unused slots are zero, so the file always has 12,323 bytes. Every write uses a fresh nonce and replaces the file atomically (temp file `0600`, fsync, atomic move; the directory is made `0700` only when created here). No name, record or value is stored. A write happens only when a mark is raised or added. A failed write is logged and the marks stay in memory.
 
 Behaviour:
 

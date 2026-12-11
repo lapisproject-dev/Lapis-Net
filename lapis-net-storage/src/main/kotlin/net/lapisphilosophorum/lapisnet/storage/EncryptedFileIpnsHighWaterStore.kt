@@ -43,9 +43,6 @@ private val AEAD_INFO = "LapisNet:ipns-high-water:aead:v1".toByteArray(Charsets.
 private val NAME_TAG_INFO = "LapisNet:ipns-high-water:name-tag:v1".toByteArray(Charsets.US_ASCII)
 private val NAME_TAG_DOMAIN = "LapisNet:ipns-hw-tag:v1".toByteArray(Charsets.US_ASCII)
 
-/** The longest a persisted expiry may lie ahead: what a record that validated with the default limits can carry. */
-private val DEFAULT_MAX_AHEAD: Duration = DhtLimits().let { it.maxRecordValidity.plus(it.maxClockSkew) }
-
 /**
  * Wave Q18-E: the high-water marks on disk (`onion/ipns-high-water.bin`), encrypted and of constant size:
  *
@@ -69,7 +66,11 @@ class EncryptedFileIpnsHighWaterStore(
     private val capacity: Int = RemoteIpnsHighWater.DEFAULT_CAPACITY,
     private val random: SecureRandom = SecureRandom(),
     private val clock: Clock = Clock.systemUTC(),
+    limits: DhtLimits = DhtLimits(),
 ) : IpnsHighWaterStore {
+    /** The longest a persisted expiry may lie ahead: what a record that validated with [limits] can carry. */
+    private val maxAhead: Duration = limits.maxRecordValidity.plus(limits.maxClockSkew)
+
     init {
         require(capacity in 1..RemoteIpnsHighWater.DEFAULT_CAPACITY) {
             "capacity must be in 1..${RemoteIpnsHighWater.DEFAULT_CAPACITY}"
@@ -163,7 +164,7 @@ class EncryptedFileIpnsHighWaterStore(
         val buffer = ByteBuffer.wrap(plain)
         val count = buffer.getShort().toInt() and 0xFFFF
         if (count > capacity) return IpnsHighWaterLoad.Invalid
-        val latest = clock.instant().plus(DEFAULT_MAX_AHEAD).epochSecond
+        val latest = clock.instant().plus(maxAhead).epochSecond
         val seen = HashSet<IpnsNameTag>()
         val marks = ArrayList<IpnsMark>(count)
         repeat(count) {

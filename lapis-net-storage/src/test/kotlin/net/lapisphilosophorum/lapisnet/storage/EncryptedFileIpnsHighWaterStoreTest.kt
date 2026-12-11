@@ -251,6 +251,25 @@ class EncryptedFileIpnsHighWaterStoreTest :
             loadedMarks(file, identity).map { it.sequence } shouldContainExactly listOf(2L)
         }
 
+        test("the expiry bound on load follows the injected limits") {
+            val file = newFile()
+            val now = Instant.now().epochSecond
+            val limits = DhtLimits(maxRecordValidity = java.time.Duration.ofHours(1))
+            val store = EncryptedFileIpnsHighWaterStore(file, identity, limits = limits)
+            store.save(
+                listOf(
+                    IpnsMark(IpnsNameTag(ByteArray(32) { 1 }), 1L, now + 600),
+                    IpnsMark(IpnsNameTag(ByteArray(32) { 2 }), 2L, now + 2 * 3600),
+                ),
+            )
+            val loaded = EncryptedFileIpnsHighWaterStore(file, identity, limits = limits).load()
+            loaded.shouldBeInstanceOf<IpnsHighWaterLoad.Loaded>().marks.map { it.sequence } shouldContainExactly
+                listOf(1L)
+            val withDefaults = EncryptedFileIpnsHighWaterStore(file, identity).load()
+            withDefaults.shouldBeInstanceOf<IpnsHighWaterLoad.Loaded>().marks.map { it.sequence } shouldContainExactly
+                listOf(1L, 2L)
+        }
+
         test("no log line carries a name or a tag, and toString is redacted") {
             val root = LoggerFactory.getLogger("net.lapisphilosophorum.lapisnet.storage") as Logger
             val appender = ListAppender<ILoggingEvent>().also { it.start() }
