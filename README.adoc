@@ -1,7 +1,7 @@
 = Lapis Net
 
 image:https://img.shields.io/github/actions/workflow/status/lapisproject-dev/Lapis-Net/ci.yml?branch=master&label=CI&logo=github[CI,link=https://github.com/lapisproject-dev/Lapis-Net/actions/workflows/ci.yml]
-image:https://img.shields.io/badge/Kotlin-2.4.20-7F52FF.svg?logo=kotlin&logoColor=white[Kotlin 2.4.20,link=https://kotlinlang.org]
+image:https://img.shields.io/badge/Kotlin-2.4.21-7F52FF.svg?logo=kotlin&logoColor=white[Kotlin 2.4.21,link=https://kotlinlang.org]
 image:https://img.shields.io/badge/JDK-25-ED8B00.svg?logo=openjdk&logoColor=white[JDK 25,link=https://adoptium.net]
 image:https://img.shields.io/github/license/lapisproject-dev/Lapis-Net[Apache 2.0,link=https://github.com/lapisproject-dev/Lapis-Net/blob/master/LICENSE]
 
@@ -28,7 +28,7 @@ requirements.
 
 == Status
 
-Lapis Net is a *working prototype*. The current release is *v0.13.0*. There is no public network
+Lapis Net is a *working prototype*. The current release is *v0.14.0*. There is no public network
 yet, hardly any users, and connecting two real nodes is still a manual step. Nostr, Mastodon, Bluesky
 and Farcaster have millions of users and mature client ecosystems; Lapis Net does not.
 
@@ -44,6 +44,7 @@ and Farcaster have millions of users and mature client ecosystems; Lapis Net doe
   review has taken place*; link:docs/external-review.adoc[docs/external-review.adoc] prepares one.
 * *Post bodies in the DHT* (since `v0.13.0`, `--provide-post-bodies`, *on by default*): a browser node in normal mode
   announces the newest post bodies it holds, so the DHT peers near a post learn that this node holds it.
+* Since `v0.14.0` a received direct message with attachments can be forwarded in both modes, a received mail with attachments in anonymity mode only (the node fetches first, then sends once).
 * There is no embedded Lightning node (proof verification only), no group calls, no video and no
   multi-device messaging.
 
@@ -88,7 +89,7 @@ port restriction are described in link:docs/running.adoc#_building_and_running_f
 == Download
 
 Releases are listed at https://github.com/lapisproject-dev/Lapis-Net/releases. `v0.10.1` is the first release built by the release pipeline, whose publish step was tested only against local stand-ins before that run, not against GitHub itself. Starting with
-`v0.10.1` (the current release is `v0.13.0`), a release is published together with `lapis-net-browser-<version>.zip`,
+`v0.10.1` (the current release is `v0.14.0`), a release is published together with `lapis-net-browser-<version>.zip`,
 `lapis-net-cli-<version>.zip` and `SHA256SUMS`. Releases before that, including `v0.10.0`, have no
 downloadable files: check the release's asset list, and build from source (see <<Building>>) if none
 are attached.

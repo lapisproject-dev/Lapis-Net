@@ -3,7 +3,7 @@
 
 == Status
 
-*Release `v0.13.0` contains every wave described in this document (V0.10.0-A to V0.10.0-J3, Q20, Q21 and Q21-Token, plus the fixes listed in the roadmap). Anonymity mode (`--anonymity=on|off`) stays experimental, incomplete and off by default. No external cryptographic or anonymity review has taken place; everything was verified on loopback only. The remaining leaks are listed in <<leak-inventory-j3>> and in the leak inventory of <<attachments-over-circuits>>.*
+*Release `v0.14.0` contains every wave described in this document: V0.10.0-A to V0.10.0-J3, Q20, Q21 and Q21-Token (all of them first released in `v0.13.0`), and, new in `v0.14.0`, Q16 (batch lookups), Q18 with Q18-E (IPNS freshness), Q21-F and Q21-DF (forwarding), plus the fixes listed in the roadmap. Anonymity mode (`--anonymity=on|off`) stays experimental, incomplete and off by default. No external cryptographic or anonymity review has taken place; everything was verified on loopback only. The remaining leaks are listed in <<leak-inventory-j3>> and in the leak inventory of <<attachments-over-circuits>>.*
 
 *Wave J1a (transport hygiene in anonymity mode, released in `v0.13.0`; first part of wave J) changes what a node in anonymity mode shows on its direct connections. Its libp2p transport key is fresh per run and never stored, so no connection shows the PeerId bound to the identity; mDNS is off; the node neither serves nor queries the DHT and content (Bitswap and Kademlia are not registered, the DHT fallback, auto-relay and relay-reliability publishing are off and refused when set explicitly); GossipSub only receives and forwards on a fixed topic allowlist and publishes nothing of its own; the tombstone of a switch from normal to anonymity mode goes through a circuit and a relay publishes it; posting, votes, trust grants, self-links, LTR records and manual connections are refused with 409. *Wave J1b (connection confinement and the relay directory snapshot, released in `v0.13.0`; second part of wave J)* confines a node in anonymity mode to its two guards: it does not listen at all, every dial outside {primary, backup} is refused before TCP starts, and its bootstrap peers are allowed and contacted only while it has no usable relay view or no live guard connection. It learns relays (descriptor plus peer record) from the snapshot protocol `/lapis/onion-relay-directory/1.0.0`, which every node in normal mode serves. The guards and bootstrap peers see its address. *Wave J2 (lookups through circuits, released in `v0.13.0`; third part of wave J)* lets the node fetch content blocks and IPNS records it does not hold through circuits to relays of the new role LOOKUP, which see what is asked but not who asks; everything is verified by hash or signature. The consumers followed in wave J3.* No external cryptographic or anonymity review has taken place. See <<gossip-dht-fetches>>.
 
@@ -1513,7 +1513,7 @@ Wave J3 connects the lookups of J2 to their consumers, raises the throughput for
 [[lookup-batch]]
 === Batch lookups (wave Q16, LOOKUP version 2)
 
-Wave Q16 lets a client ask one LOOKUP relay for up to 8 keys of one operation in a single request (the client sends up to 4). It exists for the timeline consumers of J3: until then they asked their exit one key at a time on a reused circuit, each round trip costing the relay's minimum answer time of 1.5 s plus jitter, and the lookup slot of the governor (one open LOOKUP circuit, two builds per minute) stayed busy for all of them. A batch costs one such round trip plus the slowest lookup. *The throughput bound does not change with the defaults:* with 4 keys per circuit and two builds per minute the client still reaches at most 8 lookups per minute; the gain is latency and an earlier free lookup slot. More throughput would need a larger key budget per circuit and therefore more linkability for the exit relay (see the decisions below). All limits in this section are *provisional and were not measured in a pilot*; nothing here is a claim of anonymity, and no external review has taken place.
+Wave Q16 lets a client ask one LOOKUP relay for up to 8 keys of one operation in a single request (the client sends up to 4). It exists for the timeline consumers of J3: until then they asked their exit one key at a time on a reused circuit, each round trip costing the relay's minimum answer time of 1.5 s plus jitter, and the lookup slot of the governor (one open LOOKUP circuit, two builds per minute) stayed busy for all of them. A batch costs one such round trip plus the slowest lookup. *The throughput bound does not change with the defaults:* with 4 keys per circuit and two builds per minute the client still reaches at most 8 lookups per minute; the intended gain is lower latency and an earlier free lookup slot (not measured). More throughput would need a larger key budget per circuit and therefore more linkability for the exit relay (see the decisions below). All limits in this section are *provisional and were not measured in a pilot*; nothing here is a claim of anonymity, and no external review has taken place.
 
 [kuml, lookup-v2-batch-sequence, svg]
 ----
@@ -1596,7 +1596,7 @@ sequenceDiagram(name = "LOOKUP version 2 batch with version 1 fallback") {
 * *Q16-C, fairness:* a batch may use all 8 in-flight places of the relay; the excess gets `RATE_LIMITED` per item. A cap of half could be added.
 * *Q16-D, answer strategy:* all items together after the slowest (narrows the timing oracle, costs latency); streaming item by item is the alternative.
 * *Q16-E, partly manipulated batch:* items verified by hash are kept; the alternative is to discard all.
-* *Q16-F, memory of version-1-only exits:* 6 hours, memory only; release assignment: with the next release after `v0.13.0`.
+* *Q16-F, memory of version-1-only exits:* 6 hours, memory only; released in `v0.14.0`.
 
 === Leak inventory after wave J3
 
@@ -1615,14 +1615,14 @@ Still open:
 . The guards see the address, online times and topics.
 . The bootstrap peers see the address at every start.
 . Post bodies are announced in the DHT only by nodes in normal mode with `--provide-post-bodies=true` (the default), each for at most the 256 newest bodies it holds, re-announced hourly (wave Q20, <<post-body-provides>>); a body that no such node holds is found only if a lookup happens to ask a holder.
-. Attachments are fetched from the sender's onion service while the sender is online, at most 4,193,984 bytes per blob (wave Q21, <<attachments-over-circuits>>; wave Q21-F, unreleased: a forward fetches first and seals again, <<forwarding-attachments>>): the sender learns that a key holder fetches at time T; a fetch that falls back to a MAILBOX lookup shows the exit relay the CID of the encrypted blob and the time.
+. Attachments are fetched from the sender's onion service while the sender is online, at most 4,193,984 bytes per blob (wave Q21, <<attachments-over-circuits>>; wave Q21-F, released in `v0.14.0`: a forward fetches first and seals again, <<forwarding-attachments>>): the sender learns that a key holder fetches at time T; a fetch that falls back to a MAILBOX lookup shows the exit relay the CID of the encrypted blob and the time.
 . No production IPNS consumer in anonymity mode (Q18-A, decision pending).
 . No external review has taken place.
 
 [[ipns-freshness]]
-== IPNS freshness through circuits (wave Q18, unreleased)
+== IPNS freshness through circuits (wave Q18, released in `v0.14.0`)
 
-*Status:* implemented, unreleased; anonymity mode stays experimental and off by default. No new wire operation, no change of the wire format, no production caller; wave Q18-E adds one local file (<<ipns-high-water-file>>). This wave only makes an IPNS resolution through circuits safer against replay of an older record. Verified on loopback only, never over a real network; no external cryptographic or anonymity review has taken place.
+*Status:* implemented, released in `v0.14.0`; anonymity mode stays experimental and off by default. No new wire operation, no change of the wire format, no production caller; wave Q18-E adds one local file (<<ipns-high-water-file>>). This wave only makes an IPNS resolution through circuits safer against replay of an older record. Verified on loopback only, never over a real network; no external cryptographic or anonymity review has taken place.
 
 *What existed.* `GET_IPNS_RECORD` (operation 2, versions 1 and 2) is served by LOOKUP relays, and the client already verified every record completely (signature, name, canonical encoding, expiry) with `RemoteContentVerifier`. What was missing is a notion of freshness: a single exit relay could serve any older, still valid record (at most 7 days old, `DhtLimits.maxRecordValidity`) and the client had nothing to compare it with.
 
@@ -1664,7 +1664,7 @@ sequenceDiagram(name = "IPNS freshness through circuits") {
 * *Wire compatibility:* unchanged. A relay of `v0.12.0` destroys the LOOKUP circuit (legacy backoff as before); `v0.13.0` serves versions 1 and 2. There is no capability flag (Q4).
 * *Limits per request (provisional, not measured in a pilot):* one key per IPNS request and circuit; at most two relays per lookup; a record of at most 10,240 bytes (`IPNS_RECORD_HARD_LIMIT`); answers in the existing size classes 2, 8 and 32 KiB, `NOT_FOUND` and refusals in the smallest class; 256 names in the high-water mark.
 * *Padding:* unchanged. The size class of the answer tells the guard the rough size of the record, as before.
-* A record that expired less than `maxClockSkew` (5 minutes) ago still validates (measured and pinned by a test), so a relay with a slightly different clock is not punished as a manipulator. A record that expired by more is a manipulation and costs the relay the 24-hour backoff; whether such a record should count as stale instead is open (see below).
+* A record that expired less than `maxClockSkew` (5 minutes) ago still validates (measured and pinned by a test), so a relay with a slightly different clock is not punished as a manipulator. A record that expired by more is a manipulation and costs the relay the 24-hour backoff; the user confirmed (2026-12-11) that it stays a manipulation and does not count as stale.
 
 *Honest limits.* Verified on loopback only. A mark protects only until it expires or is evicted, and the file can be removed or rolled back (<<ipns-high-water-file>>). No external review.
 
@@ -1673,12 +1673,12 @@ sequenceDiagram(name = "IPNS freshness through circuits") {
 * *Q18-A, production consumer:* none is wired (default). Options: (b) `OnionServiceDht` through LOOKUP for a missing hidden-service descriptor, which only helps once descriptors are published in the DHT and needs an IPNS put through circuits (a wave of its own); (c) a `DirectoryDht` catch-up of the contacts so that outbox entries of senders in normal mode arrive. Each option tells the exit relay that someone wants to reach node X (not who).
 * *Q18-B, freshness check of every `FOUND`:* not done (default). A second relay for every `FOUND` would also expose a rollback at the first lookup, but the name would go to two exits and the IPNS throughput would halve (budget of two builds per minute).
 * *Q18-C, `NOT_FOUND` with a known record:* returns nothing (default). Returning the known record would be a positive cache, which contradicts "IPNS records are never cached".
-* *Q18-D, FIND_PROVIDERS:* not built. The inbox rendezvous key is derived from the recipient's public identity (`MessagingRendezvous.cidFor`), so any exit that knows the identity reads "the mailbox of Y is queried now" from the request, which is almost always Y itself, and provider records do not verify themselves (eclipse risk). The relay rendezvous key is fixed (small leak) but not needed, because relays arrive as gossiped descriptors. Recommendation: do not build.
+* *Q18-D, FIND_PROVIDERS:* deliberately not built (decision confirmed by the user, 2026-12-11). The inbox rendezvous key is derived from the recipient's public identity (`MessagingRendezvous.cidFor`), so any exit that knows the identity reads "the mailbox of Y is queried now" from the request, which is almost always Y itself, and provider records do not verify themselves (eclipse risk). The relay rendezvous key is fixed (small leak) but not needed, because relays arrive as gossiped descriptors. 
 * *Q18-E, persistence of the mark across restarts:* done (wave Q18-E), see <<ipns-high-water-file>>. The retention, same-sequence, damaged-file and mode-switch behaviour described there was confirmed by the user (2026-12-11).
-* *Follow-up question:* should a record that expired by slightly more than the clock skew count as stale instead of manipulated?
+* *Follow-up question, decided (2026-12-11):* a record that expired just past the clock skew stays a manipulation; it does not count as stale.
 
 [[ipns-high-water-file]]
-=== Persisted high-water mark (wave Q18-E, unreleased)
+=== Persisted high-water mark (wave Q18-E, released in `v0.14.0`)
 
 A node in anonymity mode (browser and CLI) writes `onion/ipns-high-water.bin` in its data directory; a node in normal mode neither creates nor reads it. The file appears with the first mark.
 
@@ -1720,9 +1720,9 @@ Closed or narrowed: an older IPNS record after a newer one was seen (in the same
 . No production IPNS consumer in anonymity mode (Q18-A); rendezvous records stay unreachable (Q18-D).
 
 [[forwarding-attachments]]
-== Forwarding attachments (wave Q21-F, unreleased)
+== Forwarding attachments (wave Q21-F, released in `v0.14.0`)
 
-*Status:* implemented, unreleased; anonymity mode stays experimental and off by default. Before this wave the product had no forward function at all (the browser mail page only replied; a "forwarded reference" existed only as a library case of `MailSender.send`). This wave adds one: `POST /api/mail` accepts `forwardAttachments`, a list of `(messageCid, attachmentCid)` pairs naming attachments of mail that the node holds (inbox or sent folder). It exists in anonymity mode only; in normal mode the route answers 400 `forward-attachments-anonymity-only` and behaves as before. No external cryptographic or anonymity review has taken place. Verified on loopback only.
+*Status:* implemented, released in `v0.14.0`; anonymity mode stays experimental and off by default. Before this wave the product had no forward function at all (the browser mail page only replied; a "forwarded reference" existed only as a library case of `MailSender.send`). This wave adds one: `POST /api/mail` accepts `forwardAttachments`, a list of `(messageCid, attachmentCid)` pairs naming attachments of mail that the node holds (inbox or sent folder). It exists in anonymity mode only; in normal mode the route answers 400 `forward-attachments-anonymity-only` and behaves as before. No external cryptographic or anonymity review has taken place. Verified on loopback only.
 
 === Principle: fetch first, then bundle
 
@@ -1845,9 +1845,9 @@ The download texts (second table, further below) differ on purpose: the timeout 
 * *Q21-F-F, limits:* at most 4 fetches and 240 s, provisional.
 
 [[forwarding-direct-messages]]
-== Forwarding direct messages (wave Q21-DF, unreleased)
+== Forwarding direct messages (wave Q21-DF, released in `v0.14.0`)
 
-*Status:* implemented, unreleased; anonymity mode stays experimental and off by default. `POST /api/dm/{peerHex}/forward` forwards a RECEIVED direct message to `peerHex`, in normal and in anonymity mode. No external cryptographic or anonymity review has taken place. Verified on loopback with scripted transports only; no three-node run exists.
+*Status:* implemented, released in `v0.14.0`; anonymity mode stays experimental and off by default. `POST /api/dm/{peerHex}/forward` forwards a RECEIVED direct message to `peerHex`, in normal and in anonymity mode. No external cryptographic or anonymity review has taken place. Verified on loopback with scripted transports only; no three-node run exists.
 
 === Principle: fetch first, then send once
 
@@ -2094,7 +2094,7 @@ Chunks past the data carry padding only. The client refuses (`MANIPULATED`: stre
 | `anonymity-not-ready` | 503 | The anonymity runtime is not ready (no guards yet).
 |===
 
-The browser pages fetch an attachment with `fetch()` in anonymity mode and show one fixed text per code (never the server's text). Forwarding a mail with an attachment that is not local fetches it first (wave Q21-F, unreleased, see <<forwarding-attachments>>); the sender itself still never fetches.
+The browser pages fetch an attachment with `fetch()` in anonymity mode and show one fixed text per code (never the server's text). Forwarding a mail with an attachment that is not local fetches it first (wave Q21-F, released in `v0.14.0`, see <<forwarding-attachments>>); the sender itself still never fetches.
 
 === Anonymity properties
 
@@ -2138,4 +2138,4 @@ The browser pages fetch an attachment with `fetch()` in anonymity mode and show 
 * *Q21-F, warning text:* the attachment sentence of the start warning (all four variants, character-identical in `AnonymityStatus.kt`, `app.js` and this document).
 * *Q21-G, what the server hands out:* only outbound attachments with a key.
 * *Q21-H, one fetch per stream.*
-* *Q21-I, forwarding of references that are not local:* superseded by wave Q21-F (unreleased): the browser route fetches first, then bundles, see <<forwarding-attachments>>.
+* *Q21-I, forwarding of references that are not local:* superseded by wave Q21-F (released in `v0.14.0`): the browser route fetches first, then bundles, see <<forwarding-attachments>>.

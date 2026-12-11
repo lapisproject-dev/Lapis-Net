@@ -9,7 +9,7 @@ Back to the link:../README.adoc[README].
 ----
 # headless node behind a NAT: reserves relays, uses the DHT directory (no DM, no mail)
 lapis-net-cli node --reachability=private
-# headless node that also serves as an onion relay (infrastructure only, nothing is anonymised)
+# headless node that also serves as an onion relay (for nodes in anonymity mode; the relay operator is not anonymised)
 lapis-net-cli node --onion-relay=true
 # EXPERIMENTAL and incomplete (since v0.13.0): anonymity mode, off by default; no external review
 lapis-net-cli node --anonymity=on
@@ -30,7 +30,9 @@ Mail acceptance is wired in the browser node (since `v0.12.0`). Keys: `--mail-ve
 
 `--onion-relay=true|false` (since `v0.13.0`, wave V0.10.0-B; default `false`, `LAPISNET_ONION_RELAY`; wired in `lapis-net-cli node` only: the browser accepts the option and ignores it in normal mode, and `--anonymity=on` with it is refused) lets the node act as an onion relay for others: it publishes a signed relay descriptor, which makes it enumerable as a relay, and forwards cells it can not read. It is infrastructure only and anonymises nothing for the relay operator. A relay node's DHT value carries a new flag that `v0.12.0` nodes can not read (they reject that value; gossip is unaffected). `--onion-relay-lookup=true|false` (since `v0.13.0`, wave V0.10.0-J2; default `true`, `LAPISNET_ONION_RELAY_LOOKUP`, only effective with `--onion-relay=true`, otherwise a warning) gives such a relay the role LOOKUP: as the last hop of a circuit it fetches content blocks and IPNS records for anonymous clients and sees which CIDs and names are asked, and when, but not by whom; with `false` it answers every lookup with DISABLED.
 
-An invalid option aborts the start. See `docs/release-notes/v0.11.0.adoc`, `docs/release-notes/v0.12.0.adoc` and `docs/release-notes/v0.13.0.adoc` for all options, defaults and the metadata warning about the DHT fallback.
+Since `v0.14.0`, a GET or HEAD request to a route that carries the browser's loopback guard (among them the attachment download routes), which sends neither `Sec-Fetch-Site` nor `Origin`, is accepted only with a `Referer` of the node's own pages. A script that calls such a route must send `Sec-Fetch-Site: none`; otherwise it gets 403. Browsers that send neither header (for example Safari before 16.4) are refused unless they send such a `Referer`.
+
+An invalid option aborts the start. See `docs/release-notes/v0.11.0.adoc`, `docs/release-notes/v0.12.0.adoc` and `docs/release-notes/v0.13.0.adoc` for all options (`v0.14.0` adds none), defaults and the metadata warning about the DHT fallback.
 
 == Files in the data directory
 
