@@ -6057,3 +6057,7 @@ document: a SysML 2 requirement diagram tracing which requirements V0.1
 satisfies versus what a proposed V0.2+ wave plan still needs to close. Its
 kUML source is committed as the authoritative model even though it does not
 render inline yet, for the same reason as above.
+
+=== Restart of the Veritas, LTR and Karma indexes (wave R1, unreleased)
+
+`BlockDigestManifest` (`lapis-net-storage`) keeps a local, bounded list of the SHA-256 digests of the blocks an index stored; `rawBlockCid` and `rawBlockCidOfDigest` derive the CID exactly as `NabuStorage.put` does (a test compares them with a real `put`). `VeritasGossip.attach`, `LtrGossip.attach` and `KarmaGossip.attach` take an optional manifest path (the two-argument form, used by the CLI, is unchanged). With a path, `restoreIndexFromManifest` runs before the subscription: per entry in append order `NabuStorage.getLocal`, a size check, the digest check, the same decode-and-verify function as the gossip validator, then the duplicate check, the persistence reservation and `add`. Afterwards the file is compacted once if anything was dropped. The version counter of the index rises with every restored entry, so caches that depend on it (trust paths, the mail gate) are recomputed against the full graph. Details and limits: `roadmap.adoc`, wave R1.

@@ -8,10 +8,19 @@ import io.libp2p.core.pubsub.ValidationResult
 import net.lapisphilosophorum.lapisnet.core.crypto.fingerprintHex
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.networking.GossipPubSub
+import net.lapisphilosophorum.lapisnet.storage.BlockDigestManifest
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
+import net.lapisphilosophorum.lapisnet.storage.blockDigest
+import net.lapisphilosophorum.lapisnet.storage.restoreIndexFromManifest
+import java.nio.file.Path
 
 private val logger = KotlinLogging.logger {}
+
+/** Wave R1: file name (inside the node's data directory) of the local list of stored LTR records. */
+const val LTR_INDEX_FILE = "ltr-records.manifest"
+private const val LTR_INDEX_HEADER = "lapis-ltr-records v1"
+private const val LTR_INDEX_MAX_ENTRIES = LtrRecordIndex.MAX_PERSISTED_RECORDS
 
 /**
  * Virtus-specific wiring on top of the domain-agnostic [GossipPubSub]: propagates [LtrRecord]s
@@ -71,6 +80,7 @@ class LtrGossip private constructor(
     private val storage: NabuStorage,
     private val index: LtrRecordIndex,
     private val subscription: PubsubSubscription,
+    private val manifest: BlockDigestManifest?,
 ) {
     /**
      * Persists, indexes, then publishes an already-locally-verified (self-signed) [record].
@@ -132,6 +142,7 @@ class LtrGossip private constructor(
         }
         val bytes = LtrRecordCodec.encode(record)
         storage.put(bytes)
+        remember(manifest, bytes, own = true)
         if (!index.add(record)) {
             if (index.isTrackedByContentId(record)) {
                 // Legitimate retry (or a harmless content-id race) - see this method's doc comment.
@@ -176,6 +187,7 @@ class LtrGossip private constructor(
      * [net.lapisphilosophorum.lapisnet.trust.VeritasGossip.stop] exactly. */
     fun stop() {
         subscription.unsubscribe()
+        manifest?.close()
     }
 
     companion object {
@@ -194,14 +206,79 @@ class LtrGossip private constructor(
         fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
+        ): LtrGossip = attach(pubsub, storage, null)
+
+        /**
+         * Wave R1: like the other [attach], and with [manifestPath] the records listed there are restored first (see
+         * [restore]), synchronously and before the subscription, in append order (the Lightning payment-hash rule
+         * depends on it); newly stored records are listed there. A broken manifest never affects a record.
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+        ): LtrGossip = attach(pubsub, storage, manifestPath, LTR_INDEX_MAX_ENTRIES, LtrRecordIndex())
+
+        internal fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            maxEntries: Int,
+            index: LtrRecordIndex,
         ): LtrGossip {
-            val index = LtrRecordIndex()
+            val manifest = manifestPath?.let { BlockDigestManifest(it, LTR_INDEX_HEADER, maxEntries) }
+            manifest?.let { restore(it, storage, index) }
             val subscription =
                 pubsub.subscribe(LTR_RECORD_GOSSIP_TOPIC) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index)
+                    onGossipMessage(bytes, from, storage, index, manifest)
                 }
-            return LtrGossip(pubsub, storage, index, subscription)
+            return LtrGossip(pubsub, storage, index, subscription, manifest)
         }
+
+        /** Decode, signature check and Lightning proof check, the single path for gossip and restore. */
+        private fun decodeAndVerify(bytes: ByteArray): LtrRecord? {
+            val record =
+                try {
+                    LtrRecordCodec.decode(bytes)
+                } catch (e: MalformedLtrRecordException) {
+                    return null
+                } catch (e: RuntimeException) {
+                    return null
+                }
+            if (!LtrRecord.verify(record)) return null
+            val proof = record.proof
+            if (proof is LightningProof && !LightningProofVerifier.verify(record, proof)) return null
+            return record
+        }
+
+        private fun restore(
+            manifest: BlockDigestManifest,
+            storage: NabuStorage,
+            index: LtrRecordIndex,
+        ) {
+            restoreIndexFromManifest(
+                manifest,
+                storage,
+                LtrRecordCodec.MAX_BODY_SIZE + RESTORE_BLOCK_SLACK_BYTES,
+                "LTR records",
+                ::decodeAndVerify,
+                { index.canAccept(it) && index.tryReservePersistence(it) && index.add(it) },
+                { index.isTrackedByContentId(it) },
+            )
+        }
+
+        /** Lists a stored record; a manifest fault never affects the record. */
+        private fun remember(
+            manifest: BlockDigestManifest?,
+            bytes: ByteArray,
+            own: Boolean = false,
+        ) {
+            if (manifest == null) return
+            runCatching { manifest.append(blockDigest(bytes), own) }
+                .onFailure { logger.debug { "LTR index manifest append failed (${it.javaClass.simpleName})" } }
+        }
+
+        private const val RESTORE_BLOCK_SLACK_BYTES = 128
 
         /**
          * The GossipSub validator: structural decode AND signature verification happen here in
@@ -232,25 +309,13 @@ class LtrGossip private constructor(
             from: PeerId,
             storage: NabuStorage,
             index: LtrRecordIndex,
+            manifest: BlockDigestManifest? = null,
         ): ValidationResult {
             val record =
-                try {
-                    LtrRecordCodec.decode(bytes)
-                } catch (e: MalformedLtrRecordException) {
-                    logger.debug(e) {
-                        "rejected structurally malformed record from $from on $LTR_RECORD_GOSSIP_TOPIC"
-                    }
+                decodeAndVerify(bytes) ?: run {
+                    logger.debug { "rejected malformed or invalid record from $from on $LTR_RECORD_GOSSIP_TOPIC" }
                     return ValidationResult.Invalid
                 }
-            if (!LtrRecord.verify(record)) {
-                logger.debug { "rejected signature-invalid record from $from on $LTR_RECORD_GOSSIP_TOPIC" }
-                return ValidationResult.Invalid
-            }
-            val proof = record.proof
-            if (proof is LightningProof && !LightningProofVerifier.verify(record, proof)) {
-                logger.debug { "rejected crypto-invalid Lightning proof from $from on $LTR_RECORD_GOSSIP_TOPIC" }
-                return ValidationResult.Invalid
-            }
             if (!index.canAccept(record)) {
                 logger.debug {
                     "declining duplicate (already-tracked) record from $from on $LTR_RECORD_GOSSIP_TOPIC - " +
@@ -261,6 +326,7 @@ class LtrGossip private constructor(
             if (index.tryReservePersistence(record)) {
                 try {
                     storage.put(bytes)
+                    remember(manifest, bytes)
                 } catch (e: NabuStorageException) {
                     // Couldn't durably persist - don't vouch for it either (never index/re-propagate
                     // something we failed to store). The reserved persistence slot is not rolled

@@ -48,6 +48,7 @@ import net.lapisphilosophorum.lapisnet.identity.PassphraseProvider
 import net.lapisphilosophorum.lapisnet.identity.resolveKeystorePassphrase
 import net.lapisphilosophorum.lapisnet.karma.BitcoinTimeAnchorSource
 import net.lapisphilosophorum.lapisnet.karma.ElectrumTimeAnchorSource
+import net.lapisphilosophorum.lapisnet.karma.KARMA_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.karma.KarmaGossip
 import net.lapisphilosophorum.lapisnet.madli.CachedVeritasObserverWeight
 import net.lapisphilosophorum.lapisnet.madli.DailyRelayReliabilityPublication
@@ -94,7 +95,9 @@ import net.lapisphilosophorum.lapisnet.storage.EncryptedFileIpnsHighWaterStore
 import net.lapisphilosophorum.lapisnet.storage.IPNS_HIGH_WATER_FILE
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
+import net.lapisphilosophorum.lapisnet.trust.VERITAS_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
+import net.lapisphilosophorum.lapisnet.virtus.LTR_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.virtus.LtrGossip
 import java.nio.file.Path
 import java.time.Clock
@@ -621,11 +624,11 @@ class BrowserServer private constructor(
                 // constraint is satisfied by construction, not by caller discipline.
                 val pubsub = GossipPubSub.attach(node, if (anonymousNode) GossipAnonymityPolicy() else null)
                 cleanupOnFailure += { runCatching { pubsub.stop() } }
-                val veritas = VeritasGossip.attach(pubsub, storage)
+                val veritas = VeritasGossip.attach(pubsub, storage, dataDirectory.resolve(VERITAS_INDEX_FILE))
                 cleanupOnFailure += { runCatching { veritas.stop() } }
-                val virtus = LtrGossip.attach(pubsub, storage)
+                val virtus = LtrGossip.attach(pubsub, storage, dataDirectory.resolve(LTR_INDEX_FILE))
                 cleanupOnFailure += { runCatching { virtus.stop() } }
-                val karma = KarmaGossip.attach(pubsub, storage)
+                val karma = KarmaGossip.attach(pubsub, storage, dataDirectory.resolve(KARMA_INDEX_FILE))
                 cleanupOnFailure += { runCatching { karma.stop() } }
                 // Wave Q20: announce the newest post bodies this node holds (own and gossiped alike) in the DHT. Never in
                 // anonymity mode (wiring.effective() and anonymousNode both say so): no object, no job.

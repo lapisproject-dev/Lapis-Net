@@ -8,10 +8,19 @@ import io.libp2p.core.pubsub.ValidationResult
 import net.lapisphilosophorum.lapisnet.core.crypto.fingerprintHex
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.networking.GossipPubSub
+import net.lapisphilosophorum.lapisnet.storage.BlockDigestManifest
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
+import net.lapisphilosophorum.lapisnet.storage.blockDigest
+import net.lapisphilosophorum.lapisnet.storage.restoreIndexFromManifest
+import java.nio.file.Path
 
 private val logger = KotlinLogging.logger {}
+
+/** Wave R1: file name (inside the node's data directory) of the local list of stored Karma votes. */
+const val KARMA_INDEX_FILE = "karma-votes.manifest"
+private const val KARMA_INDEX_HEADER = "lapis-karma-votes v1"
+private const val KARMA_INDEX_MAX_ENTRIES = KarmaVoteIndex.MAX_PERSISTED_VOTES
 
 /**
  * Karma-specific wiring on top of the domain-agnostic [GossipPubSub]: propagates [KarmaVote]s over
@@ -69,6 +78,7 @@ class KarmaGossip private constructor(
     private val storage: NabuStorage,
     private val index: KarmaVoteIndex,
     private val subscription: PubsubSubscription,
+    private val manifest: BlockDigestManifest?,
 ) {
     /**
      * Persists, indexes, then publishes an already-locally-verified (self-signed) [vote]. Order
@@ -86,6 +96,7 @@ class KarmaGossip private constructor(
     fun announce(vote: KarmaVote) {
         val bytes = KarmaVoteCodec.encode(vote)
         storage.put(bytes)
+        remember(manifest, bytes, own = true)
         if (!index.add(vote)) {
             logger.warn {
                 "own announced vote (content id ${vote.contentId().fingerprintHex()}) was not tracked " +
@@ -108,6 +119,7 @@ class KarmaGossip private constructor(
      * [net.lapisphilosophorum.lapisnet.virtus.LtrGossip.stop] exactly. */
     fun stop() {
         subscription.unsubscribe()
+        manifest?.close()
     }
 
     companion object {
@@ -124,14 +136,76 @@ class KarmaGossip private constructor(
         fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
+        ): KarmaGossip = attach(pubsub, storage, null)
+
+        /**
+         * Wave R1: like the other [attach], and with [manifestPath] the votes listed there are restored first (see
+         * [restore]), synchronously and before the subscription, in append order (a newer vote of the same voter and
+         * target replaces the older one); newly stored votes are listed there. A broken manifest never affects a vote.
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+        ): KarmaGossip = attach(pubsub, storage, manifestPath, KARMA_INDEX_MAX_ENTRIES, KarmaVoteIndex())
+
+        internal fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            maxEntries: Int,
+            index: KarmaVoteIndex,
         ): KarmaGossip {
-            val index = KarmaVoteIndex()
+            val manifest = manifestPath?.let { BlockDigestManifest(it, KARMA_INDEX_HEADER, maxEntries) }
+            manifest?.let { restore(it, storage, index) }
             val subscription =
                 pubsub.subscribe(KARMA_VOTE_GOSSIP_TOPIC) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index)
+                    onGossipMessage(bytes, from, storage, index, manifest)
                 }
-            return KarmaGossip(pubsub, storage, index, subscription)
+            return KarmaGossip(pubsub, storage, index, subscription, manifest)
         }
+
+        /** Decode and signature check, the single path for gossip and restore; `null` if the vote is not valid. */
+        private fun decodeAndVerify(bytes: ByteArray): KarmaVote? {
+            val vote =
+                try {
+                    KarmaVoteCodec.decode(bytes)
+                } catch (e: MalformedKarmaVoteException) {
+                    return null
+                } catch (e: RuntimeException) {
+                    return null
+                }
+            return if (KarmaVote.verify(vote)) vote else null
+        }
+
+        private fun restore(
+            manifest: BlockDigestManifest,
+            storage: NabuStorage,
+            index: KarmaVoteIndex,
+        ) {
+            restoreIndexFromManifest(
+                manifest,
+                storage,
+                KarmaVoteCodec.MAX_BODY_SIZE + RESTORE_BLOCK_SLACK_BYTES,
+                "Karma votes",
+                ::decodeAndVerify,
+                { index.canAccept(it) && index.tryReservePersistence(it) && index.add(it) },
+                { !index.canAccept(it) },
+            )
+        }
+
+        /** Lists a stored vote; a manifest fault never affects the vote. */
+        private fun remember(
+            manifest: BlockDigestManifest?,
+            bytes: ByteArray,
+            own: Boolean = false,
+        ) {
+            if (manifest == null) return
+            runCatching { manifest.append(blockDigest(bytes), own) }
+                .onFailure { logger.debug { "Karma index manifest append failed (${it.javaClass.simpleName})" } }
+        }
+
+        private const val RESTORE_BLOCK_SLACK_BYTES = 128
 
         /**
          * The GossipSub validator: structural decode AND signature verification happen here in one
@@ -158,20 +232,15 @@ class KarmaGossip private constructor(
             from: PeerId,
             storage: NabuStorage,
             index: KarmaVoteIndex,
+            manifest: BlockDigestManifest? = null,
         ): ValidationResult {
             val vote =
-                try {
-                    KarmaVoteCodec.decode(bytes)
-                } catch (e: MalformedKarmaVoteException) {
-                    logger.debug(e) {
-                        "rejected structurally malformed vote from $from on $KARMA_VOTE_GOSSIP_TOPIC"
+                decodeAndVerify(bytes) ?: run {
+                    logger.debug {
+                        "rejected malformed or signature-invalid vote from $from on $KARMA_VOTE_GOSSIP_TOPIC"
                     }
                     return ValidationResult.Invalid
                 }
-            if (!KarmaVote.verify(vote)) {
-                logger.debug { "rejected signature-invalid vote from $from on $KARMA_VOTE_GOSSIP_TOPIC" }
-                return ValidationResult.Invalid
-            }
             if (!index.canAccept(vote)) {
                 logger.debug {
                     "declining duplicate (already-tracked) vote from $from on $KARMA_VOTE_GOSSIP_TOPIC - " +
@@ -182,6 +251,7 @@ class KarmaGossip private constructor(
             if (index.tryReservePersistence(vote)) {
                 try {
                     storage.put(bytes)
+                    remember(manifest, bytes)
                 } catch (e: NabuStorageException) {
                     // Couldn't durably persist - don't vouch for it either (never index/re-propagate
                     // something we failed to store). The reserved persistence slot is not rolled

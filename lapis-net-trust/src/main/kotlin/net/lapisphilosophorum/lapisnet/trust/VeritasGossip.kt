@@ -6,10 +6,19 @@ import io.libp2p.core.pubsub.PubsubSubscription
 import io.libp2p.core.pubsub.ValidationResult
 import net.lapisphilosophorum.lapisnet.core.crypto.fingerprintHex
 import net.lapisphilosophorum.lapisnet.networking.GossipPubSub
+import net.lapisphilosophorum.lapisnet.storage.BlockDigestManifest
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
+import net.lapisphilosophorum.lapisnet.storage.blockDigest
+import net.lapisphilosophorum.lapisnet.storage.restoreIndexFromManifest
+import java.nio.file.Path
 
 private val logger = KotlinLogging.logger {}
+
+/** Wave R1: file name (inside the node's data directory) of the local list of stored grants. */
+const val VERITAS_INDEX_FILE = "veritas-grants.manifest"
+private const val VERITAS_INDEX_HEADER = "lapis-veritas-grants v1"
+private const val VERITAS_INDEX_MAX_ENTRIES = VeritasGrantIndex.MAX_PERSISTED_GRANTS
 
 /**
  * Veritas-specific wiring on top of the domain-agnostic [GossipPubSub]: propagates
@@ -39,9 +48,11 @@ private val logger = KotlinLogging.logger {}
  *
  * **Known gaps (matching this project's established practice of documenting limitations - see
  * `NabuStorage`'s V0.1.4 DHT-discovery gap):**
- *  - The in-memory [VeritasGrantIndex] is never rebuilt by scanning Nabu's local blockstore at
- *    startup - `NabuStorage` has no "enumerate local CIDs" primitive. A restarted node starts with
- *    an empty index regardless of what it durably persisted in a previous run.
+ *  - Nabu's blockstore can not be enumerated, so the index is not rebuilt by scanning it. Since wave R1 an
+ *    [attach] with a manifest path keeps a local list of the digests of the durably stored grants
+ *    ([BlockDigestManifest]) and rebuilds the index from it at startup (see [restore]). Without a manifest path
+ *    (the CLI wiring) a restarted node still starts with an empty index. Grants that were only tracked in memory
+ *    because the persistence cap was reached are not listed and are lost on restart.
  *  - A node joining after a grant's gossip window has passed has no backfill path - gossip
  *    carries full bytes but only propagates live, never historically. This is best-effort
  *    convergence, not always-eventually-consistent.
@@ -53,6 +64,7 @@ class VeritasGossip private constructor(
     private val storage: NabuStorage,
     private val index: VeritasGrantIndex,
     private val subscription: PubsubSubscription,
+    private val manifest: BlockDigestManifest?,
 ) {
     /**
      * Persists, indexes, then publishes an already-locally-verified (self-signed) [grant]. Order
@@ -76,6 +88,7 @@ class VeritasGossip private constructor(
     fun announce(grant: VeritasGrant) {
         val bytes = VeritasGrantCodec.encode(grant)
         storage.put(bytes)
+        remember(manifest, bytes, own = true)
         if (!index.add(grant)) {
             logger.warn {
                 "own announced grant (content id ${grant.contentId().fingerprintHex()}) was not tracked locally - " +
@@ -127,6 +140,7 @@ class VeritasGossip private constructor(
      * [NabuStorage] are owned and stopped by their own callers, not by this class. */
     fun stop() {
         subscription.unsubscribe()
+        manifest?.close()
     }
 
     companion object {
@@ -150,14 +164,76 @@ class VeritasGossip private constructor(
         fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
+        ): VeritasGossip = attach(pubsub, storage, null)
+
+        /**
+         * Wave R1: like the other [attach], and with [manifestPath] the grants listed there are restored first (see
+         * [restore]), synchronously and before the subscription, so nothing is appended while the index is rebuilt;
+         * newly stored grants are listed there. A broken or unreadable manifest never affects a grant.
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+        ): VeritasGossip = attach(pubsub, storage, manifestPath, VERITAS_INDEX_MAX_ENTRIES, VeritasGrantIndex())
+
+        internal fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            maxEntries: Int,
+            index: VeritasGrantIndex,
         ): VeritasGossip {
-            val index = VeritasGrantIndex()
+            val manifest = manifestPath?.let { BlockDigestManifest(it, VERITAS_INDEX_HEADER, maxEntries) }
+            manifest?.let { restore(it, storage, index) }
             val subscription =
                 pubsub.subscribe(VERITAS_GRANT_GOSSIP_TOPIC) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index)
+                    onGossipMessage(bytes, from, storage, index, manifest)
                 }
-            return VeritasGossip(pubsub, storage, index, subscription)
+            return VeritasGossip(pubsub, storage, index, subscription, manifest)
         }
+
+        /** Decode and signature check, the single path for gossip and restore; `null` if the grant is not valid. */
+        private fun decodeAndVerify(bytes: ByteArray): VeritasGrant? {
+            val grant =
+                try {
+                    VeritasGrantCodec.decode(bytes)
+                } catch (e: MalformedVeritasGrantException) {
+                    return null
+                } catch (e: RuntimeException) {
+                    return null
+                }
+            return if (VeritasGrant.verify(grant)) grant else null
+        }
+
+        private fun restore(
+            manifest: BlockDigestManifest,
+            storage: NabuStorage,
+            index: VeritasGrantIndex,
+        ) {
+            restoreIndexFromManifest(
+                manifest,
+                storage,
+                VeritasGrantCodec.MAX_BODY_SIZE + RESTORE_BLOCK_SLACK_BYTES,
+                "Veritas grants",
+                ::decodeAndVerify,
+                { index.canAccept(it) && index.tryReservePersistence(it) && index.add(it) },
+                { !index.canAccept(it) },
+            )
+        }
+
+        /** Lists a stored grant; a manifest fault never affects the grant. */
+        private fun remember(
+            manifest: BlockDigestManifest?,
+            bytes: ByteArray,
+            own: Boolean = false,
+        ) {
+            if (manifest == null) return
+            runCatching { manifest.append(blockDigest(bytes), own) }
+                .onFailure { logger.debug { "Veritas index manifest append failed (${it.javaClass.simpleName})" } }
+        }
+
+        private const val RESTORE_BLOCK_SLACK_BYTES = 128
 
         /**
          * The GossipSub validator: BOTH structural decode AND signature verification happen here,
@@ -213,20 +289,15 @@ class VeritasGossip private constructor(
             from: PeerId,
             storage: NabuStorage,
             index: VeritasGrantIndex,
+            manifest: BlockDigestManifest? = null,
         ): ValidationResult {
             val grant =
-                try {
-                    VeritasGrantCodec.decode(bytes)
-                } catch (e: MalformedVeritasGrantException) {
-                    logger.debug(e) {
-                        "rejected structurally malformed grant from $from on $VERITAS_GRANT_GOSSIP_TOPIC"
+                decodeAndVerify(bytes) ?: run {
+                    logger.debug {
+                        "rejected malformed or signature-invalid grant from $from on $VERITAS_GRANT_GOSSIP_TOPIC"
                     }
                     return ValidationResult.Invalid
                 }
-            if (!VeritasGrant.verify(grant)) {
-                logger.debug { "rejected signature-invalid grant from $from on $VERITAS_GRANT_GOSSIP_TOPIC" }
-                return ValidationResult.Invalid
-            }
             if (!index.canAccept(grant)) {
                 logger.debug {
                     "declining duplicate (already-tracked) grant from $from on $VERITAS_GRANT_GOSSIP_TOPIC - " +
@@ -237,6 +308,7 @@ class VeritasGossip private constructor(
             if (index.tryReservePersistence(grant)) {
                 try {
                     storage.put(bytes)
+                    remember(manifest, bytes)
                 } catch (e: NabuStorageException) {
                     // Couldn't durably persist - don't vouch for it either (D7's persist-before-index
                     // ordering: never index/re-propagate something we failed to store). The reserved
