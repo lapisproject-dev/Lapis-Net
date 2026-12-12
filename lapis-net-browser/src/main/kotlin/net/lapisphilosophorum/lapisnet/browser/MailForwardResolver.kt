@@ -16,7 +16,7 @@ import kotlin.time.Duration
 private val logger = KotlinLogging.logger {}
 
 /**
- * Wave Q21-F, unreleased: the attachment a forward names, resolved server side from the inbox or the sent folder. The
+ * Wave Q21-F (v0.14.0): the attachment a forward names, resolved server side from the inbox or the sent folder. The
  * client only ever names `(messageCid, attachmentCid)`; the key, the name, the MIME type, the size and the original
  * sender come from here, never from the request.
  */

@@ -824,7 +824,7 @@ class DmSessionManager private constructor(
     ): T = synchronized(stripeFor(peer)) { block() }
 
     /**
-     * Inbound admission locks ("Argon2 peer-lock" fix, unreleased): a second, separate set of [PEER_LOCK_STRIPE_COUNT]
+     * Inbound admission locks ("Argon2 peer-lock" fix, v0.13.0): a second, separate set of [PEER_LOCK_STRIPE_COUNT]
      * stripes, indexed like [peerLockStripes], taken ONLY by [processInboundDmEnvelope], around the whole inbound
      * processing of one envelope (not around its listener delivery). It keeps the inbound processing of one claimed
      * sender serialized, as the stripe lock alone did before, while the one-time-prekey consumption of an
@@ -2013,7 +2013,7 @@ class DmSessionManager private constructor(
      * admission lock only ([withInboundAdmission]): dedup check, binding check, durable ephemeral replay registry,
      * rate and concurrency bound, and the one-time-prekey consumption itself ([PrekeyStore.consumeOneTimePrekey]:
      * Argon2id twice for an encrypted store, plus the wait at the store's monitor). Same checks, same order and same
-     * outcomes as before ("Argon2 peer-lock" fix, unreleased); only the lock they run under changed. Every other
+     * outcomes as before ("Argon2 peer-lock" fix, v0.13.0); only the lock they run under changed. Every other
      * message type is admitted here without any check (its checks stay in [processInboundLocked]).
      *
      * Why this is equivalent to running it under the stripe lock: every state these checks read is only written by

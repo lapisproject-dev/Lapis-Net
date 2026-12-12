@@ -1124,7 +1124,7 @@ class BrowserServer private constructor(
                     }
                     cleanupOnFailure += stopMail
                     supervisor.register("anonymity-mail") { stopMail() }
-                    // Attachments over circuits (wave Q21, unreleased): this node hands out ONLY attachments it sent
+                    // Attachments over circuits (wave Q21, v0.13.0): this node hands out ONLY attachments it sent
                     // itself, over its onion service; a recipient fetches over a rendezvous stream, never directly.
                     // Registered after mail, so the supervisor stops it first.
                     val server =

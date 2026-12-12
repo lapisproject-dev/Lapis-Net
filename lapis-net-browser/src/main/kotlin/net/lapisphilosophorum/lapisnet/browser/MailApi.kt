@@ -110,7 +110,7 @@ data class NewMailAttachmentRequest(
 )
 
 /**
- * Wave Q21-F, unreleased: names an attachment of a mail this node holds (inbox or sent folder) to forward. Nothing else
+ * Wave Q21-F (v0.14.0): names an attachment of a mail this node holds (inbox or sent folder) to forward. Nothing else
  * comes from the client: key, name, MIME type, size and original sender are looked up server side.
  */
 @Serializable

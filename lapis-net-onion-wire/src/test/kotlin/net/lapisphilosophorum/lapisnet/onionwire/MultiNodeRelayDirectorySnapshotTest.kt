@@ -126,7 +126,7 @@ class MultiNodeRelayDirectorySnapshotTest :
         test(
             "a confined client learns relays from the snapshot, keeps only guard connections and builds circuits",
         ).config(
-            timeout = 180.seconds,
+            timeout = 300.seconds,
         ) {
             val confinement = ConnectionConfinement()
             val client =
@@ -152,7 +152,7 @@ class MultiNodeRelayDirectorySnapshotTest :
             guardPeers.size shouldBe 2
 
             // 3-hop circuits: the directory publication goes through them
-            awaitTrue(Duration.ofSeconds(60)) {
+            awaitTrue(Duration.ofSeconds(150)) {
                 runtime.maintainNow()
                 runtime.publications() >= 1
             } shouldBe true

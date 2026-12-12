@@ -9,7 +9,7 @@ import java.nio.ByteBuffer
 import java.security.SecureRandom
 
 /*
- * Body formats of the hidden-service relay messages (wave V0.10.0-C, unreleased). Every body has a
+ * Body formats of the hidden-service relay messages (wave V0.10.0-C). Every body has a
  * FIXED length and no length field: the exact length is checked first, so no allocation depends on
  * attacker-chosen data, and a decode failure message never contains input bytes. toString() of every
  * body is redacted.

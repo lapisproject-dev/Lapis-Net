@@ -107,7 +107,7 @@ data class AttachmentClientConfig(
 }
 
 /**
- * The fetching end of attachments over circuits (wave Q21, unreleased, design confirmed by the user (2026-11-22)).
+ * The fetching end of attachments over circuits (wave Q21, v0.13.0, design confirmed by the user (2026-11-22)).
  * Resolves the sender in the local anonymous directory only (never the DHT), opens one rendezvous stream to the
  * sender's onion service (never a direct connection), sends one request with the fetch token ([AttachmentFetchToken],
  * an HMAC under a key derived by HKDF from the attachment key and the CID) and reassembles the answer.

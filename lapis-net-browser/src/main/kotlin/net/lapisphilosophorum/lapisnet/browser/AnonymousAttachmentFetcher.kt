@@ -52,7 +52,7 @@ class NabuAttachmentBlobStore(
 }
 
 /**
- * The anonymity-mode download of an attachment blob that is not local (wave Q21, unreleased, design confirmed by the
+ * The anonymity-mode download of an attachment blob that is not local (wave Q21, v0.13.0, design confirmed by the
  * user (2026-11-22)). Order: the local stores; then the sender's onion service ([AttachmentFetchClient], only with an
  * attachment key, because the key makes the fetch token); then, only when the sender's service was not reachable and
  * the blob fits one lookup ([LookupLimits.MAX_CONTENT]), one MAILBOX lookup through a circuit (decision Q21-B: best

@@ -21,7 +21,7 @@ enum class OnionServiceApp(
     MAIL(2),
 
     /**
-     * Wave Q21 (unreleased, design confirmed by the user (2026-11-22)): a recipient in anonymity mode fetches the
+     * Wave Q21 (v0.13.0, design confirmed by the user (2026-11-22)): a recipient in anonymity mode fetches the
      * encrypted blob of an attachment that this node sent from this node's onion service. One request per stream; the
      * answer is padded to lookup size classes. The HELLO version stays 1: an older node does not know the id and closes
      * the stream after its HELLO timeout, which the fetching side treats as "not reachable".

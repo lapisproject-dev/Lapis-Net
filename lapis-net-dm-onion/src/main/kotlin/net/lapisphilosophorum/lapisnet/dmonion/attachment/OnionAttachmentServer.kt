@@ -101,7 +101,7 @@ private class SchedulerClock(
 }
 
 /**
- * The serving end of attachment fetches over circuits (wave Q21, unreleased, design confirmed by the user
+ * The serving end of attachment fetches over circuits (wave Q21, v0.13.0, design confirmed by the user
  * (2026-11-22)): registered with the node's service stream router for
  * [net.lapisphilosophorum.lapisnet.onionwire.OnionServiceApp.ATTACHMENT].
  *

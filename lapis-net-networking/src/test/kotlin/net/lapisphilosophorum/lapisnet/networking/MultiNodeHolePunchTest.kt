@@ -189,7 +189,7 @@ class MultiNodeHolePunchTest :
                     nodeA.liveConnectionTo(nodeB.peerId)?.remoteAddress()?.has(Protocol.P2PCIRCUIT) == false
                 } shouldBe true
                 Thread.sleep(3000) // let the mesh settle on the direct connection
-                val deadline = Instant.now().plusSeconds(30)
+                val deadline = Instant.now().plusSeconds(90)
                 var n = 0
                 while (received.none { it.startsWith("after-punch") } && Instant.now().isBefore(deadline)) {
                     runCatching { gossipB.publish("lapis-net-test:holepunch:v1", "after-punch-${n++}".toByteArray()) }

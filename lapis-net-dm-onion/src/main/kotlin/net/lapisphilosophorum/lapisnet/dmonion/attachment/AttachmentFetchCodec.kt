@@ -14,7 +14,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * Bounds of attachment fetches over circuits (wave Q21, unreleased; the values are provisional, not measured in a
+ * Bounds of attachment fetches over circuits (wave Q21, v0.13.0; the values are provisional, not measured in a
  * pilot; the design Q21-A to Q21-I is confirmed by the user (2026-11-22)).
  */
 object AnonymousAttachmentLimits {
