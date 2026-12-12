@@ -2350,7 +2350,7 @@ _Released in `v0.14.0`. Internal wave identifier. No wire format change, no data
 * *Bitswap repeat window:* mark and want registration are one atomic step (`claimRequest`), closing the race that could start a second re-send thread. The roughly 5 s a third lookup can take is the per-pair resend interval and is by design.
 * *Restart:* the post index survives a restart through `post-index.manifest`; restored from local data only.
 * *Loopback guard:* a GET/HEAD without `Sec-Fetch-Site` and `Origin` needs a `Referer` of this node. Scripts must send `Sec-Fetch-Site: none`.
-* *Decisions:* the loopback guard rule (a GET/HEAD without `Sec-Fetch-Site` and `Origin` needs a `Referer` of this node, scripts send `Sec-Fetch-Site: none`) is confirmed by the user (2026-12-11). *Pending (implemented with the proposed default, not confirmed by the user):* the restore runs synchronously at start; restored bodies are announced again in normal mode.
+* *Decisions:* the loopback guard rule (a GET/HEAD without `Sec-Fetch-Site` and `Origin` needs a `Referer` of this node, scripts send `Sec-Fetch-Site: none`) is confirmed by the user (2026-12-11). *Confirmed by the user (2026-12-12):* the restore runs synchronously at start; restored bodies are announced again in normal mode.
 * *Open:* assumption of default idle timeouts on all peers; no end-to-end `BrowserServer` restart test of `/api/timeline` (covered at gossip level); other in-memory indexes (Veritas, LTR, Karma) are still lost on restart.
 
 == Wave Q21-F — forwarding mail attachments in anonymity mode
