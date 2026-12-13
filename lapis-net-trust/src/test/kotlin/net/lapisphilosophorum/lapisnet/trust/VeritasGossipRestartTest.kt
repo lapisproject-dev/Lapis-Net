@@ -122,6 +122,21 @@ class VeritasGossipRestartTest :
             lines(dir).size shouldBe 3
         }
 
+        test("Veritas grants never expire: an old manifest and old blocks are restored in full (wave R3)").config(
+            timeout = 90.seconds,
+        ) {
+            // a VeritasGrant has no signed time, so nothing can age it; the manifest's own age does not matter either
+            val dir = Files.createTempDirectory("r3-veritas-no-expiry")
+            val items = List(3) { mk() }
+            session(dir) { _, gossip -> items.forEach { announce(gossip, it) } }
+            val oneEpochSecond =
+                java.nio.file.attribute.FileTime
+                    .fromMillis(1_000)
+            Files.setLastModifiedTime(dir.resolve(VERITAS_INDEX_FILE), oneEpochSecond)
+            session(dir) { _, gossip -> snapshot(gossip) shouldBe items.map { enc(it).toList() }.toSet() }
+            lines(dir).size shouldBe 4
+        }
+
         test("tampered entries are skipped and compacted away").config(timeout = 90.seconds) {
             val dir = Files.createTempDirectory("r1-tamper")
             val good = mk()

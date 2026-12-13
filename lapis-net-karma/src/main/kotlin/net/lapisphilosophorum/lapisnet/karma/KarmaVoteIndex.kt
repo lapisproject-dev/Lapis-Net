@@ -166,6 +166,21 @@ class KarmaVoteIndex internal constructor(
         }.getOrDefault(false)
 
     /**
+     * Wave R3: removes [vote] from every index (an entry that expired at restart) and releases its persistence
+     * reservation, so expired entries do not keep occupying the non-evicting persistence cap. `true` iff [vote] was
+     * tracked. A vote it had replaced is not brought back. Never throws.
+     */
+    @Synchronized
+    internal fun remove(vote: KarmaVote): Boolean =
+        runCatching {
+            val id = KarmaContentId(vote.contentId())
+            persistedContentIds.remove(id)
+            val tracked = votesByContentId.remove(id) ?: return@runCatching false
+            removeFromSecondaryIndices(tracked)
+            true
+        }.getOrDefault(false)
+
+    /**
      * Cheap, non-mutating, no-I/O admission pre-check: `true` iff [vote] is not already tracked by
      * content id. Mirrors
      * [net.lapisphilosophorum.lapisnet.virtus.LtrRecordIndex.canAccept]'s contract exactly.

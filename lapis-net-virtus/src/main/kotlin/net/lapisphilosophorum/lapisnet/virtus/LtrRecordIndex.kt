@@ -68,6 +68,22 @@ class LtrRecordIndex internal constructor(
      * [net.lapisphilosophorum.lapisnet.trust.VeritasGrantIndex.persistedContentIds] exactly. */
     private val persistedContentIds = HashSet<LtrContentId>()
 
+    /** Key of [spentLightningPayments]: a Lightning payment hash spent for a `(cid, viewId)` pair. */
+    private data class SpentPayment(
+        val cid: Cid,
+        val viewId: Secp256k1PublicKey,
+        val paymentHash: LtrContentId,
+    )
+
+    /**
+     * Wave R3: payment hashes of Lightning records that [remove] dropped (expired at restart), so the C1 rule
+     * "a Lightning payment backs at most one record per (cid, viewId)" survives the expiry: without this a spent
+     * preimage (public once gossiped) could be recorded again, with a fresh timestamp and full weight. Bounded by
+     * [maxTracked]; the oldest entry is forgotten first.
+     */
+    private val spentLightningPayments =
+        LinkedHashSet<SpentPayment>()
+
     /**
      * Adds [record] to the index. Returns `true` iff it was newly added; `false` for a duplicate
      * (by content id), a signature-invalid record, or - for a [LightningProof]-backed record - one
@@ -217,7 +233,38 @@ class LtrRecordIndex internal constructor(
         recordsFor(cid, viewId).any { existing ->
             val existingProof = existing.proof
             existingProof is LightningProof && existingProof.paymentHash.contentEquals(paymentHash)
-        }
+        } ||
+            SpentPayment(cid, viewId, LtrContentId(paymentHash.copyOf())) in spentLightningPayments
+
+    /**
+     * Wave R3: removes [record] (expired at restart) from the index and releases its persistence reservation. A
+     * Lightning record leaves its payment hash behind as a spent-payment nullifier (see [spentLightningPayments]).
+     * `true` iff the record was tracked. Never throws.
+     *
+     * A Lightning record keeps its persistence reservation, because its manifest line is retained on expiry: reservations
+     * and manifest lines must not drift apart, or a later reservation could succeed without room for its line.
+     */
+    @Synchronized
+    internal fun remove(record: LtrRecord): Boolean =
+        runCatching {
+            val id = LtrContentId(record.contentId())
+            if (record.proof !is LightningProof) persistedContentIds.remove(id)
+            val tracked = recordsByContentId.remove(id) ?: return@runCatching false
+            val pairKey = tracked.cid to tracked.viewId
+            val bucket = recordsByPair[pairKey]
+            bucket?.remove(tracked)
+            if (bucket != null && bucket.isEmpty()) recordsByPair.remove(pairKey)
+            val proof = tracked.proof
+            if (proof is LightningProof) {
+                spentLightningPayments.add(
+                    SpentPayment(tracked.cid, tracked.viewId, LtrContentId(proof.paymentHash.copyOf())),
+                )
+                while (spentLightningPayments.size > maxTracked) {
+                    spentLightningPayments.remove(spentLightningPayments.first())
+                }
+            }
+            true
+        }.getOrDefault(false)
 
     /**
      * Admission gate purely for **durable persistence** - a bounded, non-evicting,

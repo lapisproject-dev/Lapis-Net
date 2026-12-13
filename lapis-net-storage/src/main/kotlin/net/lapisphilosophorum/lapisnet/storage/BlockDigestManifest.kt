@@ -341,14 +341,39 @@ class BlockDigestManifest(
     }
 }
 
+/** Counters of one [restoreIndexFromManifestCounts] run. */
+internal data class RestoreCounts(
+    /** Entries restored into the index and still live. */
+    val restored: Int,
+    /** Entries that were restored and then dropped because they are older than the retention. */
+    val expired: Int,
+    /** Entries that could not be restored (missing, damaged, invalid, refused by the index, or replaced). */
+    val skipped: Int,
+)
+
 /**
- * Shared restart restore for a gossip index (wave R1): reads [manifest], and for each listed digest, in append order,
- * fetches the block from the LOCAL store only ([NabuStorage.getLocal]: no Bitswap, no DHT), checks size and digest,
- * then runs [decodeAndVerify] (the SAME function the gossip validator uses) and [admit] (dedup, persistence
- * reservation, index add). Anything that fails is skipped and counted; an exception per entry is contained. The
- * manifest is compacted to the entries that are still [isTracked] when anything was dropped. Never throws.
+ * Shared restart restore for a gossip index (wave R1, expiry added in R3): reads [manifest], and for each listed
+ * digest, in append order, fetches the block from the LOCAL store only ([NabuStorage.getLocal]: no Bitswap, no DHT),
+ * checks size and digest, then runs [decodeAndVerify] (the SAME function the gossip validator uses) and [admit]
+ * (dedup, persistence reservation, index add). Anything that fails is skipped and counted; an exception per entry is
+ * contained. The manifest is compacted to the entries that are still [isTracked] when anything was dropped. Never
+ * throws.
  *
- * @return the number of restored entries
+ * Expiry (R3), applied in this order:
+ *  1. Every entry is admitted first, expired or not. Dropping an old entry before the admit could bring back an
+ *     earlier entry that a later (older-stamped) one had replaced in the index.
+ *  2. The "effective now" is `min(wall clock, newest valid timestamp + retention.maxClockSkew)`. A clock that jumped
+ *     far ahead therefore expires only what is old relative to the newest entry, and an entry stamped far in the
+ *     future can never raise it above the wall clock.
+ *  3. Each tracked entry for which `retention.isExpired(timestampOf(entry), effectiveNow)` holds is passed to
+ *     [forget] (which must remove it from the index and release its persistence reservation) and leaves the manifest,
+ *     unless [retainWhenExpired] keeps its line (so that a state derived from it, such as a spent-payment nullifier,
+ *     survives the next restart).
+ *  4. The manifest is compacted when anything was dropped. The blocks themselves stay in the block store.
+ *
+ * A type without a signed time ([timestampOf] returns `null`) never expires. Log lines carry counts only.
+ *
+ * @return the number of restored, live entries
  */
 fun <T : Any> restoreIndexFromManifest(
     manifest: BlockDigestManifest,
@@ -358,20 +383,54 @@ fun <T : Any> restoreIndexFromManifest(
     decodeAndVerify: (ByteArray) -> T?,
     admit: (T) -> Boolean,
     isTracked: (T) -> Boolean,
-): Int {
+    timestampOf: (T) -> Long? = { null },
+    retention: IndexRetention = IndexRetention.NONE,
+    nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+    forget: (T) -> Unit = {},
+    retainWhenExpired: (T) -> Boolean = { false },
+): Int =
+    restoreIndexFromManifestCounts(
+        manifest,
+        storage,
+        maxBlockBytes,
+        what,
+        decodeAndVerify,
+        admit,
+        isTracked,
+        timestampOf,
+        retention,
+        nowSeconds,
+        forget,
+        retainWhenExpired,
+    ).restored
+
+internal fun <T : Any> restoreIndexFromManifestCounts(
+    manifest: BlockDigestManifest,
+    storage: NabuStorage,
+    maxBlockBytes: Int,
+    what: String,
+    decodeAndVerify: (ByteArray) -> T?,
+    admit: (T) -> Boolean,
+    isTracked: (T) -> Boolean,
+    timestampOf: (T) -> Long? = { null },
+    retention: IndexRetention = IndexRetention.NONE,
+    nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+    forget: (T) -> Unit = {},
+    retainWhenExpired: (T) -> Boolean = { false },
+): RestoreCounts {
     val loaded =
         try {
             manifest.load()
         } catch (e: IOException) {
             logger.warn { "$what index could not be read (${e.javaClass.simpleName})" }
             manifest.close()
-            return 0
+            return RestoreCounts(0, 0, 0)
         } catch (e: RuntimeException) {
             logger.warn { "$what index could not be read (${e.javaClass.simpleName})" }
             manifest.close()
-            return 0
+            return RestoreCounts(0, 0, 0)
         }
-    if (loaded.foreign) return 0
+    if (loaded.foreign) return RestoreCounts(0, 0, 0)
     val restored = ArrayList<Pair<ByteArray, T>>()
     for (digest in loaded.digests) {
         val item =
@@ -383,17 +442,68 @@ fun <T : Any> restoreIndexFromManifest(
         if (item != null && runCatching { admit(item) }.getOrDefault(false)) restored.add(digest to item)
     }
     // a later entry (Karma: a newer vote of the same voter and target) may have replaced an earlier one
-    val keep = restored.filter { (_, item) -> runCatching { isTracked(item) }.getOrDefault(false) }
+    val tracked = restored.filter { (_, item) -> runCatching { isTracked(item) }.getOrDefault(false) }
+    val keep = ArrayList<ByteArray>(tracked.size)
+    var live = 0
+    var expired = 0
+    if (retention.maxAge == null) {
+        tracked.forEach { keep.add(it.first) }
+        live = tracked.size
+    } else {
+        val effectiveNow = effectiveNow(restored.map { it.second }, timestampOf, retention, nowSeconds)
+        for ((digest, item) in tracked) {
+            val isExpired =
+                effectiveNow != null &&
+                    runCatching {
+                        timestampOf(item)?.let { retention.isExpired(it, effectiveNow) } ?: false
+                    }.getOrDefault(false)
+            if (!isExpired) {
+                keep.add(digest)
+                live++
+                continue
+            }
+            expired++
+            runCatching { forget(item) }
+            if (runCatching { retainWhenExpired(item) }.getOrDefault(false)) keep.add(digest)
+        }
+    }
     val dropped = loaded.digests.size - keep.size
     if (loaded.needsCompaction || dropped > 0) {
         try {
-            manifest.compact(keep.map { it.first })
+            manifest.compact(keep)
         } catch (e: IOException) {
             logger.warn { "$what index could not be compacted (${e.javaClass.simpleName})" }
         }
     }
-    logger.info { "restored ${keep.size} $what from the local index, ${loaded.digests.size - keep.size} skipped" }
-    return keep.size
+    val skipped = loaded.digests.size - live - expired
+    logger.info { "restored $live $what from the local index, $expired expired, $skipped skipped" }
+    return RestoreCounts(live, expired, skipped)
+}
+
+/**
+ * `min(wall clock, newest valid timestamp + maxClockSkew)`, overflow-safe; `null` if no entry carries a timestamp
+ * (nothing can expire then).
+ */
+private fun <T : Any> effectiveNow(
+    items: List<T>,
+    timestampOf: (T) -> Long?,
+    retention: IndexRetention,
+    nowSeconds: () -> Long,
+): Long? {
+    var newest: Long? = null
+    for (item in items) {
+        val ts = runCatching { timestampOf(item) }.getOrNull() ?: continue
+        if (newest == null || ts > newest) newest = ts
+    }
+    if (newest == null) return null
+    val wall = runCatching { nowSeconds() }.getOrNull() ?: return null
+    val ceiling =
+        try {
+            Math.addExact(newest, retention.maxClockSkew.seconds)
+        } catch (_: ArithmeticException) {
+            Long.MAX_VALUE
+        }
+    return minOf(wall, ceiling)
 }
 
 private fun <T : Any> restoreOne(

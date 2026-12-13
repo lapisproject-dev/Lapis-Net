@@ -9,6 +9,7 @@ import net.lapisphilosophorum.lapisnet.core.crypto.fingerprintHex
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.networking.GossipPubSub
 import net.lapisphilosophorum.lapisnet.storage.BlockDigestManifest
+import net.lapisphilosophorum.lapisnet.storage.IndexRetention
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
 import net.lapisphilosophorum.lapisnet.storage.blockDigest
@@ -149,15 +150,29 @@ class KarmaGossip private constructor(
             manifestPath: Path?,
         ): KarmaGossip = attach(pubsub, storage, manifestPath, KARMA_INDEX_MAX_ENTRIES, KarmaVoteIndex())
 
+        /**
+         * Wave R3: like the other [attach] with a [manifestPath], with an explicit [retention] for the restart restore
+         * (default [IndexRetention.KARMA_DEFAULT]: votes older than that, by their signed timestamp, are not restored
+         * and leave the manifest). Applies at start-up only; live gossip is unchanged.
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            retention: IndexRetention,
+        ): KarmaGossip = attach(pubsub, storage, manifestPath, KARMA_INDEX_MAX_ENTRIES, KarmaVoteIndex(), retention)
+
         internal fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
             manifestPath: Path?,
             maxEntries: Int,
             index: KarmaVoteIndex,
+            retention: IndexRetention = IndexRetention.KARMA_DEFAULT,
+            nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
         ): KarmaGossip {
             val manifest = manifestPath?.let { BlockDigestManifest(it, KARMA_INDEX_HEADER, maxEntries) }
-            manifest?.let { restore(it, storage, index) }
+            manifest?.let { restore(it, storage, index, retention, nowSeconds) }
             val subscription =
                 pubsub.subscribe(KARMA_VOTE_GOSSIP_TOPIC) { bytes, from ->
                     onGossipMessage(bytes, from, storage, index, manifest)
@@ -182,6 +197,8 @@ class KarmaGossip private constructor(
             manifest: BlockDigestManifest,
             storage: NabuStorage,
             index: KarmaVoteIndex,
+            retention: IndexRetention,
+            nowSeconds: () -> Long,
         ) {
             restoreIndexFromManifest(
                 manifest,
@@ -191,6 +208,10 @@ class KarmaGossip private constructor(
                 ::decodeAndVerify,
                 { index.canAccept(it) && index.tryReservePersistence(it) && index.add(it) },
                 { !index.canAccept(it) },
+                timestampOf = { it.timestampSeconds },
+                retention = retention,
+                nowSeconds = nowSeconds,
+                forget = { index.remove(it) },
             )
         }
 

@@ -9,6 +9,7 @@ import net.lapisphilosophorum.lapisnet.core.crypto.fingerprintHex
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.networking.GossipPubSub
 import net.lapisphilosophorum.lapisnet.storage.BlockDigestManifest
+import net.lapisphilosophorum.lapisnet.storage.IndexRetention
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
 import net.lapisphilosophorum.lapisnet.storage.blockDigest
@@ -219,15 +220,30 @@ class LtrGossip private constructor(
             manifestPath: Path?,
         ): LtrGossip = attach(pubsub, storage, manifestPath, LTR_INDEX_MAX_ENTRIES, LtrRecordIndex())
 
+        /**
+         * Wave R3: like the other [attach] with a [manifestPath], with an explicit [retention] for the restart restore
+         * (default [IndexRetention.LTR_DEFAULT]: records older than that, by their signed timestamp, are not restored;
+         * an expired on-chain record leaves the manifest, an expired Lightning record stays listed so that its spent
+         * payment hash keeps being refused). Applies at start-up only; live gossip is unchanged.
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            retention: IndexRetention,
+        ): LtrGossip = attach(pubsub, storage, manifestPath, LTR_INDEX_MAX_ENTRIES, LtrRecordIndex(), retention)
+
         internal fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
             manifestPath: Path?,
             maxEntries: Int,
             index: LtrRecordIndex,
+            retention: IndexRetention = IndexRetention.LTR_DEFAULT,
+            nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
         ): LtrGossip {
             val manifest = manifestPath?.let { BlockDigestManifest(it, LTR_INDEX_HEADER, maxEntries) }
-            manifest?.let { restore(it, storage, index) }
+            manifest?.let { restore(it, storage, index, retention, nowSeconds) }
             val subscription =
                 pubsub.subscribe(LTR_RECORD_GOSSIP_TOPIC) { bytes, from ->
                     onGossipMessage(bytes, from, storage, index, manifest)
@@ -255,6 +271,8 @@ class LtrGossip private constructor(
             manifest: BlockDigestManifest,
             storage: NabuStorage,
             index: LtrRecordIndex,
+            retention: IndexRetention,
+            nowSeconds: () -> Long,
         ) {
             restoreIndexFromManifest(
                 manifest,
@@ -264,6 +282,12 @@ class LtrGossip private constructor(
                 ::decodeAndVerify,
                 { index.canAccept(it) && index.tryReservePersistence(it) && index.add(it) },
                 { index.isTrackedByContentId(it) },
+                timestampOf = { it.timestampSeconds },
+                retention = retention,
+                nowSeconds = nowSeconds,
+                forget = { index.remove(it) },
+                // the manifest line of a Lightning record stays, so its spent payment hash survives the next restart
+                retainWhenExpired = { it.proof is LightningProof },
             )
         }
 
