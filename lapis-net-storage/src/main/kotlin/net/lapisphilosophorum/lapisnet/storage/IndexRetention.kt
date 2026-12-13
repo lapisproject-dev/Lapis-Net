@@ -43,10 +43,13 @@ data class IndexRetention(
         /** Never expires. */
         val NONE = IndexRetention(null)
 
-        /** LTR weight decays 10 % per day; a record at the maximum initial value is below 1 msat after ~400.4 days. */
+        /**
+         * LTR weight decays 10 % per day; a record at the maximum initial value is below 1 msat after ~400.4 days.
+         * 420 days, confirmed by the user (2026-12-13).
+         */
         val LTR_DEFAULT = IndexRetention(Duration.ofDays(420))
 
-        /** Karma votes do not decay; provisional default, see the wave R3 notes. */
+        /** Karma votes do not decay; 730 days, confirmed by the user (2026-12-13). */
         val KARMA_DEFAULT = IndexRetention(Duration.ofDays(730))
     }
 }
