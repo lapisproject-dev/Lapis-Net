@@ -48,6 +48,7 @@ import net.lapisphilosophorum.lapisnet.storage.EncryptedFileIpnsHighWaterStore
 import net.lapisphilosophorum.lapisnet.storage.IPNS_HIGH_WATER_FILE
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
+import net.lapisphilosophorum.lapisnet.trust.VERITAS_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
 import java.nio.file.Files
 import java.nio.file.Path
@@ -86,6 +87,7 @@ internal class HeadlessNode private constructor(
     val directoryDht: DirectoryDht?,
     val onionWire: OnionWire,
     val madliGossip: MadliGossip?,
+    val veritas: VeritasGossip,
     val autoRelaySelector: RelayAutoSelector?,
     val relayReliabilityJob: NodeServiceSupervisor.PeriodicJob?,
     val supervisor: NodeServiceSupervisor,
@@ -188,7 +190,8 @@ internal class HeadlessNode private constructor(
                 // GossipPubSub must attach before any connect(). Anonymity mode: receive and forward only.
                 val pubsub = GossipPubSub.attach(node, if (anonymousNode) GossipAnonymityPolicy() else null)
                 rollback += { runCatching { pubsub.stop() } }
-                val veritas = VeritasGossip.attach(pubsub, storage)
+                // Wave R2: restores the Veritas index at start, in normal and in anonymity mode; local data only
+                val veritas = VeritasGossip.attach(pubsub, storage, dataDirectory.resolve(VERITAS_INDEX_FILE))
                 rollback += { runCatching { veritas.stop() } }
                 val peerDirectory = PeerDirectoryGossip.attach(pubsub, storage)
                 rollback += { runCatching { peerDirectory.stop() } }
@@ -383,6 +386,7 @@ internal class HeadlessNode private constructor(
                     directoryDht,
                     onionWire,
                     madli,
+                    veritas,
                     selector,
                     publishJob,
                     supervisor,
