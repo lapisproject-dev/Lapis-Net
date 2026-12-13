@@ -137,6 +137,20 @@ class VeritasGossipRestartTest :
             lines(dir).size shouldBe 4
         }
 
+        test("Veritas grants survive a local clock that jumped backwards (wave R4)").config(timeout = 90.seconds) {
+            // the manifest looks written ten years "after now", as it does when the clock was set back
+            val dir = Files.createTempDirectory("r4-veritas-clock-back")
+            val items = List(3) { mk() }
+            session(dir) { _, gossip -> items.forEach { announce(gossip, it) } }
+            val tenYearsAhead =
+                java.nio.file.attribute.FileTime
+                    .fromMillis(System.currentTimeMillis() + 315_360_000_000L)
+            Files.setLastModifiedTime(dir.resolve(VERITAS_INDEX_FILE), tenYearsAhead)
+            val before = lines(dir)
+            session(dir) { _, gossip -> snapshot(gossip) shouldBe items.map { enc(it).toList() }.toSet() }
+            lines(dir) shouldBe before
+        }
+
         test("tampered entries are skipped and compacted away").config(timeout = 90.seconds) {
             val dir = Files.createTempDirectory("r1-tamper")
             val good = mk()

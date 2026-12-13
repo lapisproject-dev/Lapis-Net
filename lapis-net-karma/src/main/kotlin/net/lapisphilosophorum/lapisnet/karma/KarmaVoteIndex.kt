@@ -166,7 +166,7 @@ class KarmaVoteIndex internal constructor(
         }.getOrDefault(false)
 
     /**
-     * Wave R3: removes [vote] from every index (an entry that expired at restart) and releases its persistence
+     * Wave R3: removes [vote] from every index (an entry that expired or, wave R4, was too far ahead at restart) and releases its persistence
      * reservation, so expired entries do not keep occupying the non-evicting persistence cap. `true` iff [vote] was
      * tracked. A vote it had replaced is not brought back. Never throws.
      */

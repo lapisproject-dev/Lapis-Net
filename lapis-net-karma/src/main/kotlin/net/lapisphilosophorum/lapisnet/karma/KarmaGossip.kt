@@ -153,7 +153,9 @@ class KarmaGossip private constructor(
         /**
          * Wave R3: like the other [attach] with a [manifestPath], with an explicit [retention] for the restart restore
          * (default [IndexRetention.KARMA_DEFAULT]: votes older than that, by their signed timestamp, are not restored
-         * and leave the manifest). Applies at start-up only; live gossip is unchanged.
+         * and leave the manifest). Wave R4: the same holds for votes stamped more than `maxFutureOffset` ahead of the
+         * local clock, see [net.lapisphilosophorum.lapisnet.storage.restoreIndexFromManifest] for the clock guard.
+         * Applies at start-up only; live gossip is unchanged.
          */
         fun attach(
             pubsub: GossipPubSub,

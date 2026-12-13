@@ -27,6 +27,8 @@ import net.lapisphilosophorum.lapisnet.storage.blockDigest
 import net.lapisphilosophorum.lapisnet.storage.rawBlockCid
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 private const val HEADER = "lapis-ltr-records v1"
@@ -101,6 +103,14 @@ private fun snapshot(gossip: LtrGossip): Set<List<Byte>> =
 private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
 
 private fun lines(dir: Path): List<String> = Files.readAllLines(dir.resolve(LTR_INDEX_FILE))
+
+/** The R4 clock guard reads the manifest's modification time, so tests must not depend on the real clock. */
+private fun pinMtime(
+    dir: Path,
+    seconds: Long = NOW - 3_600,
+) {
+    Files.setLastModifiedTime(dir.resolve(LTR_INDEX_FILE), FileTime.from(seconds, TimeUnit.SECONDS))
+}
 
 private fun <T> session(
     dir: Path,
@@ -208,6 +218,110 @@ class LtrGossipExpiryTest :
             val ahead = onChain(NOW + 120, 8)
             session(dir) { _, gossip, _ -> gossip.announce(ahead) }
             session(dir) { _, gossip, _ -> snapshot(gossip) shouldBe setOf(enc(ahead).toList()) }
+        }
+
+        test("on-chain records: 24 h ahead is kept, one second more is dropped and compacted").config(
+            timeout = 90.seconds,
+        ) {
+            val dir = Files.createTempDirectory("r4-ltr-boundary")
+            val fresh = onChain(NOW, 21)
+            val atLimit = onChain(NOW + DAY, 22)
+            val beyond = onChain(NOW + DAY + 1, 23)
+            session(dir) { _, gossip, _ ->
+                listOf(beyond, atLimit, fresh).forEach { gossip.announce(it) }
+                // live gossip is unchanged
+                snapshot(gossip).size shouldBe 3
+            }
+            pinMtime(dir)
+            session(dir) { _, gossip, _ ->
+                snapshot(gossip) shouldBe setOf(enc(atLimit).toList(), enc(fresh).toList())
+                gossip.currentWeight(CID, VIEW, NOW + DAY) shouldBe
+                    LtrWeightCalculator.accumulatedWeightMsat(listOf(atLimit, fresh), NOW + DAY)
+            }
+            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(atLimit))), hex(blockDigest(enc(fresh))))
+        }
+
+        test("a future Lightning record stays listed and its payment hash is refused over two restarts").config(
+            timeout = 90.seconds,
+        ) {
+            val dir = Files.createTempDirectory("r4-ltr-replay")
+            val proof = validLightningProof(5000)
+            val future = lightning(proof, NOW + 10 * DAY)
+            val fresh = onChain(NOW, 24)
+            session(dir) { _, gossip, _ ->
+                gossip.announce(future)
+                gossip.announce(fresh)
+            }
+            repeat(2) { _ ->
+                pinMtime(dir)
+                val index = LtrRecordIndex()
+                session(dir, index = index) { storage, gossip, _ ->
+                    snapshot(gossip) shouldBe setOf(enc(fresh).toList())
+                    index.hasLightningPaymentBeenUsed(CID, VIEW, proof.paymentHash) shouldBe true
+                    val replay = lightning(proof, NOW)
+                    receive(dir, storage, enc(replay), index) shouldBe ValidationResult.Invalid
+                    gossip.announce(replay) shouldBe false
+                }
+                lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(future))), hex(blockDigest(enc(fresh))))
+            }
+            // documented behaviour: once the clock has caught up to less than 24 h, the record is restored
+            pinMtime(dir)
+            session(dir, now = NOW + 10 * DAY - 3_600) { _, gossip, _ ->
+                snapshot(gossip) shouldBe setOf(enc(future).toList(), enc(fresh).toList())
+            }
+        }
+
+        test("a future Lightning record keeps its reservation, a future on-chain record frees it").config(
+            timeout = 90.seconds,
+        ) {
+            val dir = Files.createTempDirectory("r4-ltr-cap")
+            val live1 = onChain(NOW, 25)
+            val live2 = onChain(NOW, 26)
+            session(dir, maxEntries = 4) { _, gossip, _ ->
+                gossip.announce(lightning(validLightningProof(5000), NOW + 10 * DAY))
+                gossip.announce(onChain(NOW + 10 * DAY, 27))
+                gossip.announce(live1)
+                gossip.announce(live2)
+            }
+            pinMtime(dir)
+            val index = LtrRecordIndex(LtrRecordIndex.MAX_TRACKED_RECORDS, 4)
+            session(dir, maxEntries = 4, index = index) { storage, gossip, _ ->
+                snapshot(gossip) shouldBe setOf(enc(live1).toList(), enc(live2).toList())
+                val x = onChain(NOW, 28)
+                val y = onChain(NOW, 29)
+                receive(dir, storage, enc(x), index) shouldBe ValidationResult.Valid
+                receive(dir, storage, enc(y), index) shouldBe ValidationResult.Valid
+                storage.getLocal(rawBlockCid(enc(x))).shouldNotBeNull()
+                storage.getLocal(rawBlockCid(enc(y))) shouldBe null
+            }
+        }
+
+        test("live, future on-chain, future Lightning and expired records together").config(timeout = 90.seconds) {
+            val dir = Files.createTempDirectory("r4-ltr-mixed")
+            val live = onChain(NOW, 30)
+            val futureLightning = lightning(validLightningProof(5000), NOW + 10 * DAY)
+            session(dir) { _, gossip, _ ->
+                gossip.announce(live)
+                gossip.announce(onChain(NOW + 10 * DAY, 31))
+                gossip.announce(futureLightning)
+                gossip.announce(onChain(NOW - MAX_AGE - DAY, 32))
+            }
+            pinMtime(dir)
+            session(dir) { _, gossip, _ -> snapshot(gossip) shouldBe setOf(enc(live).toList()) }
+            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(live))), hex(blockDigest(enc(futureLightning))))
+        }
+
+        test("a clock that is behind the file drops no record").config(timeout = 90.seconds) {
+            val dir = Files.createTempDirectory("r4-ltr-behind")
+            val r1 = onChain(NOW, 33)
+            val r2 = onChain(NOW - DAY, 34)
+            session(dir) { _, gossip, _ -> listOf(r1, r2).forEach { gossip.announce(it) } }
+            pinMtime(dir, NOW)
+            val before = lines(dir)
+            session(dir, now = NOW - 60 * DAY) { _, gossip, _ ->
+                snapshot(gossip) shouldBe setOf(enc(r1).toList(), enc(r2).toList())
+            }
+            lines(dir) shouldBe before
         }
 
         test("a clock that jumped far forward does not wipe the records").config(timeout = 90.seconds) {

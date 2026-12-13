@@ -13,6 +13,9 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
+import java.time.Duration
+import java.util.IdentityHashMap
+import java.util.concurrent.TimeUnit
 
 private val logger = KotlinLogging.logger {}
 
@@ -71,6 +74,11 @@ class BlockDigestManifest(
         val needsCompaction: Boolean,
         /** The file is not ours (unknown header, not a regular file): nothing was read, nothing will be written. */
         val foreign: Boolean,
+        /**
+         * The file's modification time before this process wrote to it, `null` if there was no readable file. Used
+         * only to judge the local clock (wave R4); never logged.
+         */
+        val modifiedSeconds: Long? = null,
     )
 
     private val foreignLimit = maxEntries - maxEntries / OWN_RESERVE_DIVISOR
@@ -96,9 +104,12 @@ class BlockDigestManifest(
         cleanStaleTempFiles()
         if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return LoadResult(emptyList(), 0, false, false, false)
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return foreignResult("not a regular file")
+        // read before anything can write the file
+        val modified =
+            runCatching { Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).to(TimeUnit.SECONDS) }.getOrNull()
         tightenPermissions()
         val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes((maxBytes + 1).toInt()) }
-        if (bytes.isEmpty()) return LoadResult(emptyList(), 0, false, false, false)
+        if (bytes.isEmpty()) return LoadResult(emptyList(), 0, false, false, false, modified)
         val oversized = bytes.size > maxBytes
         val text = String(bytes, 0, minOf(bytes.size.toLong(), maxBytes).toInt(), Charsets.ISO_8859_1)
         val complete = text.endsWith('\n')
@@ -107,7 +118,7 @@ class BlockDigestManifest(
             // a header that was cut off while the file was created is rewritten; anything else is left alone
             if (lines.size == 1 && !oversized && header.startsWith(lines.first())) {
                 truncateFile()
-                return LoadResult(emptyList(), 0, false, false, false)
+                return LoadResult(emptyList(), 0, false, false, false, modified)
             }
             return foreignResult("unknown format")
         }
@@ -134,7 +145,7 @@ class BlockDigestManifest(
         if (oversized) writable = false
         val needsCompaction = skipped > 0 || oversized
         if (needsCompaction) logger.debug { "block digest manifest: $skipped lines skipped, oversized=$oversized" }
-        return LoadResult(result, skipped, oversized, needsCompaction, false)
+        return LoadResult(result, skipped, oversized, needsCompaction, false, modified)
     }
 
     /**
@@ -349,10 +360,14 @@ internal data class RestoreCounts(
     val expired: Int,
     /** Entries that could not be restored (missing, damaged, invalid, refused by the index, or replaced). */
     val skipped: Int,
+    /** Entries that were restored and then dropped because they are stamped too far ahead of the clock. */
+    val future: Int = 0,
+    /** Entries were ahead of the clock but kept, because the local clock looks implausible. */
+    val clockSuspect: Boolean = false,
 )
 
 /**
- * Shared restart restore for a gossip index (wave R1, expiry added in R3): reads [manifest], and for each listed
+ * Shared restart restore for a gossip index (wave R1, expiry added in R3, future entries in R4): reads [manifest], and for each listed
  * digest, in append order, fetches the block from the LOCAL store only ([NabuStorage.getLocal]: no Bitswap, no DHT),
  * checks size and digest, then runs [decodeAndVerify] (the SAME function the gossip validator uses) and [admit]
  * (dedup, persistence reservation, index add). Anything that fails is skipped and counted; an exception per entry is
@@ -362,14 +377,21 @@ internal data class RestoreCounts(
  * Expiry (R3), applied in this order:
  *  1. Every entry is admitted first, expired or not. Dropping an old entry before the admit could bring back an
  *     earlier entry that a later (older-stamped) one had replaced in the index.
- *  2. The "effective now" is `min(wall clock, newest valid timestamp + retention.maxClockSkew)`. A clock that jumped
- *     far ahead therefore expires only what is old relative to the newest entry, and an entry stamped far in the
- *     future can never raise it above the wall clock.
- *  3. Each tracked entry for which `retention.isExpired(timestampOf(entry), effectiveNow)` holds is passed to
- *     [forget] (which must remove it from the index and release its persistence reservation) and leaves the manifest,
- *     unless [retainWhenExpired] keeps its line (so that a state derived from it, such as a spent-payment nullifier,
- *     survives the next restart).
- *  4. The manifest is compacted when anything was dropped. The blocks themselves stay in the block store.
+ *  2. Wave R4: a tracked entry with `retention.isTooFarAhead(timestampOf(entry), wall)` (more than
+ *     `maxFutureOffset` ahead of the raw wall clock, which is read once) is dropped like an expired one. Nothing is
+ *     dropped this way when the clock looks implausible: (G1) it is more than `maxClockSkew` behind the manifest's
+ *     last modification time, or (G2) a strict majority of the tracked entries with a timestamp are too far ahead.
+ *     Then the manifest is also not compacted, so the file and its modification time stay as they are.
+ *  3. The "effective now" is `min(wall clock, newest valid timestamp + retention.maxClockSkew)`. A clock that jumped
+ *     far ahead therefore expires only what is old relative to the newest entry. While step 2 is active, entries
+ *     that are too far ahead do not count as the newest one, so they can not raise the effective now.
+ *  4. Each tracked entry that is too far ahead, or for which `retention.isExpired(timestampOf(entry), effectiveNow)`
+ *     holds, is passed to [forget] (which must remove it from the index and release its persistence reservation) and
+ *     leaves the manifest, unless [retainWhenExpired] keeps its line (so that a state derived from it, such as a
+ *     spent-payment nullifier, survives the next restart). [retainWhenExpired] also applies to entries dropped as too
+ *     far ahead.
+ *  5. The manifest is compacted when anything was dropped (not while the clock looks implausible). The blocks
+ *     themselves stay in the block store.
  *
  * A type without a signed time ([timestampOf] returns `null`) never expires. Log lines carry counts only.
  *
@@ -446,60 +468,97 @@ internal fun <T : Any> restoreIndexFromManifestCounts(
     val keep = ArrayList<ByteArray>(tracked.size)
     var live = 0
     var expired = 0
-    if (retention.maxAge == null) {
+    var future = 0
+    var clockSuspect = false
+    if (retention.maxAge == null && retention.maxFutureOffset == null) {
         tracked.forEach { keep.add(it.first) }
         live = tracked.size
     } else {
-        val effectiveNow = effectiveNow(restored.map { it.second }, timestampOf, retention, nowSeconds)
+        val wall = runCatching { nowSeconds() }.getOrNull()
+        // every timestamp is read exactly once, so all steps below see the same value
+        val stamps =
+            IdentityHashMap<T, Long?>().apply {
+                restored.forEach { (_, item) -> put(item, runCatching { timestampOf(item) }.getOrNull()) }
+            }
+
+        fun isAhead(ts: Long?) = wall != null && ts != null && retention.isTooFarAhead(ts, wall)
+
+        val aheadCount = tracked.count { isAhead(stamps[it.second]) }
+        if (wall != null && aheadCount > 0) {
+            val timestamped = tracked.count { stamps[it.second] != null }
+            val behindFile = isBehindFile(wall, loaded.modifiedSeconds, retention)
+            val majorityAhead = aheadCount.toLong() * 2 > timestamped
+            clockSuspect = behindFile || majorityAhead
+        }
+        val effectiveNow =
+            if (retention.maxAge == null || wall == null) {
+                null
+            } else {
+                val counted = restored.mapNotNull { stamps[it.second] }.filter { clockSuspect || !isAhead(it) }
+                effectiveNow(counted, wall, retention.maxClockSkew)
+            }
         for ((digest, item) in tracked) {
+            val ts = stamps[item]
+            val isFuture = !clockSuspect && isAhead(ts)
             val isExpired =
-                effectiveNow != null &&
-                    runCatching {
-                        timestampOf(item)?.let { retention.isExpired(it, effectiveNow) } ?: false
-                    }.getOrDefault(false)
-            if (!isExpired) {
+                !isFuture && effectiveNow != null && ts != null && retention.isExpired(ts, effectiveNow)
+            if (!isFuture && !isExpired) {
                 keep.add(digest)
                 live++
                 continue
             }
-            expired++
+            if (isFuture) future++ else expired++
             runCatching { forget(item) }
             if (runCatching { retainWhenExpired(item) }.getOrDefault(false)) keep.add(digest)
         }
+        if (clockSuspect) {
+            logger.warn { "$what: local clock looks implausible, $aheadCount entries ahead of it kept" }
+        }
     }
     val dropped = loaded.digests.size - keep.size
-    if (loaded.needsCompaction || dropped > 0) {
+    if ((loaded.needsCompaction || dropped > 0) && !clockSuspect) {
         try {
             manifest.compact(keep)
         } catch (e: IOException) {
             logger.warn { "$what index could not be compacted (${e.javaClass.simpleName})" }
         }
     }
-    val skipped = loaded.digests.size - live - expired
-    logger.info { "restored $live $what from the local index, $expired expired, $skipped skipped" }
-    return RestoreCounts(live, expired, skipped)
+    val skipped = loaded.digests.size - live - expired - future
+    logger.info {
+        "restored $live $what from the local index, $expired expired, $future ahead of the clock, $skipped skipped"
+    }
+    return RestoreCounts(live, expired, skipped, future, clockSuspect)
+}
+
+/** `wall < modified - maxClockSkew`: the clock is behind the last write of the file. Overflow-safe. */
+private fun isBehindFile(
+    wall: Long,
+    modifiedSeconds: Long?,
+    retention: IndexRetention,
+): Boolean {
+    if (modifiedSeconds == null) return false
+    val floor =
+        try {
+            Math.subtractExact(modifiedSeconds, retention.maxClockSkew.seconds)
+        } catch (_: ArithmeticException) {
+            Long.MIN_VALUE
+        }
+    return wall < floor
 }
 
 /**
- * `min(wall clock, newest valid timestamp + maxClockSkew)`, overflow-safe; `null` if no entry carries a timestamp
- * (nothing can expire then).
+ * `min(wall, newest timestamp + maxClockSkew)`, overflow-safe; `null` if there is no timestamp (nothing can expire
+ * then).
  */
-private fun <T : Any> effectiveNow(
-    items: List<T>,
-    timestampOf: (T) -> Long?,
-    retention: IndexRetention,
-    nowSeconds: () -> Long,
+private fun effectiveNow(
+    timestamps: List<Long>,
+    wall: Long,
+    maxClockSkew: Duration,
 ): Long? {
-    var newest: Long? = null
-    for (item in items) {
-        val ts = runCatching { timestampOf(item) }.getOrNull() ?: continue
-        if (newest == null || ts > newest) newest = ts
-    }
-    if (newest == null) return null
-    val wall = runCatching { nowSeconds() }.getOrNull() ?: return null
+    val newest = timestamps.maxOrNull() ?: return null
     val ceiling =
         try {
-            Math.addExact(newest, retention.maxClockSkew.seconds)
+            Math.addExact(newest, maxClockSkew.seconds)
         } catch (_: ArithmeticException) {
             Long.MAX_VALUE
         }

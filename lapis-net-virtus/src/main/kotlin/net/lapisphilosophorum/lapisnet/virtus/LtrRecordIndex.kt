@@ -237,7 +237,7 @@ class LtrRecordIndex internal constructor(
             SpentPayment(cid, viewId, LtrContentId(paymentHash.copyOf())) in spentLightningPayments
 
     /**
-     * Wave R3: removes [record] (expired at restart) from the index and releases its persistence reservation. A
+     * Wave R3: removes [record] (expired or, wave R4, too far ahead at restart) from the index and releases its persistence reservation. A
      * Lightning record leaves its payment hash behind as a spent-payment nullifier (see [spentLightningPayments]).
      * `true` iff the record was tracked. Never throws.
      *

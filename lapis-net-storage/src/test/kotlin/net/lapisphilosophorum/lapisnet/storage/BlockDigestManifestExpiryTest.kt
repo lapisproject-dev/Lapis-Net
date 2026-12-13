@@ -5,13 +5,16 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.networking.LapisNode
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 private const val EXPIRY_HEADER = "lapis-test-expiry v1"
@@ -24,6 +27,14 @@ private data class Item(
 )
 
 private fun encode(item: Item) = "${item.ts}:${item.name}".toByteArray()
+
+/** The R4 clock guard reads the manifest's modification time, so tests must not depend on the real clock. */
+private fun pinMtime(
+    dir: Path,
+    seconds: Long,
+) {
+    Files.setLastModifiedTime(dir.resolve("m"), FileTime.from(seconds, TimeUnit.SECONDS))
+}
 
 private fun decode(bytes: ByteArray): Item? {
     val s = String(bytes)
@@ -59,6 +70,7 @@ class BlockDigestManifestExpiryTest :
                 m.append(blockDigest(bytes))
             }
             m.close()
+            pinMtime(dir, now - 3_600)
             return dir
         }
 
@@ -160,21 +172,23 @@ class BlockDigestManifestExpiryTest :
             run.forgotten shouldBe listOf(old)
         }
 
-        test("an entry stamped far in the future can not raise the effective now above the wall clock") {
+        test("an entry stamped far in the future is dropped and can not raise the effective now") {
             val future = Item(4_102_444_800L, "year-2100")
-            val nearlyExpired = Item(now - 101 * DAY, "just-expired")
+            val oldByWallClock = Item(now - 101 * DAY, "old-by-wall-clock")
             val live = Item(now - 99 * DAY, "live")
-            val dir = setup(listOf(nearlyExpired, live, future))
+            val dir = setup(listOf(oldByWallClock, live, future))
             val run = restore(dir)
-            run.index shouldBe listOf(live, future)
-            run.forgotten shouldBe listOf(nearlyExpired)
+            // the effective now is the newest real entry plus the skew, so the older one is not expired yet
+            run.index shouldBe listOf(oldByWallClock, live)
+            run.forgotten shouldBe listOf(future)
+            run.counts shouldBe RestoreCounts(restored = 2, expired = 0, skipped = 0, future = 1)
         }
 
         test("extreme timestamps are contained") {
             val dir = setup(listOf(Item(Long.MIN_VALUE, "min"), Item(Long.MAX_VALUE, "max"), Item(now, "now")))
             val run = restore(dir)
-            run.index.map { it.name }.toSet() shouldBe setOf("max", "now")
-            run.forgotten.map { it.name } shouldBe listOf("min")
+            run.index.map { it.name } shouldBe listOf("now")
+            run.forgotten.map { it.name }.toSet() shouldBe setOf("min", "max")
         }
 
         test("an expired entry is still admitted first, so a replaced entry is not revived") {
@@ -234,9 +248,184 @@ class BlockDigestManifestExpiryTest :
             Files.readAllBytes(dir.resolve("m")).contentEquals(content) shouldBe true
         }
 
+        test("exactly 24 h ahead is kept, one second more leaves index and manifest").config(timeout = 90.seconds) {
+            val atLimit = Item(now + DAY, "at-limit")
+            val beyond = Item(now + DAY + 1, "beyond")
+            val live = Item(now, "live")
+            val dir = setup(listOf(atLimit, beyond, live))
+            val run = restore(dir)
+            run.index shouldBe listOf(atLimit, live)
+            run.forgotten shouldBe listOf(beyond)
+            run.counts shouldBe RestoreCounts(restored = 2, expired = 0, skipped = 0, future = 1)
+            lines(dir) shouldBe
+                listOf(EXPIRY_HEADER, hexOf(blockDigest(encode(atLimit))), hexOf(blockDigest(encode(live))))
+        }
+
+        test("expired, live, future and junk lines are counted apart").config(timeout = 90.seconds) {
+            val old = Item(now - 101 * DAY, "old")
+            val live1 = Item(now - 50 * DAY, "live1")
+            val live2 = Item(now, "live2")
+            val future = Item(now + 2 * DAY, "future")
+            val dir = setup(listOf(old, live1, future, live2))
+            Files.write(dir.resolve("m"), "junk\n".toByteArray(), java.nio.file.StandardOpenOption.APPEND)
+            pinMtime(dir, now - 3_600)
+            val run = restore(dir)
+            run.counts shouldBe RestoreCounts(restored = 2, expired = 1, skipped = 0, future = 1)
+            lines(dir) shouldBe
+                listOf(EXPIRY_HEADER, hexOf(blockDigest(encode(live1))), hexOf(blockDigest(encode(live2))))
+        }
+
+        test("an entry ahead of the clock does not change what expires").config(timeout = 90.seconds) {
+            val a = Item(now - 101 * DAY, "old-by-wall-clock")
+            val b = Item(now - 99 * DAY, "newest-real")
+            val without = restore(setup(listOf(a, b)))
+            val with = restore(setup(listOf(a, b, Item(now + 2 * DAY, "future"))))
+            without.index shouldBe listOf(a, b)
+            with.index shouldBe without.index
+            with.counts shouldBe RestoreCounts(restored = 2, expired = 0, skipped = 0, future = 1)
+        }
+
+        test("a clock behind the file keeps everything and leaves file and time alone").config(timeout = 90.seconds) {
+            val items = listOf(Item(now, "a"), Item(now - DAY, "b"))
+            val dir = setup(items)
+            Files.write(dir.resolve("m"), "junk\n".toByteArray(), java.nio.file.StandardOpenOption.APPEND)
+            val wall = now - 40 * DAY
+            pinMtime(dir, wall + 30 * DAY)
+            val before = Files.readAllBytes(dir.resolve("m"))
+            val run = restore(dir, wall = wall)
+            run.index shouldBe items
+            run.forgotten shouldBe emptyList()
+            run.counts shouldBe RestoreCounts(2, 0, 0, future = 0, clockSuspect = true)
+            Files.readAllBytes(dir.resolve("m")).contentEquals(before) shouldBe true
+            Files.getLastModifiedTime(dir.resolve("m")).to(TimeUnit.SECONDS) shouldBe wall + 30 * DAY
+        }
+
+        test("a clock months behind the file keeps even a minority that is ahead of it").config(
+            timeout = 90.seconds,
+        ) {
+            val items = listOf(Item(now - 95 * DAY, "a"), Item(now - 92 * DAY, "b"), Item(now - 10 * DAY, "ahead"))
+            val wall = now - 90 * DAY
+            val dir = setup(items)
+            pinMtime(dir, now)
+            val run = restore(dir, wall = wall)
+            run.index shouldBe items
+            run.counts shouldBe RestoreCounts(3, 0, 0, future = 0, clockSuspect = true)
+            // control: with a file written before "now" of that clock, the minority is dropped
+            pinMtime(dir, wall - 3_600)
+            restore(dir, wall = wall).counts shouldBe RestoreCounts(2, 0, 0, future = 1)
+        }
+
+        test("the file time guard allows exactly maxClockSkew").config(timeout = 90.seconds) {
+            val items = listOf(Item(now, "a"), Item(now, "b"), Item(now + 2 * DAY, "ahead"))
+            val behind = setup(items)
+            pinMtime(behind, now + 301)
+            restore(behind).counts.clockSuspect shouldBe true
+            val inside = setup(items)
+            pinMtime(inside, now + 300)
+            restore(inside).counts shouldBe RestoreCounts(2, 0, 0, future = 1)
+        }
+
+        test("a clock set to 1970 with a file from 1970 drops nothing").config(timeout = 90.seconds) {
+            val items = listOf(Item(now, "a"), Item(now - DAY, "b"))
+            val dir = setup(items)
+            pinMtime(dir, 0)
+            val run = restore(dir, wall = 0)
+            run.index shouldBe items
+            run.counts shouldBe RestoreCounts(2, 0, 0, future = 0, clockSuspect = true)
+        }
+
+        test("a tie is not a majority, two of three are").config(timeout = 90.seconds) {
+            val tie = restore(setup(listOf(Item(now, "a"), Item(now + 2 * DAY, "f1"))))
+            tie.counts shouldBe RestoreCounts(1, 0, 0, future = 1)
+            val majority = restore(setup(listOf(Item(now, "a"), Item(now + 2 * DAY, "f1"), Item(now + 3 * DAY, "f2"))))
+            majority.index.size shouldBe 3
+            majority.counts shouldBe RestoreCounts(3, 0, 0, future = 0, clockSuspect = true)
+        }
+
+        test("an extreme wall clock is contained").config(timeout = 90.seconds) {
+            val items = listOf(Item(now, "a"), Item(now - 1, "b"))
+            val min = restore(setup(items), wall = Long.MIN_VALUE)
+            min.index shouldBe items
+            min.counts.clockSuspect shouldBe true
+            val max = restore(setup(items), wall = Long.MAX_VALUE)
+            max.index shouldBe items
+            max.counts shouldBe RestoreCounts(2, 0, 0)
+        }
+
+        test("an entry whose timestamp can not be read is neither future nor expired").config(timeout = 90.seconds) {
+            val bad = Item(now + 100 * DAY, "bad")
+            val live = Item(now, "live")
+            val run =
+                restore(setup(listOf(bad, live)), timestampOf = { if (it.name == "bad") error("boom") else it.ts })
+            run.index shouldBe listOf(bad, live)
+            run.counts shouldBe RestoreCounts(2, 0, 0)
+        }
+
+        test("retainWhenExpired keeps the manifest line of an entry ahead of the clock too").config(
+            timeout = 90.seconds,
+        ) {
+            val kept = Item(now + 2 * DAY, "keep-line")
+            val live = Item(now, "live")
+            val dir = setup(listOf(kept, live))
+            val run = restore(dir, retain = { it.name == "keep-line" })
+            run.index shouldBe listOf(live)
+            run.forgotten shouldBe listOf(kept)
+            run.counts shouldBe RestoreCounts(1, 0, 0, future = 1)
+            lines(dir).size shouldBe 3
+        }
+
+        test("without maxAge a future entry is dropped and nothing expires").config(timeout = 90.seconds) {
+            val ancient = Item(1, "ancient")
+            val recent = Item(now, "recent")
+            val dir = setup(listOf(ancient, recent, Item(now + 2 * DAY, "future")))
+            val run = restore(dir, ret = IndexRetention(null))
+            run.index shouldBe listOf(ancient, recent)
+            run.counts shouldBe RestoreCounts(2, 0, 0, future = 1)
+        }
+
+        test("NONE and a type without a timestamp keep a future entry and do not rewrite the file").config(
+            timeout = 90.seconds,
+        ) {
+            val items = listOf(Item(now + 400 * DAY, "future"), Item(now, "a"), Item(now, "b"))
+            val dir = setup(items)
+            val before = Files.readAllBytes(dir.resolve("m"))
+            restore(dir, ret = IndexRetention.NONE).index shouldBe items
+            restore(dir, timestampOf = { null }).index shouldBe items
+            Files.readAllBytes(dir.resolve("m")).contentEquals(before) shouldBe true
+        }
+
+        test("a replaced entry ahead of the clock counts neither as future nor for the majority").config(
+            timeout = 90.seconds,
+        ) {
+            val replaced = Item(now + 10 * DAY, "pair-1-future")
+            val future = Item(now + 10 * DAY, "pair-2-future")
+            val current = Item(now, "pair-1-now")
+            val dir = setup(listOf(replaced, future, current))
+            val index = ArrayList<Item>()
+            val counts =
+                restoreIndexFromManifestCounts(
+                    BlockDigestManifest(dir.resolve("m"), EXPIRY_HEADER, 100),
+                    storage,
+                    1024,
+                    "test items",
+                    ::decode,
+                    { item ->
+                        index.removeAll { it.name.substringBeforeLast('-') == item.name.substringBeforeLast('-') }
+                        index.add(item)
+                    },
+                    { it in index },
+                    timestampOf = { it.ts },
+                    retention = retention,
+                    nowSeconds = { now },
+                    forget = { index.remove(it) },
+                )
+            index shouldBe listOf(current)
+            counts shouldBe RestoreCounts(restored = 1, expired = 0, skipped = 1, future = 1)
+        }
+
         test("log lines carry counts only, no digests or names") {
             val item = Item(now - 300 * DAY, "secret-name-xyz")
-            val dir = setup(listOf(item, Item(now, "live")))
+            val dir = setup(listOf(item, Item(now, "live"), Item(now + 2 * DAY, "secret-future-name")))
             val appender = ListAppender<ILoggingEvent>().also { it.start() }
             val logger = LoggerFactory.getLogger("net.lapisphilosophorum.lapisnet.storage") as Logger
             val oldLevel = logger.level
@@ -250,7 +439,9 @@ class BlockDigestManifestExpiryTest :
             }
             val text = appender.list.joinToString("\n") { it.formattedMessage }
             appender.list.isNotEmpty() shouldBe true
+            text shouldContain "1 ahead of the clock"
             text shouldNotContain "secret-name-xyz"
+            text shouldNotContain "secret-future-name"
             text shouldNotContain hexOf(blockDigest(encode(item)))
             text shouldNotContain dir.toString()
         }

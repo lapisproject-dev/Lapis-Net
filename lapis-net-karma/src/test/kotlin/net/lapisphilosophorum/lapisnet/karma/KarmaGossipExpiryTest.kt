@@ -18,6 +18,8 @@ import net.lapisphilosophorum.lapisnet.storage.blockDigest
 import net.lapisphilosophorum.lapisnet.storage.rawBlockCid
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 private const val HEADER = "lapis-karma-votes v1"
@@ -41,6 +43,14 @@ private fun snapshot(gossip: KarmaGossip): Set<List<Byte>> =
 private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
 
 private fun lines(dir: Path): List<String> = Files.readAllLines(dir.resolve(KARMA_INDEX_FILE))
+
+/** The R4 clock guard reads the manifest's modification time, so tests must not depend on the real clock. */
+private fun pinMtime(
+    dir: Path,
+    seconds: Long = NOW - 3_600,
+) {
+    Files.setLastModifiedTime(dir.resolve(KARMA_INDEX_FILE), FileTime.from(seconds, TimeUnit.SECONDS))
+}
 
 /** One "process" on [dir] with an injected clock; the production default retention is used unless given. */
 private fun <T> session(
@@ -188,15 +198,117 @@ class KarmaGossipExpiryTest :
             }
         }
 
-        test("a vote stamped slightly in the future (clock skew) is restored").config(timeout = 90.seconds) {
+        test("a vote stamped slightly in the future (clock skew) is restored, a far future one is not").config(
+            timeout = 90.seconds,
+        ) {
             val dir = Files.createTempDirectory("r3-karma-skew")
             val ahead = vote(NOW + 120)
             val farAhead = vote(NOW + 400 * DAY)
             session(dir) { _, gossip ->
                 gossip.announce(ahead)
                 gossip.announce(farAhead)
+                // live gossip is unchanged: the far future vote is visible while the node runs
+                snapshot(gossip) shouldBe setOf(enc(ahead).toList(), enc(farAhead).toList())
             }
-            session(dir) { _, gossip -> snapshot(gossip) shouldBe setOf(enc(ahead).toList(), enc(farAhead).toList()) }
+            pinMtime(dir)
+            session(dir) { _, gossip -> snapshot(gossip) shouldBe setOf(enc(ahead).toList()) }
+            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(ahead))))
+        }
+
+        test("24 h ahead is kept, one second more is dropped and compacted").config(timeout = 90.seconds) {
+            val dir = Files.createTempDirectory("r4-karma-boundary")
+            val fresh = vote(NOW)
+            val atLimit = vote(NOW + DAY)
+            val beyond = vote(NOW + DAY + 1)
+            session(dir) { _, gossip -> listOf(beyond, atLimit, fresh).forEach { gossip.announce(it) } }
+            pinMtime(dir)
+            session(dir) { _, gossip ->
+                snapshot(gossip) shouldBe setOf(enc(atLimit).toList(), enc(fresh).toList())
+            }
+            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(atLimit))), hex(blockDigest(enc(fresh))))
+        }
+
+        test("a far future replacement is dropped and the replaced vote is not revived").config(
+            timeout = 90.seconds,
+        ) {
+            val dir = Files.createTempDirectory("r4-karma-replace")
+            val voter = Secp256k1KeyPair.generate()
+            val v1 = vote(NOW, voter)
+            val v2 = vote(NOW + 2 * DAY, voter)
+            // an unrelated vote, so that the future vote is not the majority of the index
+            val bystander = vote(NOW)
+            session(dir) { _, gossip -> listOf(bystander, v1, v2).forEach { gossip.announce(it) } }
+            pinMtime(dir)
+            session(dir) { _, gossip ->
+                snapshot(gossip) shouldBe setOf(enc(bystander).toList())
+                gossip.currentVotesByVoter(voter.publicKey) shouldBe emptyList()
+            }
+            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(bystander))))
+        }
+
+        test("an older-arriving future vote that was replaced does not matter").config(timeout = 90.seconds) {
+            val dir = Files.createTempDirectory("r4-karma-replaced-future")
+            val voter = Secp256k1KeyPair.generate()
+            val v2 = vote(NOW + 2 * DAY, voter)
+            val v1 = vote(NOW, voter)
+            session(dir) { _, gossip -> listOf(v2, v1).forEach { gossip.announce(it) } }
+            pinMtime(dir)
+            session(dir) { _, gossip -> snapshot(gossip) shouldBe setOf(enc(v1).toList()) }
+            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(v1))))
+        }
+
+        test("own and gossiped future votes are treated alike").config(timeout = 90.seconds) {
+            val dir = Files.createTempDirectory("r4-karma-mixed")
+            val ownFuture = vote(NOW + 10 * DAY)
+            val gossipFuture = vote(NOW + 10 * DAY)
+            val ownNow = vote(NOW)
+            val gossipNow = vote(NOW)
+            val index = KarmaVoteIndex()
+            session(dir, index = index) { storage, gossip ->
+                gossip.announce(ownFuture)
+                gossip.announce(ownNow)
+                receive(dir, storage, enc(gossipFuture), index) shouldBe ValidationResult.Valid
+                receive(dir, storage, enc(gossipNow), index) shouldBe ValidationResult.Valid
+            }
+            pinMtime(dir)
+            session(dir) { _, gossip ->
+                snapshot(gossip) shouldBe setOf(enc(ownNow).toList(), enc(gossipNow).toList())
+            }
+            lines(dir).size shouldBe 3
+        }
+
+        test("future entries release the persistence reservation").config(timeout = 90.seconds) {
+            val dir = Files.createTempDirectory("r4-karma-cap")
+            val live = listOf(vote(NOW), vote(NOW))
+            session(dir, maxEntries = 4) { _, gossip ->
+                live.forEach { gossip.announce(it) }
+                gossip.announce(vote(NOW + 10 * DAY))
+                gossip.announce(vote(NOW + 10 * DAY))
+            }
+            pinMtime(dir)
+            val index = KarmaVoteIndex(KarmaVoteIndex.MAX_TRACKED_VOTES, 4)
+            session(dir, maxEntries = 4, index = index) { storage, gossip ->
+                snapshot(gossip) shouldBe live.map { enc(it).toList() }.toSet()
+                val x = vote(NOW)
+                val y = vote(NOW)
+                receive(dir, storage, enc(x), index) shouldBe ValidationResult.Valid
+                receive(dir, storage, enc(y), index) shouldBe ValidationResult.Valid
+                storage.getLocal(rawBlockCid(enc(x))).shouldNotBeNull()
+                storage.getLocal(rawBlockCid(enc(y))).shouldNotBeNull()
+            }
+        }
+
+        test("a clock that is behind the file drops no vote").config(timeout = 90.seconds) {
+            val dir = Files.createTempDirectory("r4-karma-behind")
+            val v1 = vote(NOW)
+            val v2 = vote(NOW - DAY)
+            session(dir) { _, gossip -> listOf(v1, v2).forEach { gossip.announce(it) } }
+            pinMtime(dir, NOW)
+            val before = lines(dir)
+            session(dir, now = NOW - 60 * DAY) { _, gossip ->
+                snapshot(gossip) shouldBe setOf(enc(v1).toList(), enc(v2).toList())
+            }
+            lines(dir) shouldBe before
         }
 
         test("a clock that jumped far forward does not wipe the votes").config(timeout = 90.seconds) {

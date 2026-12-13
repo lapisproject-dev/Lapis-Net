@@ -224,7 +224,10 @@ class LtrGossip private constructor(
          * Wave R3: like the other [attach] with a [manifestPath], with an explicit [retention] for the restart restore
          * (default [IndexRetention.LTR_DEFAULT]: records older than that, by their signed timestamp, are not restored;
          * an expired on-chain record leaves the manifest, an expired Lightning record stays listed so that its spent
-         * payment hash keeps being refused). Applies at start-up only; live gossip is unchanged.
+         * payment hash keeps being refused). Wave R4: records stamped more than `maxFutureOffset` ahead of the local
+         * clock are not restored either (same rule for the manifest line: Lightning keeps it), see
+         * [net.lapisphilosophorum.lapisnet.storage.restoreIndexFromManifest] for the clock guard. Applies at start-up
+         * only; live gossip is unchanged.
          */
         fun attach(
             pubsub: GossipPubSub,

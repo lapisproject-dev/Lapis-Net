@@ -40,6 +40,38 @@ class IndexRetentionTest :
             IndexRetention.LTR_DEFAULT.maxClockSkew shouldBe Duration.ofMinutes(5)
         }
 
+        test("an entry exactly maxFutureOffset ahead is kept, one second more is too far ahead") {
+            retention.isTooFarAhead(now + 86_400, now) shouldBe false
+            retention.isTooFarAhead(now + 86_401, now) shouldBe true
+            retention.isTooFarAhead(now, now) shouldBe false
+            retention.isTooFarAhead(now - 1, now) shouldBe false
+            retention.isTooFarAhead(now - 1_000_000, now) shouldBe false
+        }
+
+        test("isTooFarAhead does not overflow or throw on extreme timestamps") {
+            retention.isTooFarAhead(Long.MAX_VALUE, Long.MIN_VALUE) shouldBe true
+            retention.isTooFarAhead(Long.MIN_VALUE, Long.MAX_VALUE) shouldBe false
+            retention.isTooFarAhead(Long.MAX_VALUE, Long.MAX_VALUE) shouldBe false
+            retention.isTooFarAhead(0, Long.MIN_VALUE) shouldBe true
+        }
+
+        test("the future offset defaults to 24 hours and NONE has none") {
+            IndexRetention.NONE.maxFutureOffset shouldBe null
+            IndexRetention.NONE.isTooFarAhead(Long.MAX_VALUE, 0) shouldBe false
+            IndexRetention.LTR_DEFAULT.maxFutureOffset shouldBe Duration.ofHours(24)
+            IndexRetention.KARMA_DEFAULT.maxFutureOffset shouldBe Duration.ofHours(24)
+            IndexRetention(null).maxFutureOffset shouldBe Duration.ofHours(24)
+        }
+
+        test("an invalid future offset is refused") {
+            val age = Duration.ofDays(1)
+            val skew = Duration.ofMinutes(5)
+            shouldThrow<IllegalArgumentException> { IndexRetention(age, skew, Duration.ZERO) }
+            shouldThrow<IllegalArgumentException> { IndexRetention(age, skew, Duration.ofSeconds(-1)) }
+            shouldThrow<IllegalArgumentException> { IndexRetention(age, skew, Duration.ofMinutes(4)) }
+            IndexRetention(age, skew, skew).maxFutureOffset shouldBe skew
+        }
+
         test("an invalid configuration is refused") {
             shouldThrow<IllegalArgumentException> { IndexRetention(Duration.ZERO) }
             shouldThrow<IllegalArgumentException> { IndexRetention(Duration.ofSeconds(-1)) }
