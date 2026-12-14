@@ -9,6 +9,7 @@ import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import net.lapisphilosophorum.lapisnet.directory.DirectoryReachability
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptanceCheck
@@ -331,9 +332,11 @@ class MultiNodeCallSignalsOverCircuitsTest :
                 Thread.sleep(500)
                 d.rig.port.frames.size shouldBe frames
                 d.rig.publishedTopics.size shouldBe topics
+                // A circuit can expire on its own during the wait (seen once in CI: 5 -> 4), which is not traffic caused
+                // by the refused call. Only a newly built circuit would be.
                 d.rig.runtime
                     .status()
-                    .activeCircuits shouldBe circuits
+                    .activeCircuits shouldBeLessThanOrEqual circuits
                 d.events.count { it is CallEvent.OutgoingRinging } shouldBe 0
             }
 
