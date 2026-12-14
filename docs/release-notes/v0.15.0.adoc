@@ -1,0 +1,19 @@
+Release about restart persistence of the scoring data. A node no longer loses its trust grants, LTR records and Karma votes when it restarts. There is no wire format change, no new command line option and no database. Everything was verified on loopback only and by automated tests; there has been **no external cryptographic or security review**.
+
+**What changes.**
+
+* The Veritas, LTR and Karma indexes survive a restart. Three new local files appear: `veritas-grants.manifest`, `ltr-records.manifest` and `karma-votes.manifest`. They are restored from local data only, and every entry is verified again. The headless node (`lapis-net-cli`) restores the Veritas index too.
+* On restore, LTR records more than 420 days and Karma votes more than 730 days old (by their signed timestamp) are dropped. Age is counted from the local clock or from the newest entry in that index (plus 5 minutes), whichever is earlier, so a node that has received nothing new keeps older entries. Veritas grants never expire. Expiry happens at start only, not while the node runs.
+* LTR records and Karma votes signed more than 24 hours ahead of the local clock are not restored. Nothing is dropped this way when the local clock looks set back, or when most entries would be affected.
+* An expired or dropped Lightning record stays listed, so that its payment can not be used a second time.
+* The documentation (roadmap, requirements, status, README) is brought in line with the code.
+
+**Known limits.**
+
+* **On-chain payment claims are not checked against the chain.** This is not new, but it was not stated in the README: LTR amounts backed by an on-chain proof, and Karma time anchors, can be made up at no cost. Do not treat them as evidence of spending.
+* The restore runs synchronously at start. With full indexes (up to 64,000 entries each) a node may start about a minute later (an estimate from one measurement on a development machine).
+* Entries beyond the persistence limit that were only held in memory are still lost on restart. Direct message history, the sent folder, accepted contacts and the mail inbox are still held in memory only.
+* Someone who fills more than half of a manifest with future-dated entries switches the 24-hour rule off for that index.
+* Rollback: `v0.14.0` has no code that reads the three new files (not tested).
+* The anonymity mode is unchanged: experimental, incomplete, off by default, not for real anonymity.
+* The downloads are not signed. The new waves had only the pipeline's own AI-assisted review and security loops, no independent professional audit.

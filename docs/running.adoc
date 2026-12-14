@@ -32,7 +32,7 @@ Mail acceptance is wired in the browser node (since `v0.12.0`). Keys: `--mail-ve
 
 Since `v0.14.0`, a GET or HEAD request to a route that carries the browser's loopback guard (among them the attachment download routes), which sends neither `Sec-Fetch-Site` nor `Origin`, is accepted only with a `Referer` of the node's own pages. A script that calls such a route must send `Sec-Fetch-Site: none`; otherwise it gets 403. Browsers that send neither header (for example Safari before 16.4) are refused unless they send such a `Referer`.
 
-An invalid option aborts the start. See `docs/release-notes/v0.11.0.adoc`, `docs/release-notes/v0.12.0.adoc` and `docs/release-notes/v0.13.0.adoc` for all options (`v0.14.0` adds none), defaults and the metadata warning about the DHT fallback.
+An invalid option aborts the start. See `docs/release-notes/v0.11.0.adoc`, `docs/release-notes/v0.12.0.adoc` and `docs/release-notes/v0.13.0.adoc` for all options (`v0.14.0` and `v0.15.0` add none), defaults and the metadata warning about the DHT fallback.
 
 == Files in the data directory
 

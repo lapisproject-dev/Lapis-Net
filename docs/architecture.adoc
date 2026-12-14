@@ -1749,7 +1749,7 @@ GossipSub's asynchronous mesh formation.
 
 **Known, deliberately accepted gaps:**
 
-* **No DHT inbox record**, **no catch-up path** for an offline recipient — gossip-only, as above.
+* **No DHT inbox record**, **no catch-up path** for an offline recipient — gossip-only, as above. Later closed: since V0.9.14/V0.9.15 the browser discovers mail over the DHT (`DirectoryDht.discoverInbox`, `InboxDhtFetcher`).
 * **No relay population.** GossipSub only forwards on topics a peer subscribes to, and an inbox
   topic is identity-scoped, so delivery effectively requires a live sender-to-recipient connection
   at send time — strictly weaker than V0.1.7's network-wide Veritas topic.
@@ -2395,7 +2395,7 @@ proof.
 
 * **No market-based pinning economy.** Carved out of this sub-wave's actual scope — see
   `docs/roadmap.adoc`'s V0.9.4 section for the full carve-out note; no target wave assigned yet.
-* **No DHT-inbox discovery path.** `InboxGossip` remains gossip-only, unchanged since V0.9.1.
+* **No DHT-inbox discovery path.** `InboxGossip` remains gossip-only, unchanged since V0.9.1. Later closed: since V0.9.14/V0.9.15 the browser discovers mail over the DHT (`DirectoryDht.discoverInbox`, `InboxDhtFetcher`).
 * **The first-contact deposit does not travel on the wire.** See above — `MailAcceptanceCheck.depositLookup`
   is the pluggable seam a future wave can back with a real wire field without changing
   `MailAcceptancePolicy`/`InboxGossip`.
@@ -6058,7 +6058,7 @@ satisfies versus what a proposed V0.2+ wave plan still needs to close. Its
 kUML source is committed as the authoritative model even though it does not
 render inline yet, for the same reason as above.
 
-=== Restart of the Veritas, LTR and Karma indexes (wave R1, unreleased)
+=== Restart of the Veritas, LTR and Karma indexes (wave R1, released in `v0.15.0`)
 
 `BlockDigestManifest` (`lapis-net-storage`) keeps a local, bounded list of the SHA-256 digests of the blocks an index stored; `rawBlockCid` and `rawBlockCidOfDigest` derive the CID exactly as `NabuStorage.put` does (a test compares them with a real `put`). `VeritasGossip.attach`, `LtrGossip.attach` and `KarmaGossip.attach` take an optional manifest path (the two-argument form, used by the CLI, is unchanged). With a path, `restoreIndexFromManifest` runs before the subscription: per entry in append order `NabuStorage.getLocal`, a size check, the digest check, the same decode-and-verify function as the gossip validator, then the duplicate check, the persistence reservation and `add`. Afterwards the file is compacted once if anything was dropped. The version counter of the index rises with every restored entry, so caches that depend on it (trust paths, the mail gate) are recomputed against the full graph. Details and limits: `roadmap.adoc`, wave R1.
 

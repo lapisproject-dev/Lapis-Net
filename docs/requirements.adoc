@@ -1,12 +1,10 @@
 = Lapis Net Requirements Coverage
 
-This document tracks Lapis Net's requirements against what the V0.1 wave
-plan (see link:roadmap.adoc[roadmap.adoc] and
-link:architecture.adoc[architecture.adoc]) actually covers, and what a
-proposed V0.2+ wave plan would need to close. It complements the prose
-roadmap with a formal, machine-readable trace: which requirements V0.1
-already satisfies, which ones a later wave still needs to satisfy, and how
-the still-open requirements depend on each other.
+This document traces Lapis Net's requirements against what the code on
+`master` delivers (checked for `v0.15.0`; see
+link:status.adoc[status.adoc] and link:roadmap.adoc[roadmap.adoc] for the
+details). A requirement counts as satisfied only if all of it is built; the
+ones that are built in part are listed in the table below.
 
 The diagram is authored in kUML and embedded via the `[kuml]` Asciidoctor
 macro, per this project's documentation convention (see
@@ -167,14 +165,14 @@ sysml2Model(name = "LapisNetRequirements") {
         subject = "Identity",
     )
 
-    // ── Satisfying design element: the V0.1 implementation itself ──────
-    val lapisNetV01 = partDef(name = "LapisNetV01")
+    // ── Satisfying design element: the current implementation ──────────
+    val lapisNetCurrent = partDef(name = "LapisNetCurrent")
 
     // ── Verifying use case: the pilot community test from research §8/§9 ─
     val pilotCommunityTest = useCaseDef(name = "PilotCommunityTest")
 
     // ── Requirement Diagram ─────────────────────────────────────────────
-    reqDiagram(name = "Lapis Net — requirements coverage, V0.1 vs. full vision") {
+    reqDiagram(name = "Lapis Net — requirements coverage") {
         // Nodes
         include(definition = vision)
         include(definition = protocolCore)
@@ -198,7 +196,7 @@ sysml2Model(name = "LapisNetRequirements") {
         include(definition = genesisBootstrap)
         include(definition = multiDeviceLinking)
         include(definition = keystoreEncryption)
-        include(definition = lapisNetV01)
+        include(definition = lapisNetCurrent)
         include(definition = pilotCommunityTest)
 
         // Contains: top-level decomposition
@@ -248,11 +246,14 @@ sysml2Model(name = "LapisNetRequirements") {
         // Keystore encryption must precede Lightning fund custody
         derive(source = keystoreEncryption, target = lightningRail)
 
-        // Satisfy: what the V0.1 implementation (through V0.1.7) actually delivers
-        satisfy(source = lapisNetV01, requirement = identity)
-        satisfy(source = lapisNetV01, requirement = storage)
-        satisfy(source = lapisNetV01, requirement = propagation)
-        satisfy(source = lapisNetV01, requirement = veritas)
+        // Satisfy: requirements that are built completely
+        satisfy(source = lapisNetCurrent, requirement = identity)
+        satisfy(source = lapisNetCurrent, requirement = storage)
+        satisfy(source = lapisNetCurrent, requirement = propagation)
+        satisfy(source = lapisNetCurrent, requirement = veritas)
+        satisfy(source = lapisNetCurrent, requirement = virtus)
+        satisfy(source = lapisNetCurrent, requirement = multiDeviceLinking)
+        satisfy(source = lapisNetCurrent, requirement = keystoreEncryption)
 
         // Verify: the pilot community test (research roadmap §8/§9) verifies the top-level vision
         verify(source = pilotCommunityTest, requirement = vision)
@@ -262,66 +263,71 @@ sysml2Model(name = "LapisNetRequirements") {
 
 == Reading the diagram
 
-* **`satisfy` edges** (from `LapisNetV01`) mark what V0.1 (through wave V0.1.7)
-  actually delivers: identity (`LN-101`), storage (`LN-102`), propagation
-  (`LN-103`), and Veritas (`LN-201`). Every other leaf requirement has no
-  `satisfy` edge — that is the visual definition of "not yet built."
+* **`satisfy` edges** (from `LapisNetCurrent`) mark the requirements that are
+  built completely. A leaf without such an edge is open or built in part; the
+  table says which.
 * **`contains` edges** mirror this document's grouping: protocol core,
   scoring substrate (the four dimensions), application layer, communication
   subsystems, and identity/bootstrap hardening.
-* **`derive` edges** capture real dependencies between still-open
-  requirements, taken directly from the research notes (e.g. Karma's voter
-  weighting depends on Veritas; the reference browser's timeline pipeline
-  depends on all three scoring dimensions it renders; keystore encryption
-  must land before Lightning custody, not after).
-* **`verify`** ties the pilot community test from the research roadmap
-  (testing with a small group — PdV, Girchi, the libertarian scene) back to
-  the top-level vision requirement.
+* **`derive` edges** capture dependencies between requirements.
+* **`verify`** ties the pilot community test (PdV, Girchi, the libertarian
+  scene) to the top-level vision requirement. The pilot has not taken place.
 
-== Requirement-to-wave mapping
+== Requirement status
 
-[cols="1,2,3"]
+[cols="1,1,4"]
 |===
-| Req ID | Requirement | Proposed wave
+| Req ID | Status | What is missing
 
-| LN-101, LN-102, LN-103, LN-201
-| Identity, storage, propagation, Veritas
-| *Satisfied* — V0.1.1–V0.1.7
-
-| LN-203, LN-104b (partial)
-| Virtus / LTR core, on-chain rail
-| V0.2
-
-| LN-202
-| Karma
-| V0.3
-
-| LN-501, LN-502, LN-503
-| Genesis bootstrap, multi-device linking, keystore encryption
-| V0.4
-
-| LN-204
-| Madli
-| V0.5
+| LN-101, LN-102, LN-103
+| Satisfied
+|
 
 | LN-104, LN-104a
-| Payment rails, Lightning
-| V0.6
+| Partial
+| Lightning proofs are BOLT-11 based; no BOLT-12, no L402, no embedded node.
+
+| LN-104b
+| Partial
+| `OP_RETURN` proofs are checked for shape and signature only, never against the chain.
+
+| LN-201
+| Satisfied
+|
+
+| LN-202
+| Partial
+| The Bitcoin time anchor of a received vote is not verified.
+
+| LN-203
+| Satisfied
+| The record and its decay are built; for the proof behind it see LN-104b.
+
+| LN-204
+| Partial
+| The reputation vector exists; it does not steer replication, and nodes do not measure and publish the five metrics themselves.
 
 | LN-301
-| Reference browser
-| V0.7
+| Partial
+| Karma is shown but affects neither filtering nor sort order. Confirmers are not filled, so the credibility colour uses the author only.
 
 | LN-401
-| Direct messaging and calls
-| V0.8
+| Partial
+| 1:1 chats and voice calls; MLS groups, video and conferencing were cut.
 
 | LN-402
-| Asynchronous messages
-| V0.9
-|===
+| Partial
+| The deposit does not travel on the wire and can not take effect.
 
-Full rationale for this wave sequencing — including the open question of
-whether the reference browser should move earlier to enable pilot testing
-sooner — lives in the vault's Forschungs-Roadmap under "Vorschlag: Wellen-Plan
-V0.2+" (not part of this repository; see the project's Obsidian vault).
+| LN-501
+| Partial
+| QR code and deep link exist; there is no genesis node and the bootstrap list is empty.
+
+| LN-502, LN-503
+| Satisfied
+|
+
+| Pilot test
+| Open
+| Not carried out.
+|===

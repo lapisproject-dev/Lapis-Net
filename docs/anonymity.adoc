@@ -2140,10 +2140,10 @@ The browser pages fetch an attachment with `fetch()` in anonymity mode and show 
 * *Q21-H, one fetch per stream.*
 * *Q21-I, forwarding of references that are not local:* superseded by wave Q21-F (released in `v0.14.0`): the browser route fetches first, then bundles, see <<forwarding-attachments>>.
 
-== Restart manifests of the trust, LTR and Karma indexes (wave R1, unreleased)
+== Restart manifests of the trust, LTR and Karma indexes (wave R1, released in `v0.15.0`)
 
 The browser writes the same three files in normal and in anonymity mode: `veritas-grants.manifest`, `ltr-records.manifest` and `karma-votes.manifest` (like `post-index.manifest`). Each holds only SHA-256 digests of blocks that are in the node's blockstore anyway, so no new content is stored. What they add is the order of the entries and the file's modification time, which the modification times of the block files already show. The restore at start reads local data only (no Bitswap, no DHT, no circuit) and verifies every entry like a received message. The files are owner-only (0600).
 
-=== Expiry of the restart indexes (wave R3, unreleased)
+=== Expiry of the restart indexes (wave R3, released in `v0.15.0`)
 
 The same three files are written and restored in normal and in anonymity mode, and the expiry (LTR records after 420 days, Karma votes after 730 days, by their own signed timestamp; Veritas never) runs in the mode-independent gossip layer at start. It reads local data only and adds no network traffic. The files still reveal the order of the entries and their modification time; compaction after an expiry changes the modification time at a start, which the block files' times already show. The expiry shrinks the files (an expired on-chain record or vote disappears from the manifest) but not the blockstore, and an expired Lightning record stays listed. It was verified by unit tests of the gossip layer on loopback; no end-to-end run in anonymity mode exists for LTR or Karma.

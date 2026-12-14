@@ -1,4 +1,4 @@
-// lapis-net-onion-wire: V0.10.0-B (unreleased), part 2 of the traffic-anonymisation arc (see
+// lapis-net-onion-wire: V0.10.0-B (released in v0.13.0), part 2 of the traffic-anonymisation arc (see
 // docs/anonymity.adoc). Wires the network-free onion foundation (lapis-net-onion) into the node: a
 // libp2p stream protocol "/lapis/onion/1.0.0" carrying fixed 1024-byte cells (OnionLinkProtocol /
 // OnionLinkManager), the relay host around the pure OnionRelay state machine (OnionRelayService),

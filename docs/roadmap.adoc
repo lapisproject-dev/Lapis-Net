@@ -107,6 +107,11 @@ not by version number. Every row below is an annotated git tag on `master`.
 | 2026-12-11
 | the release commit
 
+| `v0.15.0`
+| Feature release, restart persistence of the scoring indexes (waves R1 to R4): the Veritas, LTR and Karma indexes survive a restart (also in the headless node for Veritas), LTR records expire after 420 days and Karma votes after 730 days, entries signed more than 24 hours ahead of the local clock are not restored. No wire format change, no new command line option. Also corrects documentation that was behind the code, and names the unverified on-chain claims as a known gap
+| 2026-12-14
+| the release commit
+
 |===
 
 **From `v0.10.0` on, version numbers are chronological** (semantic versioning, `0.MINOR.PATCH`): each
@@ -1297,7 +1302,7 @@ doc comments rather than silently omitted:
 
 * **No DHT inbox record** — gossip-only, because `Kademlia.dialPeer` was documented broken since
   V0.1.4 (repaired in V0.9.8; the design stands). A node offline during the gossip window has no catch-up path: best-effort convergence,
-  the same accepted limitation `VeritasGossip` already carries.
+  the same accepted limitation `VeritasGossip` already carries. Later closed: since V0.9.14/V0.9.15 the browser discovers mail over the DHT (`DirectoryDht.discoverInbox`, `InboxDhtFetcher`).
 * **No relay population.** GossipSub only forwards on topics a peer subscribes to, and an inbox
   topic is identity-scoped — so delivery effectively requires a live sender-to-recipient
   connection, strictly weaker than V0.1.7's network-wide Veritas topic.
@@ -1629,7 +1634,7 @@ Deliberate scope cuts, stated as such in the code's own doc comments rather than
   assigned yet.
 * **No DHT-inbox discovery path.** `InboxGossip` remains gossip-only, unchanged since V0.9.1 — the
   arc's opening paragraph's "DHT-inbox + GossipSub-listener discovery" target was never picked up by
-  any of the four sub-waves; still not started, no target wave assigned yet.
+  any of the four sub-waves. Later closed: since V0.9.14/V0.9.15 the browser discovers mail over the DHT (`DirectoryDht.discoverInbox`, `InboxDhtFetcher`).
 * **The first-contact deposit does not travel on the wire.** `FirstContactDeposit` is not a field of
   `MessageEnvelope`/`MailFrameCodec` this wave — presenting one to `InboxGossip.onGossipMessage` is
   via the pluggable `MailAcceptanceCheck.depositLookup` callback, populated by whatever
@@ -1661,7 +1666,7 @@ threaded, attachment-capable asynchronous message format with GossipSub-only del
 and an opt-in Veritas/Karma/Lightning-deposit spam-acceptance filter — the "e-mail replacement"
 target this arc opened with. Carried-forward, explicitly out-of-scope items across all four
 sub-waves (not silently dropped, each still traceable to the sub-wave that carved it out above):
-no DHT-inbox discovery path (still gossip-only since V0.9.1), no address book/pubkey-to-name mapping
+no DHT-inbox discovery path (gossip-only at the time; added later in V0.9.14/V0.9.15), no address book/pubkey-to-name mapping
 (carved out of V0.9.3), no newsletter/subscription model, no encrypted full-text search, no SMTP
 import gateway, no Markdown-to-HTML rendering in the browser UI (V0.9.3's deliberate XSS-conservative
 choice), and no market-based pinning economy (carved out of V0.9.4, this section above). None of
@@ -2351,7 +2356,7 @@ _Released in `v0.14.0`. Internal wave identifier. No wire format change, no data
 * *Restart:* the post index survives a restart through `post-index.manifest`; restored from local data only.
 * *Loopback guard:* a GET/HEAD without `Sec-Fetch-Site` and `Origin` needs a `Referer` of this node. Scripts must send `Sec-Fetch-Site: none`.
 * *Decisions:* the loopback guard rule (a GET/HEAD without `Sec-Fetch-Site` and `Origin` needs a `Referer` of this node, scripts send `Sec-Fetch-Site: none`) is confirmed by the user (2026-12-11). *Confirmed by the user (2026-12-12):* the restore runs synchronously at start; restored bodies are announced again in normal mode.
-* *Open:* assumption of default idle timeouts on all peers; the end-to-end `BrowserServer` restart test of `/api/timeline` and the restore of the Veritas, LTR and Karma indexes followed in wave R1 (unreleased).
+* *Open:* assumption of default idle timeouts on all peers; the end-to-end `BrowserServer` restart test of `/api/timeline` and the restore of the Veritas, LTR and Karma indexes followed in wave R1 (released in `v0.15.0`).
 
 == Wave Q21-F — forwarding mail attachments in anonymity mode
 
@@ -2368,7 +2373,7 @@ _Released in `v0.14.0`. Internal wave identifier. Anonymity mode stays experimen
 
 == Wave R1 — restart persistence of the Veritas, LTR and Karma indexes
 
-_Status: implemented, unreleased. No wire format change, no migration. Verified on loopback only; no external review._
+_Status: released in `v0.15.0`. No wire format change, no migration. Verified on loopback only; no external review._
 
 * *Done:* the in-memory indexes of `VeritasGossip`, `LtrGossip` and `KarmaGossip` are rebuilt at start in the `BrowserServer`. Each keeps a local list of the SHA-256 digests of the blocks it stored (`veritas-grants.manifest`, `ltr-records.manifest`, `karma-votes.manifest` in the data directory; class `BlockDigestManifest` in `lapis-net-storage`; a header line, then one line of 64 lowercase hex characters per entry). The CID is rebuilt from the digest, so no CID parser reads file content. Nabu's blockstore can not be enumerated, which is why a list is needed.
 * *Restore:* synchronous, before the gossip subscription, in append order (the Lightning payment-hash rule and the Karma replacement rule depend on the order), from local data only (`NabuStorage.getLocal`, no Bitswap, no DHT). Every entry must be at most one codec maximum in size, must hash to its digest (the blockstore does not check on read), and passes the same decode-and-verify function as a gossip message (signature; for LTR also the Lightning proof), the duplicate check and the persistence reservation. Anything else is skipped and counted; an exception per entry is contained; a manifest that can not be read never prevents the start.
@@ -2379,13 +2384,13 @@ _Status: implemented, unreleased. No wire format change, no migration. Verified 
 
 == Wave R2 — restart persistence of the Veritas index in the headless node
 
-* *Status:* implemented, unreleased; no wire format change, no migration, no new option; verified on loopback only; no external review.
+* *Status:* released in `v0.15.0`; no wire format change, no migration, no new option; verified on loopback only; no external review.
 * *Done:* `HeadlessNode` (`lapis-net-cli`) attaches `VeritasGossip` with `veritas-grants.manifest` in the data directory, in normal and in anonymity mode (confirmed by the user on 2026-12-13), the same file format as wave R1; a broken, unreadable or unknown-version manifest never prevents the start. Tests: `HeadlessNodeVeritasRestartTest` (restart on the same directory with a new identity, idempotent file, junk lines, unknown version, directory instead of file, anonymity mode).
 * *Open:* the headless node has no LTR or Karma gossip, so there is nothing else to restore; the gossiped-grant path is covered only by the R1 tests in `lapis-net-trust` (its entry point is internal); no end-to-end run on a real network. Rollback: `v0.14.0` ignores the file.
 
 == Wave R3 — expiry of the Veritas, LTR and Karma restart indexes
 
-* *Status:* implemented, unreleased; no wire format change, no migration (the manifest format stays `... v1`, the expiry is derived from the signed content of each block); verified on loopback only; no external review. The defaults below were taken from the wave plan as recommended; they are *not yet confirmed by the user* (open questions Q1 to Q6 of the plan).
+* *Status:* released in `v0.15.0`; no wire format change, no migration (the manifest format stays `... v1`, the expiry is derived from the signed content of each block); verified on loopback only; no external review. The two durations are confirmed by the user (2026-12-13); the other defaults were taken from the wave plan as recommended and are not confirmed.
 * *Done:* `restoreIndexFromManifest` takes an `IndexRetention` (class in `lapis-net-storage`: `maxAge`, `maxClockSkew`) and the signed timestamp of each entry. The restore first admits every entry exactly as before (so a Karma vote that a later, older-stamped vote had replaced is not brought back), then computes the effective now, then removes every entry older than `maxAge` from the index (`KarmaVoteIndex.remove`, `LtrRecordIndex.remove`, which also release the persistence reservation) and compacts the manifest. An entry exactly `maxAge` old is kept; a timestamp in the future is never expired (wave R4: more than 24 h ahead is dropped at start); overflow is contained for any `Long`. Log lines carry counts only (restored, expired, skipped).
 * *Effective now:* `min(wall clock, newest valid timestamp + maxClockSkew)` (skew 5 minutes, as `DhtLimits`). A clock that jumped far forward therefore expires only entries that are old relative to the newest entry, and an entry stamped in the year 2100 can not raise it above the wall clock (wave R4: more than 24 h ahead is dropped at start and does not count as the newest entry). A clock set back expires less (the safe direction).
 * *Decisions (the two durations confirmed by the user, 2026-12-13):* LTR records expire after 420 days (`IndexRetention.LTR_DEFAULT`): the weight decays 10 % per day, so a record at the maximum initial value is below 1 msat after about 400.4 days. Karma votes expire after 730 days (`KARMA_DEFAULT`), because Karma votes do not decay. *Veritas grants do not expire* (`IndexRetention.NONE`): a grant has no signed time, a new field would change the wire format, and a local arrival time would be a locally invented change of trust. The retention is a parameter of `LtrGossip.attach` and `KarmaGossip.attach` with these defaults; there is no command line option.
@@ -2395,7 +2400,7 @@ _Status: implemented, unreleased. No wire format change, no migration. Verified 
 
 == Wave R4 — restart indexes drop entries stamped far in the future
 
-* *Status:* implemented, unreleased; no wire format change, no migration (the manifest format stays `... v1`); verified on loopback only; no external review.
+* *Status:* released in `v0.15.0`; no wire format change, no migration (the manifest format stays `... v1`); verified on loopback only; no external review.
 * *Done:* `IndexRetention` has a third value, `maxFutureOffset` (default 24 hours; `null` in `IndexRetention.NONE`). At start, `restoreIndexFromManifest` drops an LTR record or a Karma vote whose signed timestamp lies too far ahead: it is admitted first (as in wave R3, so a vote that it had replaced is not brought back), then passed to `forget`, and its manifest line is removed by the compaction. Live gossip is unchanged.
 * *Rule:* an entry is too far ahead if `signedTimestamp - wall > maxFutureOffset`, where `wall` is the raw local clock, read once per restore. Exactly 24 h ahead is kept. While the rule is active, such entries do not count as the newest entry of the "effective now".
 * *Guard:* nothing is dropped as too far ahead if the local clock looks implausible, that is if at least one of these holds: (G1) `wall < manifestMtime - maxClockSkew`, the clock is behind the last write of the manifest file (the modification time is read before anything is written); (G2) the entries too far ahead are a strict majority (`future * 2 > timestamped`) of the tracked entries that carry a timestamp. A tie is not a majority. In that case the wave R3 expiry still runs, the manifest is not compacted (file and modification time stay as they are) and a warning with a count is logged.

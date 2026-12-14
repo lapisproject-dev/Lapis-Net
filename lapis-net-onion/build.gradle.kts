@@ -1,4 +1,4 @@
-// lapis-net-onion: V0.10.0-A (unreleased), the foundation of the traffic-anonymisation arc
+// lapis-net-onion: V0.10.0-A (released in v0.13.0), the foundation of the traffic-anonymisation arc
 // (see docs/anonymity.adoc). PURE CRYPTO + CELL STATE, ZERO network/libp2p/Nabu dependencies,
 // NOT wired into LapisNode, the browser or the CLI. This isolation is a security property, not a
 // packaging preference (same reasoning as lapis-net-ratchet): a reviewer auditing the handshake and
