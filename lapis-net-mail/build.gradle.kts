@@ -86,6 +86,8 @@ dependencies {
     implementation(rootProject.libs.bouncycastle.provider)
     implementation(rootProject.libs.lightning.kmp)
     implementation(rootProject.libs.bitcoin.kmp)
+    // EncryptedFileMailFolderStoreTest attaches a logback ListAppender to prove nothing sensitive is logged.
+    testImplementation(rootProject.libs.logback.classic)
 }
 
 // MailAttachmentCipherTest's "encrypt rejects plaintext above MAX_PLAINTEXT_BYTES" test allocates a

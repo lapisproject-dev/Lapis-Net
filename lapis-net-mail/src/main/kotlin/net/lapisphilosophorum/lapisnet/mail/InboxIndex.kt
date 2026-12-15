@@ -15,6 +15,8 @@ import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 internal data class MailContentId(
     private val bytes: ByteArray,
 ) {
+    fun toByteArray(): ByteArray = bytes.copyOf()
+
     override fun equals(other: Any?): Boolean = other is MailContentId && bytes.contentEquals(other.bytes)
 
     override fun hashCode(): Int = bytes.contentHashCode()
@@ -52,8 +54,8 @@ class InboxMessage(
 }
 
 /**
- * Bounded, in-memory index of [InboxMessage]s accepted by [InboxGossip]'s validator, keyed by
- * envelope content id and by sender. Mirrors
+ * Bounded index of [InboxMessage]s accepted by [InboxGossip]'s validator, keyed by envelope content id
+ * and by sender. In memory; [EncryptedFileMailFolderStore] can keep it on disk across restarts. Mirrors
  * `net.lapisphilosophorum.lapisnet.trust.VeritasGrantIndex`'s two-cap eviction/persistence
  * structure precisely (see that class's doc comment for the full round-2/round-3 reasoning this is
  * copied from: an evicting in-memory tracking cap for the live view, plus a SEPARATE, non-evicting
@@ -89,7 +91,7 @@ class InboxMessage(
  * on why the eviction/persistence split mirrors that class precisely).
  */
 class InboxIndex internal constructor(
-    private val maxTracked: Int = MAX_TRACKED_MESSAGES,
+    internal val maxTracked: Int = MAX_TRACKED_MESSAGES,
     private val maxPersisted: Int = MAX_PERSISTED_MESSAGES,
 ) {
     /** Public entry point - always uses [MAX_TRACKED_MESSAGES]/[MAX_PERSISTED_MESSAGES]. The
@@ -111,6 +113,7 @@ class InboxIndex internal constructor(
                 val bucket = messagesBySender[sender]
                 bucket?.remove(evicted)
                 if (bucket != null && bucket.isEmpty()) messagesBySender.remove(sender)
+                sink?.removed(eldest.key)
                 return true
             }
         }
@@ -118,6 +121,25 @@ class InboxIndex internal constructor(
     /** Backing set for [tryReservePersistence] - a plain, never-evicting [HashSet], mirroring
      * `VeritasGrantIndex.persistedContentIds` exactly. */
     private val persistedContentIds = HashSet<MailContentId>()
+
+    /** Guarded by this object's monitor. */
+    private var sink: MailFolderSink<InboxMessage>? = null
+
+    @Synchronized
+    internal fun attachSink(sink: MailFolderSink<InboxMessage>) {
+        check(this.sink == null) { "a sink is already attached" }
+        this.sink = sink
+    }
+
+    /**
+     * Fills this EMPTY index with stored [messages], oldest first, without telling the sink. Does not reserve
+     * persistence slots ([tryReservePersistence] stays a cap per run).
+     */
+    @Synchronized
+    internal fun restore(messages: List<InboxMessage>) {
+        check(messagesByContentId.isEmpty()) { "restore() needs an empty index" }
+        messages.forEach(::track)
+    }
 
     /**
      * Adds [message] to the index. Returns `true` iff it was newly added; `false` for a duplicate
@@ -127,7 +149,13 @@ class InboxIndex internal constructor(
      * signature.
      */
     @Synchronized
-    fun add(message: InboxMessage): Boolean =
+    fun add(message: InboxMessage): Boolean {
+        val added = track(message)
+        if (added) sink?.added(message)
+        return added
+    }
+
+    private fun track(message: InboxMessage): Boolean =
         runCatching {
             if (!MessageEnvelope.verify(message.envelope)) return@runCatching false
             val id = MailContentId(message.envelope.contentId())

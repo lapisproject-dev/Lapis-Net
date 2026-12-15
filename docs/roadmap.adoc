@@ -2425,3 +2425,9 @@ _Status: released in `v0.15.0`. No wire format change, no migration. Verified on
 * *Decisions (defaults of the wave plan, not yet confirmed by the user):* the byte budget of 4 MiB; persisted in anonymity mode too; a flush interval of 5 seconds; `CHANGELOG.adoc` for unreleased changes; quarantined messages are persisted; files beyond the conversation cap are deleted, `.unreadable*` files are never cleaned up.
 * *Open:* accept decisions are still memory only; deleting or rolling back files is not detected; stored messages have no forward secrecy; `historyFor` and `peers` still change the LRU order (as before); the restore is synchronous.
 
+== Wave — encrypted persistence of the mail inbox and sent folder
+
+* *Status:* unreleased; no wire format change, no migration (new directories, a new file format v1); verified by tests and on loopback only; no external review.
+* *Done:* `EncryptedFileMailFolderStore` keeps one encrypted file per mail under `mail-inbox/` and `mail-sent/`; restore with full verification before the inbox subscribes and before HTTP starts; separate write budgets; the at-rest primitives are shared with the DM history (`storage.atrest`). Format and behaviour: `architecture.adoc`, "Mail inbox and sent folder at rest".
+* *Decisions (not yet confirmed by the user):* persisted by default in every mode, anonymity mode included; FIFO eviction of the inbox unchanged; no byte cap on disk; the acceptance policy is not re-run on restore; the persistence-reservation cap of the blockstore is not refilled.
+* *Open:* accepted contacts are still memory only (own wave); an operator switch for the persistence; no CLI support; plaintext mail in the blockstore is unencrypted (as before); deleting or rolling back files is not detected.

@@ -6,6 +6,10 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
 
 === Added
 
+* Mail inbox and sent folder of the browser node survive a restart: one encrypted and authenticated file per mail
+  under `mail-inbox/` and `mail-sent/`, verified like a fresh mail on load. New writes are limited in bytes per
+  second, with a separate, smaller budget for the inbox. No wire format change, no migration. Verified by tests and
+  on loopback only.
 * The direct-message history of the browser node, sent entries included, survives a restart: one encrypted and
   authenticated file per conversation under `dm-history/` in the data directory. No wire format change, no
   migration (older versions kept nothing on disk and ignore the directory). Verified by tests and on loopback only.
@@ -17,6 +21,13 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
 
 === Security
 
+* *Stored mail is not protected by forward secrecy.* Whoever obtains the disk and the identity key can read it. The
+  sent folder holds the plaintext body including attachment keys, the inbox holds plaintext mail and sealed bodies
+  that the identity key opens.
+* Restored mail does not pass the acceptance policy again. With the gates off, a flood from free identities still
+  pushes older mail out of the inbox, now permanently. Deleting or rolling back a file is not detected. No external
+  review has taken place.
+* The defaults (persisted in every mode, including anonymity mode) are not yet confirmed by the user.
 * *Messages on disk weaken forward secrecy.* Whoever obtains the disk and the identity key (stored next to the
   history, encrypted only if a keystore passphrase is set) can read the stored conversations, including
   attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not

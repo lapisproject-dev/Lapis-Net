@@ -56,6 +56,7 @@ import net.lapisphilosophorum.lapisnet.madli.DailyRelayReliabilityPublication
 import net.lapisphilosophorum.lapisnet.madli.MadliGossip
 import net.lapisphilosophorum.lapisnet.madli.MadliRelayRanker
 import net.lapisphilosophorum.lapisnet.madli.MadliRelayReliabilityPublisher
+import net.lapisphilosophorum.lapisnet.mail.EncryptedFileMailFolderStore
 import net.lapisphilosophorum.lapisnet.mail.HybridEcies
 import net.lapisphilosophorum.lapisnet.mail.InboxAnonymousSink
 import net.lapisphilosophorum.lapisnet.mail.InboxDhtFetcher
@@ -211,6 +212,7 @@ class BrowserServer private constructor(
     private val karmaAnchorCache: KarmaAnchorCache,
     private val posts: PostAnnouncementGossip,
     private val mailInbox: InboxGossip,
+    private val mailFolderStores: MailFolderStores?,
     /** V0.8.6b - see [DmApiDependencies]'s own doc comment; owns [PeerDirectoryGossip]/
      * [PrekeyBundleGossip]/[MailboxGossip]/[DmSessionManager] teardown in [stop]. */
     private val peerDirectory: PeerDirectoryGossip,
@@ -299,6 +301,11 @@ class BrowserServer private constructor(
 
     internal val acceptanceForTesting: BrowserAcceptance get() = acceptance
     internal val mailInboxForTesting: InboxGossip get() = mailInbox
+
+    /** `null` if the mail folders are not persisted. */
+    internal val mailInboxStoreForTesting: EncryptedFileMailFolderStore? get() = mailFolderStores?.inbox
+
+    internal val mailSentStoreForTesting: EncryptedFileMailFolderStore? get() = mailFolderStores?.sent
 
     internal val autoRelaySelectorForTesting: RelayAutoSelector? get() = autoRelaySelector
 
@@ -403,7 +410,8 @@ class BrowserServer private constructor(
      * step never leaks the underlying host/socket.
      *
      * The DM history writer ([dmHistory]) is closed right after [dmSessionManager], which writes the pending
-     * conversations; the `finally` block repeats it (idempotent) so that a throw in between cannot skip it.
+     * conversations; the `finally` block repeats it (idempotent) so that a throw in between cannot skip it. The mail
+     * folder stores ([mailFolderStores]) are closed the same way after [mailInbox] has stopped.
      *
      * **[karma] does not own an Electrum connection to tear down here.** [KarmaAnchorCache]'s
      * lazily-established Electrum connection (if any was ever made) is a separate, known, documented
@@ -443,6 +451,8 @@ class BrowserServer private constructor(
             prekeyBundleGossip.stop()
             peerDirectory.stop()
             mailInbox.stop()
+            // HTTP, the supervisor's components and the subscription are stopped: write what is still pending.
+            runCatching { mailFolderStores?.close() }
             posts.stop()
             karma.stop()
             virtus.stop()
@@ -456,6 +466,7 @@ class BrowserServer private constructor(
             dmPrekeyMasterPassphrase?.fill('\u0000')
             // idempotent; a throw above must not skip the final write of the DM history
             runCatching { dmHistory.close() }
+            runCatching { mailFolderStores?.close() }
             runCatching { node.stop() }
         }
     }
@@ -547,6 +558,8 @@ class BrowserServer private constructor(
             anonymityLocator: ((PeerDirectoryGossip) -> Any)? = null,
             /** Test seam (wave Q20): limits of the post body provide scheduler; production keeps the defaults. */
             postBodyProvideConfig: BlockProvideConfig = BlockProvideConfig(),
+            /** Test seam: see [PERSIST_MAIL_FOLDERS]. */
+            persistMailFolders: Boolean = PERSIST_MAIL_FOLDERS,
         ): BrowserServer {
             require(httpHost == "127.0.0.1") {
                 "BrowserServer must bind 127.0.0.1 only - refusing to start on '$httpHost' " +
@@ -691,6 +704,12 @@ class BrowserServer private constructor(
                 // Anonymity mode (wave V0.10.0-F2): mail is neither published to a per-recipient topic nor announced
                 // in the DHT, so the inbox does not subscribe, the sender gets no outbox and no DHT fetcher exists.
                 val anonymousMail = wiring.anonymity == AnonymityMode.ON
+                // Mail folders on disk: the inbox is restored inside attach, BEFORE it subscribes. Registered for
+                // rollback first, so that it is closed after the inbox has stopped.
+                val mailFolderStores =
+                    if (persistMailFolders) MailFolderStores(dataDirectory, identity.secp256k1KeyPair) else null
+                cleanupOnFailure += { runCatching { mailFolderStores?.close() } }
+                val restoreInbox = mailFolderStores?.let { stores -> stores::restoreInbox }
                 val mailInbox =
                     if (anonymousMail) {
                         InboxGossip.attachAnonymous(
@@ -698,9 +717,16 @@ class BrowserServer private constructor(
                             storage,
                             identity.secp256k1KeyPair.publicKey,
                             acceptanceChecks.mail,
+                            restoreInbox,
                         )
                     } else {
-                        InboxGossip.attach(pubsub, storage, identity.secp256k1KeyPair.publicKey, acceptanceChecks.mail)
+                        InboxGossip.attach(
+                            pubsub,
+                            storage,
+                            identity.secp256k1KeyPair.publicKey,
+                            acceptanceChecks.mail,
+                            restoreInbox,
+                        )
                     }
                 cleanupOnFailure += { runCatching { mailInbox.stop() } }
                 // V0.9.15 - the outbox through which mail and DM pointers reach the DHT (no outbox = gossip only).
@@ -713,6 +739,8 @@ class BrowserServer private constructor(
                         anonymous = anonymousMail,
                     )
                 val sentFolder = SentFolder()
+                // restored BEFORE HTTP starts
+                mailFolderStores?.restoreSent(sentFolder)
 
                 // V0.8.6b - DM browser wiring. Mirrors DmTestNode/buildDmTestNode's established
                 // attach order exactly (peerDirectory -> prekeyBundleGossip -> mailboxGossip ->
@@ -1332,6 +1360,7 @@ class BrowserServer private constructor(
                     karmaAnchorCache,
                     posts,
                     mailInbox,
+                    mailFolderStores,
                     peerDirectory,
                     prekeyBundleGossip,
                     mailboxGossip,

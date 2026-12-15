@@ -3,22 +3,18 @@ package net.lapisphilosophorum.lapisnet.dm
 import io.github.oshai.kotlinlogging.KotlinLogging
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
-import org.bouncycastle.crypto.digests.SHA256Digest
-import org.bouncycastle.crypto.generators.HKDFBytesGenerator
-import org.bouncycastle.crypto.params.HKDFParameters
+import net.lapisphilosophorum.lapisnet.storage.atrest.AtRestAead
+import net.lapisphilosophorum.lapisnet.storage.atrest.AtRestFiles
+import net.lapisphilosophorum.lapisnet.storage.atrest.AtRestKeys
+import net.lapisphilosophorum.lapisnet.storage.atrest.AtRestNameTagger
+import net.lapisphilosophorum.lapisnet.storage.atrest.AtRestOwnerMarker
+import net.lapisphilosophorum.lapisnet.storage.atrest.WriteBudgetBucket
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.attribute.PosixFilePermissions
-import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Duration
@@ -33,10 +29,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import javax.crypto.Cipher
-import javax.crypto.Mac
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 private val logger = KotlinLogging.logger {}
 
@@ -61,21 +53,14 @@ data class DmHistoryWriteBudget(
 
 /** A small file costs an fsync too, so no write is charged less than this. */
 internal const val MIN_WRITE_COST = 16L * 1024
-private const val NANOS_PER_SECOND = 1e9
 
 private val FILE_MAGIC = "LNDH".toByteArray(Charsets.US_ASCII)
 private val OWNER_MAGIC = "LNDO".toByteArray(Charsets.US_ASCII)
 private val OWNER_PLAINTEXT = "dm-history-owner".toByteArray(Charsets.US_ASCII)
 private const val VERSION: Byte = 1
-private const val NONCE_BYTES = 12
-private const val GCM_TAG_BYTES = 16
-private const val HEADER_BYTES = 4 + 1 + NONCE_BYTES
-private const val KEY_BYTES = 32
-private const val MAX_OWNER_BYTES = 64
-private const val MAX_ASIDE_SLOTS = 8
+private const val HEADER_BYTES = 4 + 1 + AtRestAead.NONCE_LENGTH
 private const val MAX_STALE_TEMPORARY_FILES = 64
 private const val SCAN_HEADROOM = 64L
-private const val OWNER_FILE = "owner.bin"
 private const val FILE_SUFFIX = ".dmh"
 private val FILE_NAME = Regex("^[0-9a-f]{64}\\.dmh$")
 private val TEMPORARY_NAME = Regex("^[0-9a-f]{64}\\.dmh\\.tmp$")
@@ -164,13 +149,11 @@ class EncryptedFileDmHistoryStore(
 
     private val executor: ScheduledExecutorService
 
-    /** Guards the keys against being zeroised while the writer uses them. */
-    private val keyLock = Any()
-    private var keysZeroed = false
-    private val aeadKey: ByteArray
-    private val tagKey: ByteArray
+    private val aead: AtRestAead
+    private val tagger: AtRestNameTagger
     private val ownerHash: ByteArray =
         MessageDigest.getInstance("SHA-256").digest(identity.secp256k1KeyPair.publicKey.bytes)
+    private val ownerMarker: AtRestOwnerMarker
 
     private var loaded = false
 
@@ -198,30 +181,11 @@ class EncryptedFileDmHistoryStore(
     /** Only touched on the writer thread. */
     private var retryDelay: Duration = flushDelay
 
-    /** A token bucket; only touched on the writer thread. */
-    private inner class Bucket(
-        private val bytesPerSecond: Long,
-        private val burst: Long,
-    ) {
-        private var tokens = burst.toDouble()
-        private var refilledAt: Long? = null
-
-        fun tryTake(cost: Long): Boolean {
-            val now = nanoTime()
-            refilledAt?.let {
-                val gained = (now - it).coerceAtLeast(0) / NANOS_PER_SECOND * bytesPerSecond
-                tokens = minOf(burst.toDouble(), tokens + gained)
-            }
-            refilledAt = now
-            // a file larger than the burst passes once the bucket is full
-            if (tokens < minOf(cost, burst)) return false
-            tokens -= cost
-            return true
-        }
-    }
-
-    private val engagedBucket = Bucket(writeBudget.engagedBytesPerSecond, writeBudget.engagedBurstBytes)
-    private val unsolicitedBucket = Bucket(writeBudget.unsolicitedBytesPerSecond, writeBudget.unsolicitedBurstBytes)
+    // only touched on the writer thread
+    private val engagedBucket =
+        WriteBudgetBucket(writeBudget.engagedBytesPerSecond, writeBudget.engagedBurstBytes) { nanoTime() }
+    private val unsolicitedBucket =
+        WriteBudgetBucket(writeBudget.unsolicitedBytesPerSecond, writeBudget.unsolicitedBurstBytes) { nanoTime() }
 
     /** Test seam: the clock of the write budget. */
     @Volatile internal var nanoTime: () -> Long = System::nanoTime
@@ -239,15 +203,16 @@ class EncryptedFileDmHistoryStore(
         require(maxHistoryBytesPerPeer in 1..Int.MAX_VALUE / 2) { "maxHistoryBytesPerPeer is out of range" }
         require(!flushDelay.isNegative && !flushDelay.isZero) { "flushDelay must be positive" }
         maxFileBytes =
-            HEADER_BYTES + GCM_TAG_BYTES + DmHistoryFileCodec.PLAIN_HEADER_BYTES +
+            4 + 1 + AtRestAead.OVERHEAD_BYTES + DmHistoryFileCodec.PLAIN_HEADER_BYTES +
             maxHistoryBytesPerPeer.toInt() + DmHistoryFileCodec.MAX_ENTRY_BYTES
         val ikm = identity.secp256k1KeyPair.privateKey.bytes
         try {
-            aeadKey = hkdf(ikm, AEAD_INFO)
-            tagKey = hkdf(ikm, NAME_TAG_INFO)
+            aead = AtRestAead(AtRestKeys.hkdf(ikm, AEAD_INFO), random)
+            tagger = AtRestNameTagger(AtRestKeys.hkdf(ikm, NAME_TAG_INFO))
         } finally {
             ikm.fill(0)
         }
+        ownerMarker = AtRestOwnerMarker(OWNER_MAGIC, OWNER_PLAINTEXT, ownerHash, aead)
         this.executor = executor ?: newWriter()
     }
 
@@ -335,11 +300,8 @@ class EncryptedFileDmHistoryStore(
                 logger.warn { "DM history: $pending conversation(s) may not have been written at shutdown" }
             }
             executor.shutdownNow()
-            synchronized(keyLock) {
-                keysZeroed = true
-                aeadKey.fill(0)
-                tagKey.fill(0)
-            }
+            aead.close()
+            tagger.close()
         }
     }
 
@@ -351,16 +313,9 @@ class EncryptedFileDmHistoryStore(
     internal fun seal(
         tag: ByteArray,
         plain: ByteArray,
-    ): ByteArray = sealWith(FILE_MAGIC, fileAad(tag), plain)
+    ): ByteArray = aead.seal(FILE_MAGIC, VERSION, fileAad(tag), plain)
 
-    internal fun tagFor(peer: Secp256k1PublicKey): ByteArray =
-        synchronized(keyLock) {
-            check(!keysZeroed) { "the store is closed" }
-            val mac = Mac.getInstance("HmacSHA256")
-            mac.init(SecretKeySpec(tagKey, "HmacSHA256"))
-            mac.update(NAME_TAG_DOMAIN)
-            mac.doFinal(peer.bytes)
-        }
+    internal fun tagFor(peer: Secp256k1PublicKey): ByteArray = tagger.tag(NAME_TAG_DOMAIN, peer.bytes)
 
     private fun dirtySnapshot(): List<Secp256k1PublicKey> = synchronized(dirty) { ArrayList(dirty) }
 
@@ -377,7 +332,7 @@ class EncryptedFileDmHistoryStore(
     private fun flushWithinBudget() {
         val history = store ?: return
         // once a budget refuses a file, nothing newer may overtake it, or a large file would starve
-        val exhausted = HashSet<Bucket>()
+        val exhausted = HashSet<WriteBudgetBucket>()
         for (peer in dirtySnapshot()) {
             val weight = history.weightWithoutTouch(peer)
             // a removal costs no write
@@ -452,7 +407,7 @@ class EncryptedFileDmHistoryStore(
         if (!markerPresent) writeMarker()
         val plain = DmHistoryFileCodec.encodePlain(peer, entries)
         try {
-            writeAtomically(target, seal(tag, plain))
+            AtRestFiles.writeAtomically(target, seal(tag, plain), "DM history")
         } finally {
             plain.fill(0)
         }
@@ -497,9 +452,13 @@ class EncryptedFileDmHistoryStore(
     private fun loadDirectory(): LoadResult {
         if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return LoadResult.Loaded(emptyList(), 0, 0, 0)
         if (!Files.isDirectory(directory)) return foreignDirectory()
-        val marker = directory.resolve(OWNER_FILE)
+        val marker = directory.resolve(AtRestOwnerMarker.FILE_NAME)
         if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
-            if (!isOwnMarker(marker)) return foreignDirectory()
+            val own =
+                ownerMarker.isOwn(marker) {
+                    logger.warn { "DM history owner marker could not be read (${it.javaClass.simpleName})" }
+                }
+            if (!own) return foreignDirectory()
             markerPresent = true
         }
 
@@ -578,15 +537,6 @@ class EncryptedFileDmHistoryStore(
         return LoadResult.Loaded(newest.map { it.history.entries }, damaged, foreign, dropped)
     }
 
-    /** Reads at most [limit] bytes; `null` if the file is longer. */
-    private fun readBounded(
-        path: Path,
-        limit: Int,
-    ): ByteArray? {
-        val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(limit + 1) }
-        return bytes.takeIf { it.size <= limit }
-    }
-
     private fun readFile(
         path: Path,
         tag: ByteArray,
@@ -599,10 +549,10 @@ class EncryptedFileDmHistoryStore(
             }
         if (!attributes.isRegularFile) return FileContent.Foreign
         if (attributes.size() > maxFileBytes) return FileContent.Invalid
-        val bytes = readBounded(path, maxFileBytes) ?: return FileContent.Invalid
+        val bytes = AtRestFiles.readBounded(path, maxFileBytes) ?: return FileContent.Invalid
         if (bytes.size <= FILE_MAGIC.size || !bytes.startsWith(FILE_MAGIC)) return FileContent.Invalid
         if (bytes[FILE_MAGIC.size] != VERSION) return FileContent.Foreign
-        val plain = open(bytes, fileAad(tag)) ?: return FileContent.Invalid
+        val plain = aead.open(bytes, HEADER_BYTES, fileAad(tag)) ?: return FileContent.Invalid
         return try {
             FileContent.Valid(DmHistoryFileCodec.decodePlain(plain, tag, ::tagFor, maxHistoryPerPeer))
         } catch (_: MalformedDmHistoryException) {
@@ -612,135 +562,24 @@ class EncryptedFileDmHistoryStore(
         }
     }
 
-    private fun isOwnMarker(marker: Path): Boolean =
-        try {
-            val attributes =
-                Files.readAttributes(marker, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            val bytes = if (attributes.isRegularFile) readBounded(marker, MAX_OWNER_BYTES) else null
-            bytes != null &&
-                bytes.size > OWNER_MAGIC.size &&
-                bytes.startsWith(OWNER_MAGIC) &&
-                bytes[OWNER_MAGIC.size] == VERSION &&
-                open(bytes, ownerAad())?.contentEquals(OWNER_PLAINTEXT) == true
-        } catch (e: IOException) {
-            logger.warn { "DM history owner marker could not be read (${e.javaClass.simpleName})" }
-            false
-        }
-
     private fun moveAside(path: Path): Boolean {
-        val base = path.fileName.toString() + ".unreadable"
-        for (slot in 0 until MAX_ASIDE_SLOTS) {
-            val aside = path.resolveSibling(if (slot == 0) base else "$base.$slot")
-            if (!Files.notExists(aside, LinkOption.NOFOLLOW_LINKS)) continue
-            return try {
-                Files.move(path, aside)
-                setAside.incrementAndGet()
-                true
-            } catch (e: IOException) {
-                logger.warn { "a DM history file could not be set aside (${e.javaClass.simpleName})" }
-                false
+        val moved =
+            AtRestFiles.moveAside(path) {
+                logger.warn { "a DM history file could not be set aside (${it.javaClass.simpleName})" }
             }
-        }
-        return false
+        if (moved) setAside.incrementAndGet()
+        return moved
     }
 
     private fun fileAad(tag: ByteArray): ByteArray = FILE_MAGIC + byteArrayOf(VERSION) + ownerHash + tag
 
-    private fun ownerAad(): ByteArray = OWNER_MAGIC + byteArrayOf(VERSION) + ownerHash
-
-    private fun sealWith(
-        magic: ByteArray,
-        aad: ByteArray,
-        plain: ByteArray,
-    ): ByteArray {
-        val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
-        val sealed = cipher(Cipher.ENCRYPT_MODE, nonce, aad).doFinal(plain)
-        return magic + byteArrayOf(VERSION) + nonce + sealed
-    }
-
-    /** The plaintext of [bytes], or `null` if it is too short or does not authenticate. */
-    private fun open(
-        bytes: ByteArray,
-        aad: ByteArray,
-    ): ByteArray? {
-        if (bytes.size < HEADER_BYTES + GCM_TAG_BYTES) return null
-        val nonce = bytes.copyOfRange(HEADER_BYTES - NONCE_BYTES, HEADER_BYTES)
-        return try {
-            cipher(Cipher.DECRYPT_MODE, nonce, aad).doFinal(bytes, HEADER_BYTES, bytes.size - HEADER_BYTES)
-        } catch (_: GeneralSecurityException) {
-            null
-        }
-    }
-
-    private fun cipher(
-        mode: Int,
-        nonce: ByteArray,
-        aad: ByteArray,
-    ): Cipher =
-        synchronized(keyLock) {
-            check(!keysZeroed) { "the store is closed" }
-            Cipher.getInstance("AES/GCM/NoPadding").also {
-                it.init(mode, SecretKeySpec(aeadKey, "AES"), GCMParameterSpec(GCM_TAG_BYTES * 8, nonce))
-                it.updateAAD(aad)
-            }
-        }
-
     private fun writeMarker() {
         ensureDirectory()
-        writeAtomically(directory.resolve(OWNER_FILE), sealWith(OWNER_MAGIC, ownerAad(), OWNER_PLAINTEXT))
+        ownerMarker.write(directory, "DM history")
         markerPresent = true
     }
 
-    private fun ensureDirectory() {
-        if (Files.exists(directory)) return
-        try {
-            Files.createDirectories(directory)
-        } catch (e: IOException) {
-            // no cause: its message would carry the path
-            throw IOException("DM history directory could not be created (${e.javaClass.simpleName})")
-        }
-        runCatching { Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------")) }
-    }
-
-    private fun writeAtomically(
-        file: Path,
-        content: ByteArray,
-    ) {
-        val tmp = file.resolveSibling(file.fileName.toString() + ".tmp")
-        try {
-            Files.deleteIfExists(tmp)
-            val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
-            val posix = "posix" in tmp.fileSystem.supportedFileAttributeViews()
-            val channel =
-                if (posix) {
-                    val ownerOnly = PosixFilePermissions.fromString("rw-------")
-                    FileChannel.open(tmp, options, PosixFilePermissions.asFileAttribute(ownerOnly))
-                } else {
-                    FileChannel.open(tmp, options)
-                }
-            channel.use {
-                val buffer = ByteBuffer.wrap(content)
-                while (buffer.hasRemaining()) it.write(buffer)
-                it.force(true)
-            }
-            try {
-                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
-            }
-            if (posix) {
-                runCatching { Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------")) }
-            }
-            // best effort: makes the rename itself durable where the platform allows opening a directory
-            runCatching {
-                FileChannel.open(file.toAbsolutePath().parent, StandardOpenOption.READ).use { it.force(true) }
-            }
-        } catch (e: IOException) {
-            runCatching { Files.deleteIfExists(tmp) }
-            // no cause: its message would carry the path
-            throw IOException("DM history file could not be written (${e.javaClass.simpleName})")
-        }
-    }
+    private fun ensureDirectory() = AtRestFiles.ensureOwnerOnlyDirectory(directory, "DM history")
 
     companion object {
         /**
@@ -769,15 +608,6 @@ class EncryptedFileDmHistoryStore(
             ScheduledThreadPoolExecutor(1) { task ->
                 Thread(task, "lapis-dm-history-writer").apply { isDaemon = true }
             }.apply { removeOnCancelPolicy = true }
-
-        private fun hkdf(
-            ikm: ByteArray,
-            info: ByteArray,
-        ): ByteArray {
-            val generator = HKDFBytesGenerator(SHA256Digest())
-            generator.init(HKDFParameters(ikm, ByteArray(0), info))
-            return ByteArray(KEY_BYTES).also { generator.generateBytes(it, 0, KEY_BYTES) }
-        }
 
         private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 

@@ -154,6 +154,10 @@ link:architecture.adoc[architecture.adoc].
 | The direct-message history of the browser node, sent entries included, survives a restart: one encrypted, authenticated file per conversation under `dm-history/`, written in batches after 5 seconds, with a write budget that delays conversations the node never wrote in when flooded. Accept decisions are not persisted. Stored messages are not protected by forward secrecy. Verified by tests only, on loopback
 | ✅ (tests only)
 
+| Unreleased (mail folders)
+| Inbox and sent folder of the browser node survive a restart: one encrypted, authenticated file per mail under `mail-inbox/` and `mail-sent/`, verified on load, with a separate write budget for the inbox. On by default in every mode (not yet confirmed by the user). Stored mail is not protected by forward secrecy. Verified by tests only, on loopback
+| ✅ (tests only)
+
 |===
 
 Known, deliberate gaps — not oversights, each documented at the point it was cut:

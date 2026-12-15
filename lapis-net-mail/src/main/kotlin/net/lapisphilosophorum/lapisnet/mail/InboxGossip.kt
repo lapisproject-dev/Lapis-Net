@@ -170,15 +170,18 @@ class InboxGossip private constructor(
          * Subscribes [localIdentity]'s own inbox topic on top of an already-[GossipPubSub.attach]-ed
          * [pubsub] and an already-[NabuStorage.attach]-ed [storage]. Subscribes immediately - see
          * [onGossipMessage] for the validator. [acceptance] is `null` by default - see
-         * [MailAcceptanceCheck]'s doc comment for what a non-null value opts into.
+         * [MailAcceptanceCheck]'s doc comment for what a non-null value opts into. [restore] fills the still empty
+         * index (e.g. [EncryptedFileMailFolderStore.openAndRestoreInbox]) and runs BEFORE the subscription.
          */
         fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
             localIdentity: Secp256k1PublicKey,
             acceptance: MailAcceptanceCheck? = null,
+            restore: ((InboxIndex) -> Unit)? = null,
         ): InboxGossip {
             val index = InboxIndex()
+            restore?.invoke(index)
             val topic = InboxTopics.forRecipient(localIdentity)
             // Read on every message (never captured as a value): see updateAcceptanceCheck.
             val acceptanceRef = AcceptanceRef(acceptance)
@@ -200,7 +203,12 @@ class InboxGossip private constructor(
             storage: NabuStorage,
             localIdentity: Secp256k1PublicKey,
             acceptance: MailAcceptanceCheck? = null,
-        ): InboxGossip = InboxGossip(pubsub, storage, localIdentity, InboxIndex(), null, AcceptanceRef(acceptance))
+            restore: ((InboxIndex) -> Unit)? = null,
+        ): InboxGossip {
+            val index = InboxIndex()
+            restore?.invoke(index)
+            return InboxGossip(pubsub, storage, localIdentity, index, null, AcceptanceRef(acceptance))
+        }
 
         /**
          * The GossipSub validator: decode -> addressing check -> signature -> CID binding -> dedup
@@ -318,8 +326,8 @@ class InboxGossip private constructor(
 
             if (!envelope.isAddressedTo(localIdentity)) {
                 logger.debug {
-                    "dropping envelope from $source on ${InboxTopics.forRecipient(localIdentity)} that is not " +
-                        "addressed to this identity - not persisting, not indexing, not re-propagating"
+                    "dropping envelope from $source that is not addressed to this identity - not persisting, " +
+                        "not indexing, not re-propagating"
                 }
                 return EnvelopeCheck.Failed("not addressed to this identity")
             }

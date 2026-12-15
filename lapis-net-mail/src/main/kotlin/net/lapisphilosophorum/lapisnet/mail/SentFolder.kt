@@ -22,7 +22,7 @@ package net.lapisphilosophorum.lapisnet.mail
  * for what this class actually needs to bound: its own in-memory footprint.
  */
 class SentFolder internal constructor(
-    private val maxTracked: Int = MAX_TRACKED_SENT_MESSAGES,
+    internal val maxTracked: Int = MAX_TRACKED_SENT_MESSAGES,
 ) {
     /** Public entry point - always uses [MAX_TRACKED_SENT_MESSAGES]. The internal constructor
      * above exists purely as a test seam, mirroring [InboxIndex]'s own constructor pattern. */
@@ -34,14 +34,39 @@ class SentFolder internal constructor(
      * reusing that package-internal type directly rather than duplicating it. */
     private val sentByContentId =
         object : LinkedHashMap<MailContentId, SentMessage>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MailContentId, SentMessage>): Boolean =
-                size > maxTracked
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MailContentId, SentMessage>): Boolean {
+                if (size <= maxTracked) return false
+                sink?.removed(eldest.key)
+                return true
+            }
         }
+
+    /** Guarded by this object's monitor. */
+    private var sink: MailFolderSink<SentMessage>? = null
+
+    @Synchronized
+    internal fun attachSink(sink: MailFolderSink<SentMessage>) {
+        check(this.sink == null) { "a sink is already attached" }
+        this.sink = sink
+    }
+
+    /** Fills this EMPTY folder with stored [messages], oldest first, without telling the sink. */
+    @Synchronized
+    internal fun restore(messages: List<SentMessage>) {
+        check(sentByContentId.isEmpty()) { "restore() needs an empty folder" }
+        messages.forEach(::track)
+    }
 
     /** Adds [sent] to this folder. Returns `true` iff it was newly added; `false` for a duplicate
      * (by envelope content id) - never throws. */
     @Synchronized
     fun add(sent: SentMessage): Boolean {
+        val added = track(sent)
+        if (added) sink?.added(sent)
+        return added
+    }
+
+    private fun track(sent: SentMessage): Boolean {
         val id = MailContentId(sent.envelope.contentId())
         if (sentByContentId.containsKey(id)) return false
         sentByContentId[id] = sent

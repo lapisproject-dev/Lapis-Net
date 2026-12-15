@@ -52,6 +52,7 @@ internal fun startWiredTestServer(
     postBodyProvideConfig: net.lapisphilosophorum.lapisnet.storage.BlockProvideConfig =
         net.lapisphilosophorum.lapisnet.storage
             .BlockProvideConfig(),
+    persistMailFolders: Boolean = true,
 ): BrowserServer =
     BrowserServer.start(
         identity = identity,
@@ -75,6 +76,7 @@ internal fun startWiredTestServer(
         karmaLookupOverride = karmaLookupOverride,
         anonymityLocator = anonymityLocator,
         postBodyProvideConfig = postBodyProvideConfig,
+        persistMailFolders = persistMailFolders,
     )
 
 /** A raw HTTP/1.1 exchange, because the JDK client forbids setting `Host`. Returns `(status, body)`. */

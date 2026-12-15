@@ -15,9 +15,9 @@ import net.lapisphilosophorum.lapisnet.mail.SentFolder
  * blobs are never offered, so the node never becomes a holder of other people's content; an unencrypted mail attachment
  * has no key, hence no fetch token, and is not offered either.
  *
- * Derived per request from data that exists anyway: no persisted state of its own. Sent direct messages (with their
- * attachment keys) come back after a restart with the persisted DM history; an attachment is still only served while
- * its encrypted blob is in this node's storage. At most [maxEntries] entries (newest
+ * Derived per request from data that exists anyway: no persisted state of its own. Sent direct messages and sent mails
+ * (with their attachment keys) come back after a restart with the persisted DM history and sent folder; an attachment
+ * is still only served while its encrypted blob is in this node's storage. At most [maxEntries] entries (newest
  * first per conversation, then the sent folder, newest first) are examined per lookup; an attachment older than that is
  * not found (an open bound, see docs/anonymity.adoc). The scan cost is limited by the server's request rate.
  */
