@@ -64,6 +64,9 @@ private val logger = KotlinLogging.logger {}
  * mail's `MessageEnvelope.replyTo`/`threadRoot`) - a flat, one-conversation-per-peer view is the
  * whole of the DM data model this wave, so there is nothing to build a thread view over.
  *
+ * **History.** `BrowserServer.start` keeps the [DmStore] on disk (encrypted, `dm-history/`), so conversations and
+ * sent entries come back after a restart, in anonymity mode too. Accept decisions do not: they are memory only.
+ *
  * **Acceptance gates (wired since V0.9.15).** `BrowserServer.start` hands ONE `DmAcceptanceCheck` instance to
  * both `MailboxGossip.attach` (offline pre-check, gossip and DHT path) and `DmSessionManager.attach` (post-decrypt
  * classification), built from the operator's `BrowserConfig`. With no gate configured (the default) everybody is

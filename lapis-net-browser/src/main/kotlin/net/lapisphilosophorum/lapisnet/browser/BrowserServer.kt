@@ -31,6 +31,7 @@ import net.lapisphilosophorum.lapisnet.directory.PrekeyBundleGossip
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptedContacts
 import net.lapisphilosophorum.lapisnet.dm.DmSessionManager
 import net.lapisphilosophorum.lapisnet.dm.DmStore
+import net.lapisphilosophorum.lapisnet.dm.EncryptedFileDmHistoryStore
 import net.lapisphilosophorum.lapisnet.dm.MailboxGossip
 import net.lapisphilosophorum.lapisnet.dm.MailboxPoller
 import net.lapisphilosophorum.lapisnet.dm.MailboxRedeliveryScheduler
@@ -135,6 +136,9 @@ private const val ONION_KEY_FILE = "onion-relay.onionkeys"
 /** Fix wave F7: the wrapper CIDs of the stored posts, so that the timeline survives a restart. */
 internal const val POST_INDEX_FILE = "post-index.manifest"
 
+/** The directory of the encrypted DM history inside the data directory. */
+internal const val DM_HISTORY_DIRECTORY = "dm-history"
+
 /** How long a self [PeerRecord]/prekey-bundle publish stays valid for. Since V0.9.15 [SelfRecordRepublisher]
  * re-publishes it (on address changes and well before this expires), so this is no longer the dialability limit of a
  * long-running session. */
@@ -224,6 +228,8 @@ class BrowserServer private constructor(
      * real passphrase was ever configured (headless, no console) - nothing to zero in that case. */
     private val dmPrekeyMasterPassphrase: CharArray?,
     private val dmStore: DmStore,
+    /** Keeps [dmStore] on disk (`dm-history/`); closed in [stop] after [dmSessionManager]. */
+    private val dmHistory: EncryptedFileDmHistoryStore,
     private val callManager: CallManager?,
     private val callMediaEngine: CallMediaEngine?,
     private val callEventHub: CallEventHub?,
@@ -396,6 +402,9 @@ class BrowserServer private constructor(
      * statement), and [LapisNode.stop]'s in the outer `finally` block, so a failure in any earlier
      * step never leaks the underlying host/socket.
      *
+     * The DM history writer ([dmHistory]) is closed right after [dmSessionManager], which writes the pending
+     * conversations; the `finally` block repeats it (idempotent) so that a throw in between cannot skip it.
+     *
      * **[karma] does not own an Electrum connection to tear down here.** [KarmaAnchorCache]'s
      * lazily-established Electrum connection (if any was ever made) is a separate, known, documented
      * resource-lifecycle gap for this wave - see [KarmaAnchorCache]'s doc comment.
@@ -428,6 +437,8 @@ class BrowserServer private constructor(
             // subscriptions/handles - exactly the failure mode this method's own doc comment
             // describes for httpEngine/node.stop().
             runCatching { dmSessionManager.stop() }
+            // HTTP and the DM manager are stopped, so nothing records any more: write what is still pending.
+            runCatching { dmHistory.close() }
             mailboxGossip?.stop()
             prekeyBundleGossip.stop()
             peerDirectory.stop()
@@ -443,6 +454,8 @@ class BrowserServer private constructor(
             // can occur (dmSessionManager/mailboxGossip/prekeyBundleGossip/peerDirectory are all
             // already stopped above) - see [dmPrekeyMasterPassphrase]'s own doc comment.
             dmPrekeyMasterPassphrase?.fill('\u0000')
+            // idempotent; a throw above must not skip the final write of the DM history
+            runCatching { dmHistory.close() }
             runCatching { node.stop() }
         }
     }
@@ -791,6 +804,14 @@ class BrowserServer private constructor(
                 // which would zero the master here too if passed directly.
                 val dmPassphrase = dmPrekeyMasterPassphrase?.copyOf() ?: insecureDefaultDmPassphrase()
                 val dmStore = DmStore()
+                // restored BEFORE the inbound listener is attached and before HTTP starts
+                val dmHistory =
+                    EncryptedFileDmHistoryStore.openAndRestore(
+                        dataDirectory.resolve(DM_HISTORY_DIRECTORY),
+                        identity,
+                        dmStore,
+                    )
+                cleanupOnFailure += { runCatching { dmHistory.close() } }
                 val dmSessionManager =
                     DmSessionManager.attach(
                         identity,
@@ -1318,6 +1339,7 @@ class BrowserServer private constructor(
                     prekeyStore,
                     dmPrekeyMasterPassphrase,
                     dmStore,
+                    dmHistory,
                     callManager,
                     callMediaEngine,
                     callEventHub,

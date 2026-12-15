@@ -13,9 +13,10 @@ import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
  * comment for why an existing ratchet session is deliberately NOT treated as evidence of
  * acceptance).
  *
- * **Explicit, deliberate scope cut: not persisted to disk**, mirroring [DmStore]'s own identical cut
- * - a process restart forgets every accept decision. See `docs/roadmap.adoc`'s V0.8.6 section for
- * this alongside [DmStore]'s.
+ * **Explicit, deliberate scope cut: not persisted to disk** - a process restart forgets every accept decision,
+ * although the conversation history of [DmStore] is persisted by [EncryptedFileDmHistoryStore]: a restored
+ * quarantined entry counts as quarantined again until the peer is accepted once more. See `docs/roadmap.adoc`'s
+ * V0.8.6 section.
  */
 class DmAcceptedContacts(
     private val maxTracked: Int = MAX_TRACKED_ACCEPTED_CONTACTS,

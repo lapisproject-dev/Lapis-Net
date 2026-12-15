@@ -429,7 +429,7 @@ scope cut, same reasoning as V0.8.4's `DmStore` history). The outer stream-proto
 `/lapis/dm/1.0.0` -> `/lapis/dm/1.1.0` — a deliberate, BREAKING change (the ratchet plaintext's own
 contract changes from a raw `ByteArray` to a framed `DmContent`), with no dual-listen and no
 heuristic byte-sniffing fallback. Consequence-free in practice: `lapis-net-dm` has never shipped
-outside this repo, so there is no external `/lapis/dm/1.0.0` deployment to remain compatible with.
+outside this repo, so there is no external `/lapis/dm/1.0.0` deployment to remain compatible with. (Historical note: the DM history is persisted since the unreleased history wave, see the end of this document; accept decisions are not.)
 
 | V0.8.7
 | 1:1 audio calls over WebRTC (new module `lapis-net-call`) — activates the `DmMessageType
@@ -902,7 +902,7 @@ here too, before AES-GCM decryption is ever attempted.
   THIRD at-rest encryption scheme (after `KeystoreFileFormat`/`PrekeyStoreFileFormat` and
   `DoubleRatchetSessionCodec`) has no spare review budget here. Durable `DoubleRatchetSession`
   persistence — a DIFFERENT concern, what makes a restart resume rather than re-handshake — IS
-  implemented, in `DmSessionManager`.
+  implemented, in `DmSessionManager`. _Historical note: the DM history is persisted encrypted since the unreleased history wave (see the end of this document); accept decisions are still memory only._
 * **Deliberate simplification versus a full cross-process `PrekeyStore`-grade sidecar file lock**
   for session persistence: atomic temp-file-then-`Files.move` writes, guarded by an in-process
   per-peer monitor only, no OS-level `FileChannel` lock. A single `LapisNode` process is this
@@ -1123,7 +1123,7 @@ crossroads. Consequence-free in practice: `lapis-net-dm` has never shipped outsi
   specific nonexistent routes; corrected in this revision.
 * **`DmStore`/`DmAcceptedContacts` persist nothing to disk** — the same explicit, deliberate scope
   cut V0.8.4's `DmStore` history already established, carried forward unchanged: a process restart
-  forgets conversation history and every accept decision.
+  forgets conversation history and every accept decision. _Historical note: the DM history is persisted encrypted since the unreleased history wave (see the end of this document); accept decisions are still memory only._
 * **The offline pre-check (`shouldFetch`) can never see the in-band first-contact deposit.**
   `DmFirstContactDeposit`/`DmDepositBinding`'s binding needs the X3DH ephemeral public key, which
   only exists inside the `X3DH_INITIAL` header — unreadable until AFTER the very AEAD decrypt
@@ -2417,3 +2417,11 @@ _Status: released in `v0.15.0`. No wire format change, no migration. Verified on
 ** The guard depends on the file modification time; copying or restoring a data directory can change it.
 ** A Karma vote replaced during a restore keeps its persistence reservation until the next start although its line is removed (present since waves R1 and R3; errs towards too little room).
 ** The restore stays synchronous (duration: see wave R1).
+
+== Wave — encrypted persistence of the direct-message history
+
+* *Status:* unreleased; no wire format change, no migration (a new file format v1 in a new directory); verified by tests and on loopback only; no external review.
+* *Done:* `DmStore` reports changes to a `DmHistorySink` and can be restored; `EncryptedFileDmHistoryStore` keeps one encrypted file per conversation under `dm-history/`; the browser node restores it before the first inbound message and writes the pending changes on stop. New cap: 4 MiB per conversation. Format, keys and behaviour: `architecture.adoc`, "Direct message history at rest".
+* *Decisions (defaults of the wave plan, not yet confirmed by the user):* the byte budget of 4 MiB; persisted in anonymity mode too; a flush interval of 5 seconds; `CHANGELOG.adoc` for unreleased changes; quarantined messages are persisted; files beyond the conversation cap are deleted, `.unreadable*` files are never cleaned up.
+* *Open:* accept decisions are still memory only; deleting or rolling back files is not detected; stored messages have no forward secrecy; `historyFor` and `peers` still change the LRU order (as before); the restore is synchronous.
+

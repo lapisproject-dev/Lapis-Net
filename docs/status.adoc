@@ -150,6 +150,10 @@ link:architecture.adoc[architecture.adoc].
 | The Veritas, LTR and Karma indexes survive a restart, through `veritas-grants.manifest`, `ltr-records.manifest` and `karma-votes.manifest`; the headless node (`lapis-net-cli`) restores its Veritas index too. On restore, LTR records older than 420 days and Karma votes older than 730 days (by their signed timestamp) are dropped from the index and the manifest, Veritas grants never expire; age is counted from the local clock or the newest entry plus 5 minutes, whichever is earlier; an expired Lightning record stays listed so its payment hash keeps being refused; expiry happens at start only. LTR records and Karma votes signed more than 24 hours ahead of the local clock are not restored (a Lightning record keeps its line); nothing is dropped this way when the local clock looks set back or most entries would be affected. Restoring full indexes was measured once on a development machine (about 6 to 9 s per index with 64,000 entries, about 35 s extrapolated for 64,000 Lightning records, an estimated minute for a node with all indexes full)
 | ✅
 
+| Unreleased (DM history)
+| The direct-message history of the browser node, sent entries included, survives a restart: one encrypted, authenticated file per conversation under `dm-history/`, written in batches after 5 seconds, with a write budget that delays conversations the node never wrote in when flooded. Accept decisions are not persisted. Stored messages are not protected by forward secrecy. Verified by tests only, on loopback
+| ✅ (tests only)
+
 |===
 
 Known, deliberate gaps — not oversights, each documented at the point it was cut:

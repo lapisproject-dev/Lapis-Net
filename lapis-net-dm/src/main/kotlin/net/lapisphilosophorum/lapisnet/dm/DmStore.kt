@@ -45,27 +45,71 @@ sealed class DmHistoryEntry {
 }
 
 /**
- * Bounded, per-peer, IN-MEMORY-ONLY conversation history. Bounded on TWO axes: history length per
- * peer ([DmStore.MAX_HISTORY_PER_PEER]) and the number of distinct peers tracked at all
+ * Receives change notifications from [DmStore]. Implementations are called while the store's monitor is
+ * held: they must not block, do I/O or take a lock that is ever held while calling into the store.
+ */
+interface DmHistorySink {
+    /** The history of [peer] changed. */
+    fun markDirty(peer: Secp256k1PublicKey)
+
+    /** [peer] was evicted: there is no history of it any more. */
+    fun markRemoved(peer: Secp256k1PublicKey)
+}
+
+/**
+ * Bounded, per-peer conversation history. Bounded on THREE axes: entries per peer
+ * ([DmStore.MAX_HISTORY_PER_PEER]), encoded bytes per peer ([DmStore.MAX_HISTORY_BYTES_PER_PEER], oldest
+ * entries go first, the newest one is always kept) and the number of distinct peers tracked at all
  * ([DmStore.MAX_TRACKED_PEERS], LRU-evicted) - see [historyByPeer]'s own doc comment for the latter.
  *
- * **Explicit, deliberate scope cut, not an oversight, carried forward unchanged into V0.8.6: this
- * class persists nothing to disk.** See the V0.8.4 history for the original reasoning (this wave's
- * highest-structural-risk-to-date carried no spare review budget for a third at-rest encryption
- * scheme). `docs/roadmap.adoc`'s V0.8.6 section restates this as an explicit scope cut once more,
- * rather than letting it quietly age into an assumption: conversation history and
- * [DmAcceptedContacts]' accept-decisions still do not survive a process restart.
+ * The class itself does no I/O. Persistence is optional: [attachSink] reports changes (the encrypted
+ * [EncryptedFileDmHistoryStore] is the sink of `lapis-net-browser`) and [restore] loads what was saved.
+ * [DmAcceptedContacts]' accept decisions are NOT persisted and do not survive a process restart.
+ *
+ * Historical note: from V0.8.4 up to v0.15.0 this class persisted nothing (a deliberate scope cut, because
+ * that wave had no review budget for a third at-rest encryption scheme).
  *
  * Not wired to [DmSessionManager] automatically - a caller populates it explicitly, e.g.
  * `dmSessionManager.addInboundListener { message -> dmStore.recordInbound(message) }` and its own
  * call to `dmStore.recordOutbound(...)` alongside every send.
  */
 class DmStore(
-    private val maxHistoryPerPeer: Int = MAX_HISTORY_PER_PEER,
-    private val maxTrackedPeers: Int = MAX_TRACKED_PEERS,
+    internal val maxHistoryPerPeer: Int = MAX_HISTORY_PER_PEER,
+    internal val maxTrackedPeers: Int = MAX_TRACKED_PEERS,
+    internal val maxHistoryBytesPerPeer: Long = MAX_HISTORY_BYTES_PER_PEER,
 ) {
-    /** Bounds history LENGTH per peer via [maxHistoryPerPeer] (below) - this bounds the NUMBER of
-     * distinct peers tracked, via LRU eviction once [maxTrackedPeers] is exceeded, mirroring
+    private class PeerHistory {
+        val entries = ArrayDeque<DmHistoryEntry>()
+        private val sizes = ArrayDeque<Long>()
+        var bytes = 0L
+            private set
+        private var outbound = 0
+
+        /** `true` iff this node itself has sent something in this conversation. */
+        val engaged: Boolean get() = outbound > 0
+
+        fun add(
+            entry: DmHistoryEntry,
+            maxEntries: Int,
+            maxBytes: Long,
+        ) {
+            val size = DmHistoryFileCodec.entrySize(entry.content).toLong()
+            entries.addLast(entry)
+            sizes.addLast(size)
+            bytes += size
+            if (entry is DmHistoryEntry.Outbound) outbound++
+            // the newest entry is always kept
+            while (entries.size > 1 && (entries.size > maxEntries || bytes > maxBytes)) {
+                if (entries.removeFirst() is DmHistoryEntry.Outbound) outbound--
+                bytes -= sizes.removeFirst()
+            }
+        }
+    }
+
+    private var evicted: Secp256k1PublicKey? = null
+
+    /** Bounds history per peer via [maxHistoryPerPeer] and [maxHistoryBytesPerPeer] - this bounds the NUMBER
+     * of distinct peers tracked, via LRU eviction once [maxTrackedPeers] is exceeded, mirroring
      * [DmSessionManager.liveSessionCache]'s identical access-ordered `removeEldestEntry` pattern.
      *
      * **Access-ordered - [peers] must NOT return this map's own iteration order.** A plain
@@ -74,11 +118,44 @@ class DmStore(
      * this map - so [peers] sorts explicitly by each peer's [lastEntryFor] epoch instead of trusting
      * map order (see [peers]' own doc comment). */
     private val historyByPeer =
-        object : LinkedHashMap<Secp256k1PublicKey, ArrayDeque<DmHistoryEntry>>(16, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<Secp256k1PublicKey, ArrayDeque<DmHistoryEntry>>,
-            ): Boolean = size > maxTrackedPeers
+        object : LinkedHashMap<Secp256k1PublicKey, PeerHistory>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Secp256k1PublicKey, PeerHistory>): Boolean {
+                if (size <= maxTrackedPeers) return false
+                evicted = eldest.key
+                return true
+            }
         }
+
+    /** The same histories as [historyByPeer], for reads that must not change the LRU order. */
+    private val untouched = HashMap<Secp256k1PublicKey, PeerHistory>()
+
+    @Volatile
+    private var sink: DmHistorySink? = null
+
+    /** Attaches the one change listener. */
+    @Synchronized
+    fun attachSink(sink: DmHistorySink) {
+        check(this.sink == null) { "a sink is already attached" }
+        this.sink = sink
+    }
+
+    /**
+     * Loads saved histories into an empty store, before anything is recorded. Each list is one peer's history,
+     * oldest first. The caps apply; the sink is not called. Peers are inserted least recently active first, so
+     * the LRU order matches activity.
+     */
+    @Synchronized
+    fun restore(histories: List<List<DmHistoryEntry>>) {
+        check(untouched.isEmpty()) { "restore() must run on an empty store" }
+        histories
+            .filter { it.isNotEmpty() }
+            .sortedBy { it.last().epochSecond }
+            .forEach { entries ->
+                val history = historyOf(entries.first().peer)
+                entries.forEach { history.add(it, maxHistoryPerPeer, maxHistoryBytesPerPeer) }
+                evicted = null
+            }
+    }
 
     @Synchronized
     fun recordInbound(message: DmInboundMessage) {
@@ -99,14 +176,42 @@ class DmStore(
     }
 
     private fun record(entry: DmHistoryEntry) {
-        val deque = historyByPeer.getOrPut(entry.peer) { ArrayDeque() }
-        deque.addLast(entry)
-        while (deque.size > maxHistoryPerPeer) deque.removeFirst()
+        val history = historyOf(entry.peer)
+        evicted?.let { sink?.markRemoved(it) }
+        evicted = null
+        history.add(entry, maxHistoryPerPeer, maxHistoryBytesPerPeer)
+        sink?.markDirty(entry.peer)
+    }
+
+    /** The history of [peer], created if missing; [evicted] then names the peer that had to go, if any. */
+    private fun historyOf(peer: Secp256k1PublicKey): PeerHistory {
+        historyByPeer[peer]?.let { return it }
+        val created = PeerHistory()
+        untouched[peer] = created
+        historyByPeer[peer] = created
+        evicted?.let { untouched.remove(it) }
+        return created
     }
 
     /** Oldest-first snapshot of the history recorded for [peer] so far. */
     @Synchronized
-    fun historyFor(peer: Secp256k1PublicKey): List<DmHistoryEntry> = historyByPeer[peer]?.toList() ?: emptyList()
+    fun historyFor(peer: Secp256k1PublicKey): List<DmHistoryEntry> =
+        historyByPeer[peer]?.entries?.toList() ?: emptyList()
+
+    /** [historyFor] without touching the LRU order; `null` if [peer] is not tracked. */
+    @Synchronized
+    internal fun snapshotWithoutTouch(peer: Secp256k1PublicKey): List<DmHistoryEntry>? =
+        untouched[peer]?.entries?.toList()
+
+    /** The encoded size and kind of [peer]'s history, without touching the LRU order; `null` if not tracked. */
+    @Synchronized
+    internal fun weightWithoutTouch(peer: Secp256k1PublicKey): ConversationWeight? =
+        untouched[peer]?.let { ConversationWeight(it.bytes, it.engaged) }
+
+    internal class ConversationWeight(
+        val bytes: Long,
+        val engaged: Boolean,
+    )
 
     /** Every peer with at least one history entry, sorted by [lastEntryFor]'s own
      * [DmHistoryEntry.epochSecond] DESCENDING (most recently active conversation first) -
@@ -115,16 +220,19 @@ class DmStore(
     @Synchronized
     fun peers(): List<Secp256k1PublicKey> =
         historyByPeer.keys
-            .sortedByDescending { peer -> historyByPeer[peer]?.lastOrNull()?.epochSecond ?: Long.MIN_VALUE }
+            .sortedByDescending { peer -> historyByPeer[peer]?.entries?.lastOrNull()?.epochSecond ?: Long.MIN_VALUE }
 
     /** The most recent entry recorded for [peer], or `null` if none exists. */
     @Synchronized
-    fun lastEntryFor(peer: Secp256k1PublicKey): DmHistoryEntry? = historyByPeer[peer]?.lastOrNull()
+    fun lastEntryFor(peer: Secp256k1PublicKey): DmHistoryEntry? = historyByPeer[peer]?.entries?.lastOrNull()
 
     companion object {
         /** Generous, provisional magnitude - not derived from pilot data, same framing as this
          * codebase's every other numeric cap. */
         const val MAX_HISTORY_PER_PEER = 500
+
+        /** Byte budget of one conversation, counted as encoded entry sizes. Provisional magnitude. */
+        const val MAX_HISTORY_BYTES_PER_PEER = 4L * 1024 * 1024
 
         /** Generous headroom, provisional magnitude - not derived from pilot data, same framing as
          * [MAX_HISTORY_PER_PEER] and every sibling numeric cap in this codebase (e.g.

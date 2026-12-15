@@ -45,6 +45,7 @@ and Farcaster have millions of users and mature client ecosystems; Lapis Net doe
 * *Post bodies in the DHT* (since `v0.13.0`, `--provide-post-bodies`, *on by default*): a browser node in normal mode
   announces the newest post bodies it holds, so the DHT peers near a post learn that this node holds it.
 * Since `v0.15.0` the Veritas, LTR and Karma data of a node survive a restart (verified on loopback only).
+* Unreleased: the direct-message history of a browser node survives a restart, encrypted on disk. This weakens forward secrecy for stored messages (see link:docs/architecture.adoc[docs/architecture.adoc]).
 * Since `v0.14.0` a received direct message with attachments can be forwarded in both modes, a received mail with attachments in anonymity mode only (the node fetches first, then sends once).
 * *On-chain payment claims are not checked against the chain*: LTR amounts backed by an on-chain proof (and Karma time
   anchors) can be made up at no cost. Do not treat them as evidence of spending.

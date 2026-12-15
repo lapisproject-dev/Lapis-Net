@@ -3,6 +3,20 @@ package net.lapisphilosophorum.lapisnet.dm
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
+import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+
+private class RecordingSink : DmHistorySink {
+    val dirty = mutableListOf<Secp256k1PublicKey>()
+    val removed = mutableListOf<Secp256k1PublicKey>()
+
+    override fun markDirty(peer: Secp256k1PublicKey) {
+        dirty += peer
+    }
+
+    override fun markRemoved(peer: Secp256k1PublicKey) {
+        removed += peer
+    }
+}
 
 class DmStoreTest :
     FunSpec({
@@ -84,5 +98,58 @@ class DmStoreTest :
             store.recordOutbound(peer, DmContent(body = "second"), DmDeliveryState.SENT, epochSecond = 2)
 
             (store.lastEntryFor(peer) as DmHistoryEntry.Outbound).content.body shouldBe "second"
+        }
+
+        test("restore applies the caps and does not call the sink") {
+            val peers = List(3) { Secp256k1KeyPair.generate().publicKey }
+            val histories =
+                peers.mapIndexed { p, peer ->
+                    (0 until 5).map {
+                        DmHistoryEntry.Inbound(peer, DmContent("m$it"), (10 * p + it).toLong())
+                    }
+                }
+            val store = DmStore(maxHistoryPerPeer = 3, maxTrackedPeers = 2)
+            val sink = RecordingSink()
+            store.attachSink(sink)
+
+            // handed over newest first: the insertion order must follow activity, not the list
+            store.restore(histories.reversed())
+
+            store.peers() shouldBe listOf(peers[2], peers[1])
+            store.historyFor(peers[2]).map { it.content.body } shouldBe listOf("m2", "m3", "m4")
+            sink.dirty shouldBe emptyList()
+            sink.removed shouldBe emptyList()
+        }
+
+        test("eviction reports exactly the evicted peer") {
+            val store = DmStore(maxTrackedPeers = 2)
+            val sink = RecordingSink()
+            store.attachSink(sink)
+            val (a, b, c) = List(3) { Secp256k1KeyPair.generate().publicKey }
+            listOf(a, b, c).forEach { store.recordOutbound(it, DmContent("m"), DmDeliveryState.SENT) }
+
+            sink.removed shouldBe listOf(a)
+            sink.dirty shouldBe listOf(a, b, c)
+        }
+
+        test("snapshotWithoutTouch does not change the LRU order") {
+            val store = DmStore(maxTrackedPeers = 2)
+            val (a, b, c) = List(3) { Secp256k1KeyPair.generate().publicKey }
+            store.recordOutbound(a, DmContent("m"), DmDeliveryState.SENT)
+            store.recordOutbound(b, DmContent("m"), DmDeliveryState.SENT)
+
+            store.snapshotWithoutTouch(a)?.size shouldBe 1
+            store.recordOutbound(c, DmContent("m"), DmDeliveryState.SENT)
+
+            store.snapshotWithoutTouch(a) shouldBe null
+            store.snapshotWithoutTouch(b)?.size shouldBe 1
+        }
+
+        test("the byte budget evicts oldest first and always keeps the newest entry") {
+            val store = DmStore(maxHistoryBytesPerPeer = 1)
+            val peer = Secp256k1KeyPair.generate().publicKey
+            repeat(3) { store.recordOutbound(peer, DmContent("m$it"), DmDeliveryState.SENT) }
+
+            store.historyFor(peer).map { it.content.body } shouldBe listOf("m2")
         }
     })

@@ -1,0 +1,25 @@
+= Changelog
+
+Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
+
+== Unreleased
+
+=== Added
+
+* The direct-message history of the browser node, sent entries included, survives a restart: one encrypted and
+  authenticated file per conversation under `dm-history/` in the data directory. No wire format change, no
+  migration (older versions kept nothing on disk and ignore the directory). Verified by tests and on loopback only.
+* Rewrites of the history files are limited in bytes per second, with a separate and smaller budget for
+  conversations the node never sent anything in, so that a flood of small messages from free identities cannot
+  saturate the disk. Under such a flood those conversations are saved later than after 5 seconds.
+* A conversation is now also bounded by size: at most 4 MiB of encoded entries (next to the 500 entries), the
+  oldest entries go first, in memory and on disk.
+
+=== Security
+
+* *Messages on disk weaken forward secrecy.* Whoever obtains the disk and the identity key (stored next to the
+  history, encrypted only if a keystore passphrase is set) can read the stored conversations, including
+  attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not
+  this file. Quarantined messages from strangers are stored too. This applies in anonymity mode as well.
+* Accept decisions are still not persisted.
+* Deleting a file or restoring an old copy of it is not detected. No external review has taken place.

@@ -12,11 +12,9 @@ data class CallLogEntry(
 )
 
 /**
- * A bounded, in-memory-only call history - exactly `DmStore`'s own "nothing persisted to disk"
- * discipline (see that class's own doc comment), applied to calls: a call log is at least as
- * sensitive as a message history (it reveals WHO this node talks to and WHEN, even with no content),
- * so this wave makes the same deliberate choice `DmStore` already made for DM history rather than
- * introducing a new persistence surface this wave's own security review would then need to cover.
+ * A bounded, in-memory-only call history: a call log is at least as sensitive as a message history (it
+ * reveals WHO this node talks to and WHEN, even with no content), so nothing is persisted to disk. (The DM
+ * history, which made the same choice when this class was written, is persisted encrypted since then.)
  *
  * FIFO-capped at [maxEntries] - oldest entry evicted first once the cap is reached, same "generous
  * headroom, provisional magnitude" framing as every other bounded structure in this codebase.

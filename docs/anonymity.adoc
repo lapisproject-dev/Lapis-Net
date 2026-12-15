@@ -1907,7 +1907,7 @@ Any other failure, and a lost answer, is shown by the page as "may still be forw
 
 === Honest limits of wave Q21-DF
 
-* The DM store is in memory only: after a restart the answer is `forward-source-not-found`.
+* The DM history is persisted encrypted since the unreleased history wave, in anonymity mode too (see `architecture.adoc`, "Direct message history at rest"), so a source can still be forwarded after a restart. Accept decisions are not persisted: a restored quarantined source needs "Accept" again. Up to `v0.15.0` the history was in memory only.
 * The source is identified by a time stamp in seconds (plus the CIDs): two messages of the same second without a distinguishing attachment cannot be forwarded.
 * A failure after sealing leaves unreferenced blobs behind.
 * "Stop waiting" and the client timeout end only the waiting of the page; the node may still forward.
