@@ -10,7 +10,7 @@ Feature and fix release containing five waves (V0.9.16 to V0.9.20): a production
 
 * The mail acceptance check is installed in the browser node. The gossip validator and the DHT fetcher use the same check, so there is no bypass through the DHT.
 * Options: `--mail-veritas-gate`, `--mail-karma-min-score`, `--mail-min-deposit-msat` (environment `LAPISNET_MAIL_*`, file keys `mailAcceptance.*`). **All gates are off by default.** Accepted contacts are always let through; so is every recipient of an outgoing mail.
-* Blocked mail is discarded without a reply and without quarantine, so a legitimate first contact is lost while a gate is on. The accepted-contacts list is in memory only: after a restart, active gates also block known correspondents until they are marked again. _Note: accepted contacts are persisted encrypted since the unreleased accepted-contacts wave._ `--mail-min-deposit-msat` has no effect yet because there is no deposit transport.
+* Blocked mail is discarded without a reply and without quarantine, so a legitimate first contact is lost while a gate is on. The accepted-contacts list is in memory only: after a restart, active gates also block known correspondents until they are marked again. _Note: accepted contacts are persisted encrypted since `v0.16.0`._ `--mail-min-deposit-msat` has no effect yet because there is no deposit transport.
 
 **Throttled Madli observer weight (V0.9.18).**
 
@@ -36,5 +36,5 @@ Feature and fix release containing five waves (V0.9.16 to V0.9.20): a production
 * The role registry of hole punching can be blocked for an address by a hostile peer (four foreign entries); the honest punch then fails.
 * DHT lookups reveal to the peers that are asked who is looking for whom, until traffic anonymisation exists (section 11 of docs/architecture.adoc). The DHT fallback is **on by default**; switch it off with `--dht-fallback=false`.
 * The acceptance gates for DM, calls and mail are off by default; the Lightning deposit has no transport.
-* The accepted-contacts set, the outbox and the relay usage ledger are held in memory only. _Note: accepted contacts are persisted encrypted since the unreleased accepted-contacts wave._
+* The accepted-contacts set, the outbox and the relay usage ledger are held in memory only. _Note: accepted contacts are persisted encrypted since `v0.16.0`._
 * The downloads are not signed. The new waves had only the pipeline's own AI-assisted review and security loops, no independent professional audit.

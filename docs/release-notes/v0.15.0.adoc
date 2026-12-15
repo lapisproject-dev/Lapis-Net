@@ -12,7 +12,7 @@ Release about restart persistence of the scoring data. A node no longer loses it
 
 * **On-chain payment claims are not checked against the chain.** This is not new, but it was not stated in the README: LTR amounts backed by an on-chain proof, and Karma time anchors, can be made up at no cost. Do not treat them as evidence of spending.
 * The restore runs synchronously at start. With full indexes (up to 64,000 entries each) a node may start about a minute later (an estimate from one measurement on a development machine).
-* Entries beyond the persistence limit that were only held in memory are still lost on restart. Direct message history, the sent folder, accepted contacts and the mail inbox are still held in memory only. _Note: the DM history, the mail folders and the accepted contacts are persisted encrypted since the unreleased waves after this release._
+* Entries beyond the persistence limit that were only held in memory are still lost on restart. Direct message history, the sent folder, accepted contacts and the mail inbox are still held in memory only. _Note: the DM history, the mail folders and the accepted contacts are persisted encrypted since `v0.16.0`._
 * Someone who fills more than half of a manifest with future-dated entries switches the 24-hour rule off for that index.
 * Rollback: `v0.14.0` has no code that reads the three new files (not tested).
 * The anonymity mode is unchanged: experimental, incomplete, off by default, not for real anonymity.

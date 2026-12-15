@@ -3706,7 +3706,7 @@ cross-path `recentlyDeliveredDedupKeys` pre-check `processInboundDmEnvelope` run
   `PeerRecord`'s addresses.)*
 * **No offline/mailbox redelivery in THIS wave (V0.8.4)** — V0.8.5's job, since landed; see
   `DmDedupKey` above and the "DM stream protocol (V0.8.5)" section below.
-* **`DmStore` (conversation history) is in-memory-only** — see below.
+* **`DmStore` (conversation history) is in-memory-only** — see below. _(Historical note: since `v0.16.0` the history is persisted encrypted by `EncryptedFileDmHistoryStore` in the browser node, see "Direct message history at rest".)_
 * **Deliberate sidecar-lock simplification** for session persistence — see above.
 * **No multi-device / no session migration** (inherited from `DoubleRatchetSession`).
 * **No session registry beyond what V0.8.3 already documents as partial.**
@@ -4466,7 +4466,7 @@ funnel through) calls `DmAcceptedContacts.accept` on every outbound send once co
 `DmPolicyAuthorityTest`'s "(c)" case proves this end to end: a stranger's first, gate-failing message
 arrives quarantined; once the local node replies to them, their SECOND message arrives unquarantined
 — the reachable version of the escape path `DmAcceptancePolicy.decide`'s design depends on. In-memory
-only up to `v0.15.0`; since the unreleased accepted-contacts wave the set is persisted (see "Accepted contacts at rest" below).
+only up to `v0.15.0`; since `v0.16.0` the set is persisted (see "Accepted contacts at rest" below).
 
 **`sendCallSignal`'s `marksAcceptance` parameter — SECURITY (round-11 review finding, 2026-09-03;
 tightened round-12, 2026-09-03).**
@@ -4564,12 +4564,12 @@ populates it explicitly (e.g. `dmSessionManager.addInboundListener { message -> 
 (a browser UI rendering a conversation list) that does not exist in this repo yet — nothing in
 `lapis-net-dm` itself produces `UNDELIVERED`, since `send`/`sendAuto` currently either succeed or
 throw. Persists nothing to disk — the same explicit, deliberate scope cut V0.8.4's `DmStore` history
-already established, carried forward unchanged.
+already established, carried forward unchanged. _(Historical note: since `v0.16.0` the history is persisted encrypted by `EncryptedFileDmHistoryStore` in the browser node, see "Direct message history at rest".)_
 
 === Explicit, deliberate scope cuts for this wave
 
 * **No `lapis-net-browser` wiring at all** — see this section's opening paragraph.
-* **`DmStore`/`DmAcceptedContacts` persist nothing to disk** — unchanged scope cut from V0.8.4.
+* **`DmStore`/`DmAcceptedContacts` persist nothing to disk** — unchanged scope cut from V0.8.4. _(Historical note: both are persisted encrypted in the browser node since `v0.16.0`; `DmStore` itself still does no I/O.)_
 * **The offline pre-check can never see the in-band first-contact deposit** — see "Two acceptance
   gates" above.
 * **Unbounded attachment fetch, inherited from `NabuStorage`** — see `DmAttachmentFetcher`'s own
@@ -4772,8 +4772,8 @@ outbound send in `CallManager` runs on the media thread, never inline from a sig
   is a remote control, not a browser-native WebRTC call) is a named follow-up, not an open question.
 * **`maxConcurrentCalls = 1` by default** — no call waiting, no hold. A second inbound `INVITE` while
   one call is active is answered `REJECT(BUSY)`; the ongoing call is untouched.
-* **Call history (`CallLog`) is in-memory-only** — mirrors `DmStore`'s own "nothing persisted to disk"
-  discipline; a call log is at least as sensitive as a message history.
+* **Call history (`CallLog`) is in-memory-only** — a call log is at least as sensitive as a message history.
+  It still is; the DM history, which made the same choice at the time, is persisted encrypted since `v0.16.0`.
 
 == Call remote control (V0.8.7b)
 
@@ -5920,8 +5920,9 @@ replaces it for both paths atomically, so a refresh cannot leave one path on an 
   are switched on. The mail check is built before `InboxGossip.attach`, so there is no window without a filter.
 * Order in `MailAcceptancePolicy.shouldAccept`: empty gates, accepted contact, deposit, gates (OR). The contact is the
   signature-verified `envelope.sender` and comes from the same `DmAcceptedContacts` as the DM side; an accepted DM
-  contact and every recipient of an outgoing mail (`POST /api/mail`) are accepted. The list is in memory only, so
-  after a restart active gates also block known correspondents until they are marked again.
+  contact and every recipient of an outgoing mail (`POST /api/mail`) are accepted. Up to `v0.15.0` the list was in memory
+  only, so after a restart active gates also blocked known correspondents until they were marked again; since `v0.16.0`
+  it is persisted encrypted (see "Accepted contacts at rest").
 * A rejected mail is discarded without a reply and without quarantine (gossip: `ValidationResult.Invalid`, DHT: the
   pointer is marked resolved, no body download). A local counter per reason (`MailBlockCounter`, in memory,
   no sender, no key) counts blocked deliveries, not distinct mails: the same mail arriving by gossip and by the DHT
@@ -6079,7 +6080,7 @@ _Status: implemented, released in `v0.13.0`; design Q21-A to Q21-I confirmed by 
 * `lapis-net-browser`: `BrowserOutboundAttachmentSource` (own outbound DM and sent-folder attachments with a key, newest 10,000 entries, nothing persisted), `AnonymousAttachmentFetcher` (local stores, then the client, then one MAILBOX lookup through `NabuStorage.getThroughRemote` for blobs up to 131,066 bytes; two at once; on `Dispatchers.IO`; verified blobs stored with `putUnserved`). `BrowserServer` creates server, client and fetcher only in anonymity mode, after the runtime, registered with the supervisor ahead of the mail and DM parts; in normal mode none of it exists. `DmApi`/`MailApi` use the fetcher only in anonymity mode; the normal-mode branches are unchanged.
 * Details, limits, leaks and honest limits: `anonymity.adoc`, section "Attachments over circuits".
 
-== Direct message history at rest (unreleased)
+== Direct message history at rest (since `v0.16.0`)
 
 `DmStore` stays the in-memory history and does no I/O; it reports changes to a `DmHistorySink`. `EncryptedFileDmHistoryStore` (`lapis-net-dm`) is that sink in the browser node. It is restored into the store before the inbound listener is attached and before HTTP starts.
 
@@ -6102,7 +6103,7 @@ entry     = kind(1) | epochSecond(i64) | flags(1) | deliveryState(1) | route(1) 
 
 === Behaviour
 
-* *Writes* are batched on one daemon thread, 5 seconds after the first change, state based (a flush writes what the store holds then, or deletes the file of an evicted conversation), atomic (temporary file `0600`, fsync, atomic move). A failed write is retried with a delay that doubles up to 5 minutes. A clean stop writes what is pending, conversations with own messages first.
+* *Writes* are batched on one daemon thread, 5 seconds after the first change, state based (a flush writes what the store holds then, or deletes the file of an evicted conversation), atomic (temporary file `0600`, fsync, atomic move). A failed write is retried with a delay that doubles up to 5 minutes. A clean stop writes what is pending, conversations with own messages first, within a 10-second limit (see the budget below for what can stay unwritten).
 * *Write budget:* every change rewrites the whole file, and sender identities cost nothing, so rewrites are limited (`DmHistoryWriteBudget`). Conversations with at least one own (outbound) entry: 2 MiB/s, burst 64 MiB. All others together: 256 KiB/s, burst 16 MiB. A write counts at least 16 KiB. Each budget may be overdrawn by one file. What exceeds a budget stays pending and is written in the order it became dirty. Under a flood the conversations without own messages (quarantined ones included) can therefore lose far more than 5 seconds on a crash, and a clean stop may not finish writing them within its 10 second timeout.
 * *Unreadable files are never overwritten.* A damaged file (wrong magic, too long, failed authentication, invalid structure) is renamed to `.unreadable*`; a file of a newer format, a symlink or a directory is left in place and that conversation is kept in memory only. If `owner.bin` can not be decrypted (another identity), the directory is left alone completely.
 * *Caps:* 500 entries and 4 MiB of encoded entries per conversation, 4096 conversations (least recently used evicted, its file deleted). If there are more valid files than the cap, the most recently active ones are kept and the others deleted. The number of conversation files read by the directory scan (files set aside do not count, a warning is logged if the limit is hit) and the size of each file read are bounded.
@@ -6111,9 +6112,9 @@ entry     = kind(1) | epochSecond(i64) | flags(1) | deliveryState(1) | route(1) 
 
 *Messages on disk weaken forward secrecy:* anyone who obtains the disk and the identity key (stored next to it, encrypted only if a keystore passphrase is set) can read the stored history, including attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not this file. Quarantined messages from strangers are persisted too. The number of files reveals the number of conversations. Accept decisions are persisted separately (see "Accepted contacts at rest" below). Deleting or restoring an old file is not detected. No external review has taken place.
 
-The file primitives used here (key derivation, AES-GCM header, name tags, atomic owner-only writes, move-aside, owner marker, write budget) live in `net.lapisphilosophorum.lapisnet.storage.atrest` (`lapis-net-storage`) and are shared with the mail folders below; the DM format is unchanged and pinned by a golden test.
+The file primitives used here (key derivation, AES-GCM header, name tags, atomic owner-only writes, move-aside, owner marker, write budget) live in `net.lapisphilosophorum.lapisnet.storage.atrest` (`lapis-net-storage`) and are shared with the mail folders and the accepted contacts below; the DM format is unchanged and pinned by a golden test.
 
-== Mail inbox and sent folder at rest (unreleased)
+== Mail inbox and sent folder at rest (since `v0.16.0`)
 
 `InboxIndex` and `SentFolder` (`lapis-net-mail`) stay the in-memory folders and do no I/O; they report additions and evictions to an internal sink. `EncryptedFileMailFolderStore` is that sink, one instance per folder, in the browser node. The headless node (`lapis-net-cli`) uses neither folder and persists nothing.
 
@@ -6144,7 +6145,7 @@ The inbox is restored inside `InboxGossip.attach` / `attachAnonymous`, *before* 
 
 === Behaviour
 
-* *Writes* are batched on one daemon thread per folder, 5 seconds after the first change; deletions of evicted mail first, then new files in the order of arrival; atomic. A failed write is retried with a delay that doubles up to 5 minutes. A clean stop writes everything pending within 10 seconds, the sent folder first; it happens after the supervisor, HTTP and the subscription have stopped.
+* *Writes* are batched on one daemon thread per folder, 5 seconds after the first change; deletions of evicted mail first, then new files in the order of arrival; atomic. A failed write is retried with a delay that doubles up to 5 minutes. A clean stop tries to write everything pending within a 10-second limit per folder, the sent folder first (under a flood the inbox may stay incomplete; a warning is logged); it happens after the supervisor, HTTP and the subscription have stopped.
 * *Write budget* (`MailWriteBudget`): inbox 256 KiB/s, burst 16 MiB; sent folder 2 MiB/s, burst 64 MiB; a write counts at least 16 KiB. A mail evicted before it was written is never written. Under a flood the inbox can lose considerably more than 5 seconds on a crash.
 * *Unreadable files are never overwritten:* damaged or failing verification, renamed to `.unreadable*`; a newer format, a symlink or a directory stays. A directory whose `owner.bin` belongs to another identity is not touched.
 * *Caps:* the caps of the folders (8000 mails each). If there are more valid files, those with the highest `seq` are kept and the others deleted. Directory scan and file size are bounded.
@@ -6152,7 +6153,7 @@ The inbox is restored inside `InboxGossip.attach` / `attachAnonymous`, *before* 
 
 *Limits:* with the default (accept-all) gates, mail from free identities pushes older mail out of the 8000-entry inbox by FIFO; that was already so in memory and is now permanent. It cannot push out sent mail or DM history (own directories, caps and budgets). Stored mail has no forward secrecy: anyone with the disk and the identity key can read it. Deleting a file or restoring an old one is not detected. No external review has taken place.
 
-== Accepted contacts at rest (unreleased)
+== Accepted contacts at rest (since `v0.16.0`)
 
 `DmAcceptedContacts` stays the bounded in-memory LRU set (4096 peers) and does no I/O; it reports additions, removals and evictions to a sink and counts changes (`structural`: set changed, `order`: recency changed). `EncryptedFileDmAcceptedContactsStore` is that sink, in the browser node. The headless node (`lapis-net-cli`) persists nothing.
 
@@ -6181,15 +6182,15 @@ The whole set is one file of at most about 135 KiB. The key domain, the magics a
 === Behaviour
 
 * *Writes* run on one daemon thread: an addition 5 seconds after the first change, a removal after 200 ms, state based and atomic (temporary file `0600`, fsync, atomic move). A failed write is retried with a delay that doubles up to 5 minutes.
-* *Never empty over the unknown:* an empty set is only written over a file this instance has read or written; a file that appears while running is examined first and moved aside if it is not ours.
+* *Never empty over the unknown:* an empty set is only written over a file this instance has read or written; a file that appears while running is examined first: a damaged one, or any copy this instance did not read, is moved aside; one of another format version stops all writes for this run.
 * *Order:* a change of the recency order alone (a lookup hit, accepting a known peer) causes no write; it is saved with the next change and by the final flush on stop.
 * *Budget:* 64 KiB/s, burst 1 MiB, each write counts at least 16 KiB; what exceeds it stays pending. These values are provisional.
 * *No locks held:* the sink is called without the set's monitor, from the caller's thread (possibly under the per-peer lock of `DmSessionManager`), and only schedules work.
-* *Stop:* the store is closed after HTTP, the call manager, the DM manager and the mail inbox have stopped, so no later `accept` is lost.
+* *Stop:* the store is closed after HTTP, the call manager, the DM manager and the mail inbox have stopped, so no later `accept` is lost; the final write has a 10-second limit.
 
 === Security
 
-A restored contact bypasses the DM and mail acceptance gates. Therefore everything that is not this node's own authenticated file counts as zero contacts, and the DM history is never used as a source. Only local decisions add contacts (the accept route, an own outbound DM, an own sent mail); a remote peer can neither add nor push out an accepted contact through lookups.
+A restored contact bypasses the DM and mail acceptance gates. Therefore everything that is not this node's own authenticated file counts as zero contacts, and the DM history is never used as a source. Only local decisions add contacts (the accept route, an own outbound DM or call signal, an own sent mail); a remote peer can neither add nor push out an accepted contact through lookups.
 
 *Limits:* deleting the file or restoring an old own copy is not detected (there is no trusted monotonic anchor), so removed contacts come back with a restored backup. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. Whoever holds the disk and the identity key can read and forge the file. Explicit and implicit (sent-to) acceptance share one LRU. No external review has taken place.
 

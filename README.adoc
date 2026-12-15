@@ -28,7 +28,7 @@ requirements.
 
 == Status
 
-Lapis Net is a *working prototype*. The current release is *v0.15.0*. There is no public network
+Lapis Net is a *working prototype*. The current release is *v0.16.0*. There is no public network
 yet, hardly any users, and connecting two real nodes is still a manual step. Nostr, Mastodon, Bluesky
 and Farcaster have millions of users and mature client ecosystems; Lapis Net does not.
 
@@ -45,8 +45,12 @@ and Farcaster have millions of users and mature client ecosystems; Lapis Net doe
 * *Post bodies in the DHT* (since `v0.13.0`, `--provide-post-bodies`, *on by default*): a browser node in normal mode
   announces the newest post bodies it holds, so the DHT peers near a post learn that this node holds it.
 * Since `v0.15.0` the Veritas, LTR and Karma data of a node survive a restart (verified on loopback only).
-* Unreleased: the direct-message history of a browser node survives a restart, encrypted on disk. This weakens forward secrecy for stored messages (see link:docs/architecture.adoc[docs/architecture.adoc]).
-* Unreleased: mail inbox and sent folder of a browser node survive a restart, encrypted on disk; the same forward-secrecy caveat applies.
+* Since `v0.16.0` the direct-message history, the mail inbox, the sent folder and the accepted contacts of a browser node
+  survive a restart, stored encrypted in the data directory in every mode, anonymity mode included, with no switch to
+  turn it off (verified by automated tests on loopback only; *no external security review*). The key is derived from the
+  identity key, which lies under the same `$LAPISNET_HOME` (`identity/`, next to the data directory `browser-storage/`) and is encrypted only if a keystore passphrase is set. Stored messages
+  are *not protected by forward secrecy*, and deleting or rolling back the files is not detected (see
+  link:docs/architecture.adoc[docs/architecture.adoc]). The call history is still held in memory only.
 * Since `v0.14.0` a received direct message with attachments can be forwarded in both modes, a received mail with attachments in anonymity mode only (the node fetches first, then sends once).
 * *On-chain payment claims are not checked against the chain*: LTR amounts backed by an on-chain proof (and Karma time
   anchors) can be made up at no cost. Do not treat them as evidence of spending.
@@ -94,7 +98,7 @@ port restriction are described in link:docs/running.adoc#_building_and_running_f
 == Download
 
 Releases are listed at https://github.com/lapisproject-dev/Lapis-Net/releases. `v0.10.1` is the first release built by the release pipeline, whose publish step was tested only against local stand-ins before that run, not against GitHub itself. Starting with
-`v0.10.1` (the current release is `v0.15.0`), a release is published together with `lapis-net-browser-<version>.zip`,
+`v0.10.1` (the current release is `v0.16.0`), a release is published together with `lapis-net-browser-<version>.zip`,
 `lapis-net-cli-<version>.zip` and `SHA256SUMS`. Releases before that, including `v0.10.0`, have no
 downloadable files: check the release's asset list, and build from source (see <<Building>>) if none
 are attached.

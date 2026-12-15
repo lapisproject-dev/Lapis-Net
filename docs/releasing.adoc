@@ -51,7 +51,9 @@ foreign process. Only `ubuntu-latest` is tested.
 == Release checklist
 
 . **Release map.** Add the row to the table in `docs/roadmap.adoc` ("Releases and version
-  numbers"). There is no separate `CHANGELOG`; that table plus the release notes are the history.
+  numbers"). That table plus the release notes are the history. `CHANGELOG.adoc` only collects changes
+  that are not released yet: at a release its "Unreleased" section is moved into the release notes and
+  left empty, and its first line names the new release.
 . **Release notes.** Write `docs/release-notes/vX.Y.Z.adoc`. The workflow refuses to create a release
   without it. The file is AsciiDoc (the documentation format of this repository), but GitHub shows
   release text as Markdown, so only the common subset is allowed: paragraphs, `*` lists,
