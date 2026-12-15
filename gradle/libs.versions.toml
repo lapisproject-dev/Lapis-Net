@@ -32,6 +32,9 @@ bouncycastle = "1.87"
 # 2026-11-27: bumped 1.3.5 -> 1.4.0-RELEASE (the only API change here was GossipParamsBuilder.maxSubscriptions
 # being renamed maxSubscriptionsPerRpc). nabu v0.8.0 (built against 1.3.5) is verified at runtime by the
 # storage/DHT/gossip tests; nabu v0.8.1 still does not build on JitPack. Netty follows the 1.4.0 resolution.
+# 2026-12-15: 1.4.1-RELEASE checked; SingleOutboundStreamPerPeer and Gossip are unchanged, PR 572 is still open; not bumped.
+# GossipPubSub carries an interim workaround (see its KDoc) to remove when PR 572 ships. 1.4.1 also moved the stream
+# teardown of P2PService(SemiDuplex), which the workaround overrides: re-verify it before bumping.
 jvm-libp2p = "1.4.0-RELEASE"
 # Netty's protobuf codec. jvm-libp2p already pulls this in, but only at *runtime* scope, so the
 # classes are present when the process runs and absent when this project compiles. That is fine for

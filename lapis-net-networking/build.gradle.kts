@@ -38,7 +38,7 @@ dependencies {
 //                                       diag.log (thread dumps on failures, per-spec thread/CPU/heap)
 //   -PlapisDiag=files                   only gc.log and diag.log; Logback stays at its default, so the
 //                                       timing is that of a normal build
-//   -PlapisLogConfig=logback-quiet.xml  swap Logback's default (everything at DEBUG on stdout) for a
+//   -PlapisLogConfig=logback-quiet.xml  swap the default test configuration (logback-test.xml: DEBUG on stdout, two noisy jvm-libp2p loggers at INFO) for a
 //                                       configuration from src/test/resources - for A/B runs
 // Without either property nothing here changes the test JVM.
 tasks.withType<Test>().configureEach {

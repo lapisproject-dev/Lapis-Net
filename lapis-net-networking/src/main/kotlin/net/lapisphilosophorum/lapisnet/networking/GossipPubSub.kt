@@ -3,15 +3,15 @@ package net.lapisphilosophorum.lapisnet.networking
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.libp2p.core.PeerId
 import io.libp2p.core.pubsub.MessageApi
+import io.libp2p.core.pubsub.PubsubApi
 import io.libp2p.core.pubsub.PubsubPublisherApi
 import io.libp2p.core.pubsub.PubsubSubscription
 import io.libp2p.core.pubsub.Topic
 import io.libp2p.core.pubsub.ValidationResult
 import io.libp2p.pubsub.NoPeersForOutboundMessageException
-import io.libp2p.pubsub.gossip.Gossip
+import io.libp2p.pubsub.PubsubApiImpl
 import io.libp2p.pubsub.gossip.GossipParams
 import io.libp2p.pubsub.gossip.builders.GossipParamsBuilder
-import io.libp2p.pubsub.gossip.builders.GossipRouterBuilder
 import io.netty.buffer.ByteBufUtil
 import io.netty.buffer.Unpooled
 import java.time.Duration
@@ -92,14 +92,24 @@ open class GossipPubSubException(
  * and [ByteArray] in/out, no Veritas-specific structure lives here - that lands in
  * `lapis-net-trust`'s `VeritasGossip` (V0.1.7), built on top of this.
  *
- * Unlike `NabuStorage`'s `Bitswap`/`Kademlia` wiring, [io.libp2p.pubsub.gossip.Gossip] does
+ * **Interim workaround for jvm-libp2p 1.4.0/1.4.1.** The library's `SingleOutboundStreamPerPeer` reopens the outbound
+ * stream from `closeFuture()` with no delay and counts it as open before the protocol is negotiated; that causes a
+ * reset storm after a relay -> direct switch and an endless open/refuse loop against a peer without meshsub. This class
+ * therefore does not use `io.libp2p.pubsub.gossip.Gossip`; it wires its own router, binding and outbound-stream manager
+ * ([LapisGossipRouterBuilder], [LapisGossipRouter], [LapisGossipBinding], [GossipOutboundStreams]), which duplicate
+ * library internals (`Gossip`, `GossipRouterBuilder.createGossipRouter`, parts of the `P2PServiceSemiDuplex` teardown).
+ * Remove all of it once https://github.com/libp2p/jvm-libp2p/pull/572 ships in a release: delete the four classes and
+ * go back to `Gossip(router)`.
+ *
+ * Unlike `NabuStorage`'s `Bitswap`/`Kademlia` wiring, the GossipSub binding does
  * **not** implement `AddressBookConsumer` - no `setAddressBook` call is needed or made here.
  * GossipSub only propagates over connections the [io.libp2p.core.Host] already has; it never
  * dials peers on its own.
  */
 class GossipPubSub private constructor(
-    private val gossip: Gossip,
+    private val gossip: PubsubApi,
     private val publisher: PubsubPublisherApi,
+    private val outbound: GossipOutboundStreams,
     /** Anonymity mode (wave V0.10.0-J1a); `null` in normal mode, where nothing below is restricted. */
     private val policy: GossipAnonymityPolicy? = null,
 ) {
@@ -242,11 +252,15 @@ class GossipPubSub private constructor(
     }
 
     /**
-     * No independent sub-resources to release beyond the shared [io.libp2p.core.Host], which
-     * [LapisNode] owns and stops on its own - exists for lifecycle symmetry with
-     * `NabuStorage.stop()`. Idempotent (a no-op call is always safe).
+     * Cancels the pending outbound-stream retries and opens nothing afterwards. The shared
+     * [io.libp2p.core.Host] is owned and stopped by [LapisNode]. Idempotent (a repeated call is always safe).
      */
-    fun stop() {}
+    fun stop() {
+        outbound.stop()
+    }
+
+    /** Test seam: counters of the outbound-stream manager (attempts, failures, refusals, scheduled retries). */
+    internal val outboundStreamStats: GossipOutboundStreams.Stats get() = outbound.stats
 
     private fun <T> awaitOrWrap(
         action: String,
@@ -275,7 +289,7 @@ class GossipPubSub private constructor(
          *
          * **Must also be called before [LapisNode.connect] for any peer this node wants to gossip
          * with** - unlike `NabuStorage.attach()`, where call order relative to `connect()` doesn't
-         * matter (Bitswap dials fresh streams on demand). [io.libp2p.pubsub.gossip.Gossip] is
+         * matter (Bitswap dials fresh streams on demand). The GossipSub binding is
          * registered as a [io.libp2p.core.ConnectionHandler], which only observes
          * connection-established events for connections made *after* it registers - attaching
          * after an existing connection is already up means GossipSub never opens a mesh stream on
@@ -288,24 +302,39 @@ class GossipPubSub private constructor(
         ): GossipPubSub {
             val host = node.host
             val params = buildGossipParams(anonymous = policy != null)
-            val routerBuilder = GossipRouterBuilder()
+            val routerBuilder = LapisGossipRouterBuilder()
             routerBuilder.params = params
-            val router = routerBuilder.build()
-            val gossip = Gossip(router)
-            // Gossip implements both ProtocolBinding and ConnectionHandler - mirroring
+            val router = routerBuilder.build() as LapisGossipRouter
+            lateinit var binding: LapisGossipBinding
+            val streams =
+                GossipOutboundStreams(
+                    scheduler = ExecutorRetryScheduler(routerBuilder.scheduledAsyncExecutor),
+                    clock = System::currentTimeMillis,
+                    opener = { link, attempt ->
+                        (link as ConnectionLink)
+                            .connection
+                            .muxerSession()
+                            .createStream(listOf(binding.forAttempt(attempt)))
+                            .controller
+                    },
+                )
+            router.outboundEvents = streams
+            binding = LapisGossipBinding(router, streams)
+            val gossip: PubsubApi = PubsubApiImpl(router)
+            // The binding is both the ProtocolBinding for inbound streams and the ConnectionHandler - mirroring
             // NabuStorage's Bitswap/Kademlia wiring, minus the AddressBookConsumer step (see this
             // class's doc comment: GossipSub never dials on its own).
-            host.addProtocolHandler(gossip)
+            host.addProtocolHandler(binding)
             // node.addConnectionHandler, NOT host.addConnectionHandler: the latter misses relayed
             // inbound connections entirely, which would make a peer reachable only through a
             // circuit-relay invisible to GossipSub. See LapisNode.addConnectionHandler.
-            node.addConnectionHandler(gossip)
+            node.addConnectionHandler(binding)
             val seqNo = AtomicLong(System.currentTimeMillis())
             val publisher = gossip.createPublisher(host.privKey) { seqNo.incrementAndGet() }
             logger.info { "attached GossipSub" }
             warnIfConnectedBeforeAttach(node)
             if (policy != null) logger.info { "GossipSub runs under the anonymity policy (receive and forward only)" }
-            return GossipPubSub(gossip, publisher, policy)
+            return GossipPubSub(gossip, publisher, streams, policy)
         }
 
         /**

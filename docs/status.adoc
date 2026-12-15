@@ -158,6 +158,10 @@ link:architecture.adoc[architecture.adoc].
 | Inbox and sent folder of the browser node survive a restart: one encrypted, authenticated file per mail under `mail-inbox/` and `mail-sent/`, verified on load, with a separate write budget for the inbox. On by default in every mode (not yet confirmed by the user). Stored mail is not protected by forward secrecy. Verified by tests only, on loopback
 | ✅ (tests only)
 
+| Unreleased (GossipSub outbound stream)
+| Interim workaround for jvm-libp2p 1.4.x (`SingleOutboundStreamPerPeer`, upstream fix libp2p/jvm-libp2p#572 not released): the outbound GossipSub stream is reopened only after the router dropped the peer, with a 1 to 30 second backoff for short-lived streams and failures, never concurrently, and not again against a peer without meshsub. Ends a reset storm after a relay-to-direct switch and an endless open/refuse loop. Verified by tests and on loopback only
+| ✅ (tests only)
+
 |===
 
 Known, deliberate gaps — not oversights, each documented at the point it was cut:

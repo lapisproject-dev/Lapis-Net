@@ -19,6 +19,17 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
 * A conversation is now also bounded by size: at most 4 MiB of encoded entries (next to the 500 entries), the
   oldest entries go first, in memory and on disk.
 
+=== Fixed
+
+* *GossipSub no longer resets its own streams in a loop.* After the relayed connection to a peer was closed in favour of a
+  direct one, both sides could keep resetting each other's fresh outbound streams, and a peer without meshsub was asked
+  again and again. The outbound stream is now reopened only after the router dropped the peer, with a 1 to 30 second
+  backoff, one attempt at a time, and not again against a peer that refused the protocol. This is an interim workaround for
+  jvm-libp2p 1.4.x (https://github.com/libp2p/jvm-libp2p/pull/572 is not released; 1.4.1 does not contain it) and is to be
+  removed with that fix. No wire format change, no migration. Verified by tests and on loopback only.
+* Test logs of `lapis-net-networking` are less noisy: two jvm-libp2p loggers that wrote hundreds of thousands of lines in
+  one CI run are at INFO.
+
 === Security
 
 * *Stored mail is not protected by forward secrecy.* Whoever obtains the disk and the identity key can read it. The

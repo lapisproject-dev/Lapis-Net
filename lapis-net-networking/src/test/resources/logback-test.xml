@@ -1,0 +1,20 @@
+<!--
+  Default test logging of this module. The root stays at DEBUG with a console appender, exactly what Logback does
+  without any configuration, so the timing of the relay specs does not change (see build.gradle.kts). Only two
+  library loggers are lowered to INFO: CI run 49333758960 produced about 860,000 lines because
+  SingleOutboundStreamPerPeer (jvm-libp2p 1.4.x) logged "Reopening the outbound stream" in a loop, together with the
+  per-stream noise of the netty mux handler. -PlapisLogConfig and -PlapisDiag set `logback.configurationFile`, which
+  takes precedence over this file.
+-->
+<configuration>
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+  <logger name="io.libp2p.pubsub.gossip.SingleOutboundStreamPerPeer" level="INFO"/>
+  <logger name="io.libp2p.etc.util.netty.mux" level="INFO"/>
+  <root level="DEBUG">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+</configuration>

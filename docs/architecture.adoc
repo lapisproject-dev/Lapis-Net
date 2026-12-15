@@ -782,6 +782,41 @@ authentication (the `from`/`seqno`/`signature` RPC fields), signed with the node
 identity key (`Host.privKey`) — this is entirely separate from a `VeritasGrant`'s secp256k1 truster
 signature, and `GossipPubSub` never touches the latter.
 
+=== GossipSub outbound stream (workaround for jvm-libp2p 1.4.x)
+
+jvm-libp2p 1.4.0 and 1.4.1 keep the one outbound GossipSub stream per peer in `SingleOutboundStreamPerPeer`. It has two
+defects. It reopens the stream from `stream.closeFuture()` with no delay, and it counts a stream as open before the
+protocol is negotiated. The first symptom is a reset storm: after the relayed connection of a peer is closed in favour of a
+direct one, both sides keep resetting each other's fresh streams. The second is an endless open/refuse loop against a peer
+that does not speak meshsub; a CI run (49333758960) logged about 860,000 lines of it. The fix is
+https://github.com/libp2p/jvm-libp2p/pull/572 (still open on 2026-12-15; the 1.4.1 release does not contain it).
+
+Until it ships, `GossipPubSub` does not use the library's `Gossip` class. It wires `LapisGossipRouterBuilder`,
+`LapisGossipRouter`, `LapisGossipBinding` and `GossipOutboundStreams` (all internal to `lapis-net-networking`):
+
+* The router reports its stream life cycle (adopted, rejected, peer dropped, inbound gossip stream seen). A stream is
+  reopened only when the router drops the peer, and only if the dropped stream is the one the manager considers current.
+  A late drop of an old stream is ignored.
+* There is one attempt per peer at a time. It ends when the router adopts or rejects the stream, not when the multistream
+  negotiation completes. An attempt the router never adopts is abandoned after 15 seconds.
+* A stream that lived less than 10 seconds, and every failed opening, is retried with a delay that doubles from 1 second to
+  30 seconds. A stream that lived longer resets the delay and is reopened at once.
+* A peer that refuses the protocol (`NoSuchRemoteProtocolException`) is not asked again, also not on a new connection,
+  until it opens a gossip stream itself or all connections to it are gone. If it had already opened one, a refusal counts as
+  an ordinary failure.
+* The connection for a new stream is a live direct connection, preferably the one that carries the peer's inbound stream, and
+  only otherwise a relayed one. Per-peer state exists only while a live connection exists, so it is bounded by the number of
+  connections.
+* Before a new stream is added, a peer whose removal is still queued on the router's event thread is dropped first, so the new
+  stream is not paired with a dead peer. When a peer is dropped, the streams left open are closed explicitly.
+
+No wire format changes; the protocol ids stay `/meshsub/1.2.0`, `1.1.0` and `1.0.0`. The workaround duplicates internals of
+jvm-libp2p 1.4.0 and has to be re-checked on every bump (1.4.1 moved the stream teardown into `closePeerStreams`).
+`JvmLibp2pGossipWorkaroundTripwireTest` fails once `SingleOutboundStreamPerPeer` changes shape (its `Function1` constructor disappears or the PR 572
+`FIRST_RETRY_DELAY` constant appears; Kotlin `internal` compiles to a JVM `public` class, so visibility itself cannot be
+tested), which is the signal to
+remove the four classes and return to `Gossip(router)`.
+
 **Full grant bytes are published, not a CID pointer.** A `VeritasGrant`'s encoded size
 (`VeritasGrantCodec.MAX_BODY_SIZE` plus a 64-byte signature) is tiny relative to any reasonable
 gossip message-size ceiling, and — decisively — `NabuStorage`'s documented V0.1.4 known limitation
