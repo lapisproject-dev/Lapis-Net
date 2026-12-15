@@ -14,7 +14,7 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
   `DmAcceptedContacts.remove` is new as a class API only (no HTTP route, no button). No wire format change, no
   migration (older versions ignore the directory; after a downgrade and a new upgrade the last written state returns,
   without what was accepted in between). Verified by tests and on loopback only.
-* *Not yet confirmed by the user:* the persistence defaults (on, in all modes, no switch) and the write budget values.
+* *Confirmed by the user (2026-12-15):* the persistence defaults (on, in all modes, no switch). *Not yet confirmed:* the write budget values.
 * Trade-offs: deleting or rolling back the file is not detected, and a restored old backup brings removed contacts
   back. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. The recency
   order is only written together with a change or on a clean stop.
@@ -54,7 +54,7 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
 * Restored mail does not pass the acceptance policy again. With the gates off, a flood from free identities still
   pushes older mail out of the inbox, now permanently. Deleting or rolling back a file is not detected. No external
   review has taken place.
-* The defaults (persisted in every mode, including anonymity mode) are not yet confirmed by the user.
+* The defaults (persisted in every mode, including anonymity mode) are confirmed by the user on 2026-12-15.
 * *Messages on disk weaken forward secrecy.* Whoever obtains the disk and the identity key (stored next to the
   history, encrypted only if a keystore passphrase is set) can read the stored conversations, including
   attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not

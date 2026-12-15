@@ -155,11 +155,11 @@ link:architecture.adoc[architecture.adoc].
 | ✅ (tests only)
 
 | Unreleased (accepted contacts)
-| Accepted contacts of the browser node survive a restart: one encrypted, authenticated file `contacts.bin` under `dm-accepted-contacts/`, restored before the first inbound mail or DM is classified; removals and evictions persist; writes are budgeted. On by default in every mode (not yet confirmed by the user). Restored contacts bypass the gates, so a file that is not ours yields no contacts. Rollback or deletion of the file is not detected. Verified by tests only, on loopback.
+| Accepted contacts of the browser node survive a restart: one encrypted, authenticated file `contacts.bin` under `dm-accepted-contacts/`, restored before the first inbound mail or DM is classified; removals and evictions persist; writes are budgeted. On by default in every mode, anonymity mode included (confirmed by the user on 2026-12-15). Restored contacts bypass the gates, so a file that is not ours yields no contacts. Rollback or deletion of the file is not detected. Verified by tests only, on loopback.
 | ✅ (tests only)
 
 | Unreleased (mail folders)
-| Inbox and sent folder of the browser node survive a restart: one encrypted, authenticated file per mail under `mail-inbox/` and `mail-sent/`, verified on load, with a separate write budget for the inbox. On by default in every mode (not yet confirmed by the user). Stored mail is not protected by forward secrecy. Verified by tests only, on loopback
+| Inbox and sent folder of the browser node survive a restart: one encrypted, authenticated file per mail under `mail-inbox/` and `mail-sent/`, verified on load, with a separate write budget for the inbox. On by default in every mode, anonymity mode included (confirmed by the user on 2026-12-15). Stored mail is not protected by forward secrecy. Verified by tests only, on loopback
 | ✅ (tests only)
 
 | Unreleased (GossipSub outbound stream)
