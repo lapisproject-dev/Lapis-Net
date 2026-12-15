@@ -64,7 +64,8 @@ interface DmHistorySink {
  *
  * The class itself does no I/O. Persistence is optional: [attachSink] reports changes (the encrypted
  * [EncryptedFileDmHistoryStore] is the sink of `lapis-net-browser`) and [restore] loads what was saved.
- * [DmAcceptedContacts]' accept decisions are NOT persisted and do not survive a process restart.
+ * [DmAcceptedContacts]' accept decisions are persisted separately, by [EncryptedFileDmAcceptedContactsStore]; the
+ * quarantine flag of a restored history entry is evaluated live against them.
  *
  * Historical note: from V0.8.4 up to v0.15.0 this class persisted nothing (a deliberate scope cut, because
  * that wave had no review budget for a third at-rest encryption scheme).

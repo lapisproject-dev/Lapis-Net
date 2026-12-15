@@ -151,7 +151,11 @@ link:architecture.adoc[architecture.adoc].
 | ✅
 
 | Unreleased (DM history)
-| The direct-message history of the browser node, sent entries included, survives a restart: one encrypted, authenticated file per conversation under `dm-history/`, written in batches after 5 seconds, with a write budget that delays conversations the node never wrote in when flooded. Accept decisions are not persisted. Stored messages are not protected by forward secrecy. Verified by tests only, on loopback
+| The direct-message history of the browser node, sent entries included, survives a restart: one encrypted, authenticated file per conversation under `dm-history/`, written in batches after 5 seconds, with a write budget that delays conversations the node never wrote in when flooded. Accept decisions are persisted in the "Unreleased (accepted contacts)" row. Stored messages are not protected by forward secrecy. Verified by tests only, on loopback
+| ✅ (tests only)
+
+| Unreleased (accepted contacts)
+| Accepted contacts of the browser node survive a restart: one encrypted, authenticated file `contacts.bin` under `dm-accepted-contacts/`, restored before the first inbound mail or DM is classified; removals and evictions persist; writes are budgeted. On by default in every mode (not yet confirmed by the user). Restored contacts bypass the gates, so a file that is not ours yields no contacts. Rollback or deletion of the file is not detected. Verified by tests only, on loopback.
 | ✅ (tests only)
 
 | Unreleased (mail folders)

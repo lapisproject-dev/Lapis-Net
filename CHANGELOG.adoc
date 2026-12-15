@@ -6,6 +6,19 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
 
 === Added
 
+* Accepted contacts of the browser node survive a restart: one encrypted and authenticated file (`contacts.bin`) under
+  `dm-accepted-contacts/` in the data directory, restored before the first inbound mail or DM is classified, in every
+  mode including anonymity mode. Contacts that were removed or pushed out of the 4096-entry list stay gone. Writes are
+  batched (additions after 5 seconds, removals after about 200 ms) and limited in bytes per second. A file that is
+  damaged, of another identity or of an unknown format yields no contacts and is never overwritten with an empty set.
+  `DmAcceptedContacts.remove` is new as a class API only (no HTTP route, no button). No wire format change, no
+  migration (older versions ignore the directory; after a downgrade and a new upgrade the last written state returns,
+  without what was accepted in between). Verified by tests and on loopback only.
+* *Not yet confirmed by the user:* the persistence defaults (on, in all modes, no switch) and the write budget values.
+* Trade-offs: deleting or rolling back the file is not detected, and a restored old backup brings removed contacts
+  back. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. The recency
+  order is only written together with a change or on a clean stop.
+
 * Mail inbox and sent folder of the browser node survive a restart: one encrypted and authenticated file per mail
   under `mail-inbox/` and `mail-sent/`, verified like a fresh mail on load. New writes are limited in bytes per
   second, with a separate, smaller budget for the inbox. No wire format change, no migration. Verified by tests and
@@ -32,6 +45,9 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
 
 === Security
 
+* *Restored accepted contacts bypass the acceptance gates* of DM and mail. The only source is this node's own
+  authenticated file; the DM history is never used to derive contacts. Anyone who can write the data directory and
+  holds the identity key can add contacts. No external review has taken place.
 * *Stored mail is not protected by forward secrecy.* Whoever obtains the disk and the identity key can read it. The
   sent folder holds the plaintext body including attachment keys, the inbox holds plaintext mail and sealed bodies
   that the identity key opens.
@@ -43,5 +59,5 @@ Releases up to and including `v0.15.0` are described in `docs/release-notes/`.
   history, encrypted only if a keystore passphrase is set) can read the stored conversations, including
   attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not
   this file. Quarantined messages from strangers are stored too. This applies in anonymity mode as well.
-* Accept decisions are still not persisted.
+* Accepted contacts are persisted separately, see below.
 * Deleting a file or restoring an old copy of it is not detected. No external review has taken place.

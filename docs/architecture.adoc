@@ -4466,7 +4466,7 @@ funnel through) calls `DmAcceptedContacts.accept` on every outbound send once co
 `DmPolicyAuthorityTest`'s "(c)" case proves this end to end: a stranger's first, gate-failing message
 arrives quarantined; once the local node replies to them, their SECOND message arrives unquarantined
 — the reachable version of the escape path `DmAcceptancePolicy.decide`'s design depends on. In-memory
-only, same scope cut as `DmStore` below — a process restart forgets every accept decision.
+only up to `v0.15.0`; since the unreleased accepted-contacts wave the set is persisted (see "Accepted contacts at rest" below).
 
 **`sendCallSignal`'s `marksAcceptance` parameter — SECURITY (round-11 review finding, 2026-09-03;
 tightened round-12, 2026-09-03).**
@@ -6109,7 +6109,7 @@ entry     = kind(1) | epochSecond(i64) | flags(1) | deliveryState(1) | route(1) 
 
 *Limit:* a peer can push other peers' history off the disk only through the 4096-conversation LRU cap, exactly as in memory; its own volume is bounded to 500 entries / 4 MiB in its own file.
 
-*Messages on disk weaken forward secrecy:* anyone who obtains the disk and the identity key (stored next to it, encrypted only if a keystore passphrase is set) can read the stored history, including attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not this file. Quarantined messages from strangers are persisted too. The number of files reveals the number of conversations. Accept decisions are not persisted. Deleting or restoring an old file is not detected. No external review has taken place.
+*Messages on disk weaken forward secrecy:* anyone who obtains the disk and the identity key (stored next to it, encrypted only if a keystore passphrase is set) can read the stored history, including attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not this file. Quarantined messages from strangers are persisted too. The number of files reveals the number of conversations. Accept decisions are persisted separately (see "Accepted contacts at rest" below). Deleting or restoring an old file is not detected. No external review has taken place.
 
 The file primitives used here (key derivation, AES-GCM header, name tags, atomic owner-only writes, move-aside, owner marker, write budget) live in `net.lapisphilosophorum.lapisnet.storage.atrest` (`lapis-net-storage`) and are shared with the mail folders below; the DM format is unchanged and pinned by a golden test.
 
@@ -6151,6 +6151,47 @@ The inbox is restored inside `InboxGossip.attach` / `attachAnonymous`, *before* 
 * *Not persisted:* a mail whose re-encoding does not reproduce the signed content CID (a sender using a non-canonical encoding) is kept in memory only and counted.
 
 *Limits:* with the default (accept-all) gates, mail from free identities pushes older mail out of the 8000-entry inbox by FIFO; that was already so in memory and is now permanent. It cannot push out sent mail or DM history (own directories, caps and budgets). Stored mail has no forward secrecy: anyone with the disk and the identity key can read it. Deleting a file or restoring an old one is not detected. No external review has taken place.
+
+== Accepted contacts at rest (unreleased)
+
+`DmAcceptedContacts` stays the bounded in-memory LRU set (4096 peers) and does no I/O; it reports additions, removals and evictions to a sink and counts changes (`structural`: set changed, `order`: recency changed). `EncryptedFileDmAcceptedContactsStore` is that sink, in the browser node. The headless node (`lapis-net-cli`) persists nothing.
+
+=== Format
+
+----
+<dataDir>/dm-accepted-contacts/  0700
+  owner.bin     "LNAO" | 1 | nonce(12) | AES-256-GCM("dm-accepted-contacts-owner") + tag(16)
+                AAD = "LNAO" | 1 | SHA-256(own secp256k1 public key)
+  contacts.bin  "LNAC" | 1 | nonce(12) | AES-256-GCM(plaintext) + tag(16)
+                AAD = "LNAC" | 1 | SHA-256(own secp256k1 public key) | "contacts"
+plaintext = count(u32) | count * compressed secp256k1 key (33 bytes), least recently used first
+AES key = HKDF-SHA256(identity secp256k1 private key, empty salt, "LapisNet:dm-accepted-contacts:aead:v1")
+----
+
+The whole set is one file of at most about 135 KiB. The key domain, the magics and the AAD differ from the DM history and the mail folders, so no file of those stores authenticates here. Decoding is strict: the length must match the count exactly, every key must be a valid curve point, no duplicates, and the count must not exceed the cap. Nothing is taken over from a file that violates any of this.
+
+=== Restore
+
+`BrowserServer.start` restores the set directly after creating it, before `BrowserAcceptance`, `InboxGossip`, `MailboxGossip` and `DmSessionManager` exist, i.e. before the first inbound mail or DM is classified. A missing directory is an empty set. The load states:
+
+* *Valid file:* contacts loaded.
+* *Damaged file* (wrong magic, failed authentication, invalid structure, too large, wrong AAD): no contacts, the file is renamed to `contacts.bin.unreadable*` (at most 8 slots, never removed automatically), a later change writes a fresh file. A file with more entries than this node's cap is treated the same way (set aside as a whole).
+* *Newer version, symlink, directory, unreadable file or a foreign `owner.bin`:* no contacts, nothing is ever written for the rest of the run, the files stay byte-identical, and contacts are kept in memory only (one warning).
+
+=== Behaviour
+
+* *Writes* run on one daemon thread: an addition 5 seconds after the first change, a removal after 200 ms, state based and atomic (temporary file `0600`, fsync, atomic move). A failed write is retried with a delay that doubles up to 5 minutes.
+* *Never empty over the unknown:* an empty set is only written over a file this instance has read or written; a file that appears while running is examined first and moved aside if it is not ours.
+* *Order:* a change of the recency order alone (a lookup hit, accepting a known peer) causes no write; it is saved with the next change and by the final flush on stop.
+* *Budget:* 64 KiB/s, burst 1 MiB, each write counts at least 16 KiB; what exceeds it stays pending. These values are provisional.
+* *No locks held:* the sink is called without the set's monitor, from the caller's thread (possibly under the per-peer lock of `DmSessionManager`), and only schedules work.
+* *Stop:* the store is closed after HTTP, the call manager, the DM manager and the mail inbox have stopped, so no later `accept` is lost.
+
+=== Security
+
+A restored contact bypasses the DM and mail acceptance gates. Therefore everything that is not this node's own authenticated file counts as zero contacts, and the DM history is never used as a source. Only local decisions add contacts (the accept route, an own outbound DM, an own sent mail); a remote peer can neither add nor push out an accepted contact through lookups.
+
+*Limits:* deleting the file or restoring an old own copy is not detected (there is no trusted monotonic anchor), so removed contacts come back with a restored backup. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. Whoever holds the disk and the identity key can read and forge the file. Explicit and implicit (sent-to) acceptance share one LRU. No external review has taken place.
 
 == Diagrams
 

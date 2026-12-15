@@ -121,7 +121,7 @@ class BrowserServerDmHistoryRestartTest :
                         prekeys.publishBundle(recipient, Instant.now().epochSecond + 3600),
                     )
                 }
-                // quarantined until accepted, and accept decisions are not persisted
+                // quarantined until accepted (the accept decision itself is persisted, see BrowserServerAcceptedContactsRestartTest)
                 val headers =
                     mapOf(
                         "Host" to "127.0.0.1:${second.boundPort}",

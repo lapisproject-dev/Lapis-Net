@@ -31,6 +31,7 @@ import net.lapisphilosophorum.lapisnet.directory.PrekeyBundleGossip
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptedContacts
 import net.lapisphilosophorum.lapisnet.dm.DmSessionManager
 import net.lapisphilosophorum.lapisnet.dm.DmStore
+import net.lapisphilosophorum.lapisnet.dm.EncryptedFileDmAcceptedContactsStore
 import net.lapisphilosophorum.lapisnet.dm.EncryptedFileDmHistoryStore
 import net.lapisphilosophorum.lapisnet.dm.MailboxGossip
 import net.lapisphilosophorum.lapisnet.dm.MailboxPoller
@@ -139,6 +140,15 @@ internal const val POST_INDEX_FILE = "post-index.manifest"
 
 /** The directory of the encrypted DM history inside the data directory. */
 internal const val DM_HISTORY_DIRECTORY = "dm-history"
+
+/** The directory of the encrypted accepted-contacts file inside the data directory. */
+internal const val DM_ACCEPTED_CONTACTS_DIRECTORY = "dm-accepted-contacts"
+
+/**
+ * Whether the accepted contacts are kept on disk (in every mode, including anonymity mode), the same default as the DM
+ * history and the mail folders. A single place for a later operator setting; there is none yet.
+ */
+internal const val PERSIST_ACCEPTED_CONTACTS = true
 
 /** How long a self [PeerRecord]/prekey-bundle publish stays valid for. Since V0.9.15 [SelfRecordRepublisher]
  * re-publishes it (on address changes and well before this expires), so this is no longer the dialability limit of a
@@ -251,6 +261,7 @@ class BrowserServer private constructor(
     /** V0.10.0-E - `null` unless `anonymity=on`. Stopped by the supervisor, ahead of everything it depends on. */
     private val anonymityRuntime: AnonymityRuntime?,
     private val acceptedContacts: DmAcceptedContacts,
+    private val acceptedContactsStore: EncryptedFileDmAcceptedContactsStore?,
     private val httpEngine: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>,
     /** The HTTP port actually bound, resolved after [httpEngine] started - may differ from the
      * `httpPort` passed to [start] when that was `0` (OS-assigned). */
@@ -333,6 +344,9 @@ class BrowserServer private constructor(
 
     internal fun acceptedContactsForTesting() = acceptedContacts
 
+    /** `null` if the accepted contacts are not persisted. */
+    internal val acceptedContactsStoreForTesting: EncryptedFileDmAcceptedContactsStore? get() = acceptedContactsStore
+
     internal fun identityForTesting() = identity
 
     internal fun veritasForTesting() = veritas
@@ -410,7 +424,8 @@ class BrowserServer private constructor(
      * step never leaks the underlying host/socket.
      *
      * The DM history writer ([dmHistory]) is closed right after [dmSessionManager], which writes the pending
-     * conversations; the `finally` block repeats it (idempotent) so that a throw in between cannot skip it. The mail
+     * conversations; the `finally` block repeats it (idempotent) so that a throw in between cannot skip it. The
+     * accepted-contacts writer ([acceptedContactsStore]) is closed after every source of `accept()` has stopped. The mail
      * folder stores ([mailFolderStores]) are closed the same way after [mailInbox] has stopped.
      *
      * **[karma] does not own an Electrum connection to tear down here.** [KarmaAnchorCache]'s
@@ -453,6 +468,8 @@ class BrowserServer private constructor(
             mailInbox.stop()
             // HTTP, the supervisor's components and the subscription are stopped: write what is still pending.
             runCatching { mailFolderStores?.close() }
+            // Every source of accept() (HTTP, calls, DM manager, mail sender) is stopped: write what is pending.
+            runCatching { acceptedContactsStore?.close() }
             posts.stop()
             karma.stop()
             virtus.stop()
@@ -467,6 +484,7 @@ class BrowserServer private constructor(
             // idempotent; a throw above must not skip the final write of the DM history
             runCatching { dmHistory.close() }
             runCatching { mailFolderStores?.close() }
+            runCatching { acceptedContactsStore?.close() }
             runCatching { node.stop() }
         }
     }
@@ -560,6 +578,8 @@ class BrowserServer private constructor(
             postBodyProvideConfig: BlockProvideConfig = BlockProvideConfig(),
             /** Test seam: see [PERSIST_MAIL_FOLDERS]. */
             persistMailFolders: Boolean = PERSIST_MAIL_FOLDERS,
+            /** Test seam: see [PERSIST_ACCEPTED_CONTACTS]. */
+            persistAcceptedContacts: Boolean = PERSIST_ACCEPTED_CONTACTS,
         ): BrowserServer {
             require(httpHost == "127.0.0.1") {
                 "BrowserServer must bind 127.0.0.1 only - refusing to start on '$httpHost' " +
@@ -685,6 +705,20 @@ class BrowserServer private constructor(
                 // otherwise there is a window without a filter; updateAcceptanceCheck afterwards is no substitute): the acceptance check's isAcceptedContact needs it (and the
                 // accept button and outbound sends mark contacts in the same instance).
                 val dmAcceptedContacts = DmAcceptedContacts()
+                // Restored here, BEFORE BrowserAcceptance, InboxGossip, MailboxGossip and DmSessionManager exist, i.e.
+                // before the first inbound mail or DM is classified. Restored contacts bypass the gates, so the only
+                // source is this node's own authenticated file.
+                val acceptedContactsStore =
+                    if (persistAcceptedContacts) {
+                        EncryptedFileDmAcceptedContactsStore.openAndRestore(
+                            dataDirectory.resolve(DM_ACCEPTED_CONTACTS_DIRECTORY),
+                            identity,
+                            dmAcceptedContacts,
+                        )
+                    } else {
+                        null
+                    }
+                cleanupOnFailure += { runCatching { acceptedContactsStore?.close() } }
                 // The ONE acceptance instance: handed to MailboxGossip (offline pre-check, gossip AND DHT path)
                 // and to DmSessionManager (post-decrypt classification, also what makes calls "blocked").
                 val acceptance =
@@ -1385,6 +1419,7 @@ class BrowserServer private constructor(
                     selfRecordRepublisher,
                     anonymityRuntime,
                     dmAcceptedContacts,
+                    acceptedContactsStore,
                     httpEngine,
                     boundPort,
                     postBodyProvider = postBodyProvider,

@@ -902,7 +902,7 @@ here too, before AES-GCM decryption is ever attempted.
   THIRD at-rest encryption scheme (after `KeystoreFileFormat`/`PrekeyStoreFileFormat` and
   `DoubleRatchetSessionCodec`) has no spare review budget here. Durable `DoubleRatchetSession`
   persistence — a DIFFERENT concern, what makes a restart resume rather than re-handshake — IS
-  implemented, in `DmSessionManager`. _Historical note: the DM history is persisted encrypted since the unreleased history wave (see the end of this document); accept decisions are still memory only._
+  implemented, in `DmSessionManager`. _Historical note: the DM history is persisted encrypted since the unreleased history wave (see the end of this document); accept decisions are persisted since the unreleased accepted-contacts wave._
 * **Deliberate simplification versus a full cross-process `PrekeyStore`-grade sidecar file lock**
   for session persistence: atomic temp-file-then-`Files.move` writes, guarded by an in-process
   per-peer monitor only, no OS-level `FileChannel` lock. A single `LapisNode` process is this
@@ -1101,7 +1101,7 @@ one non-gate escape from quarantine: a peer becomes "accepted" either via an exp
 accept action, or because THIS node itself sent them a message — `DmSessionManager.attach`'s
 `acceptedContacts` parameter wires the latter automatically (see `DmSessionManagerTest`/
 `DmPolicyAuthorityTest` for the reachable end-to-end proof). In-memory only, same scope cut as
-`DmStore` below.
+`DmStore` below. _Historical note: persisted encrypted since the unreleased accepted-contacts wave (see the end of this document)._
 
 | `/lapis/dm/1.1.0` (BREAKING protocol bump)
 | The outer libp2p stream protocol id bumps from `/lapis/dm/1.0.0` — a deliberate, breaking change:
@@ -1123,7 +1123,7 @@ crossroads. Consequence-free in practice: `lapis-net-dm` has never shipped outsi
   specific nonexistent routes; corrected in this revision.
 * **`DmStore`/`DmAcceptedContacts` persist nothing to disk** — the same explicit, deliberate scope
   cut V0.8.4's `DmStore` history already established, carried forward unchanged: a process restart
-  forgets conversation history and every accept decision. _Historical note: the DM history is persisted encrypted since the unreleased history wave (see the end of this document); accept decisions are still memory only._
+  forgets conversation history and every accept decision. _Historical note: the DM history is persisted encrypted since the unreleased history wave (see the end of this document); accept decisions are persisted since the unreleased accepted-contacts wave._
 * **The offline pre-check (`shouldFetch`) can never see the in-band first-contact deposit.**
   `DmFirstContactDeposit`/`DmDepositBinding`'s binding needs the X3DH ephemeral public key, which
   only exists inside the `X3DH_INITIAL` header — unreadable until AFTER the very AEAD decrypt
@@ -2103,7 +2103,7 @@ _Released in `v0.12.0`. Internal wave identifier._
 === Progress
 
 * **Done:** `MailAcceptanceCheck` is installed in `InboxGossip` for the gossip validator and the DHT fetcher alike; `InboxGossip.updateAcceptanceCheck` / `currentAcceptanceCheck`; accepted-contact bypass in `MailAcceptancePolicy` (empty gates, contact, deposit, gates); `MailRejectListener` and `MailAcceptanceDecision.Reject.failedGates`; `MailAcceptanceSettings` with `--mail-veritas-gate`, `--mail-karma-min-score`, `--mail-min-deposit-msat` (environment `LAPISNET_MAIL_*`, file keys `mailAcceptance.*`); one trust-graph build for DM and mail in `BrowserAcceptance`; refresh job for mail-only setups; local blocked-delivery counters in the status panel; outgoing mail marks its recipients as accepted contacts.
-* **Open:** blocked mail is discarded (no quarantine, no sender list), so a legitimate first contact is lost while a gate is on; accepted contacts are not persisted; a policy reject returns `Invalid` to GossipSub, which lowers the forwarding peer's score (same as DM); the counter counts deliveries, not distinct mails; the deposit has no transport.
+* **Open:** blocked mail is discarded (no quarantine, no sender list), so a legitimate first contact is lost while a gate is on; accepted contacts are not persisted _(done in the unreleased accepted-contacts wave)_; a policy reject returns `Invalid` to GossipSub, which lowers the forwarding peer's score (same as DM); the counter counts deliveries, not distinct mails; the deposit has no transport.
 
 == V0.9.18 — Observer-weight recomputation throttle (Madli)
 
@@ -2423,11 +2423,18 @@ _Status: released in `v0.15.0`. No wire format change, no migration. Verified on
 * *Status:* unreleased; no wire format change, no migration (a new file format v1 in a new directory); verified by tests and on loopback only; no external review.
 * *Done:* `DmStore` reports changes to a `DmHistorySink` and can be restored; `EncryptedFileDmHistoryStore` keeps one encrypted file per conversation under `dm-history/`; the browser node restores it before the first inbound message and writes the pending changes on stop. New cap: 4 MiB per conversation. Format, keys and behaviour: `architecture.adoc`, "Direct message history at rest".
 * *Decisions (defaults of the wave plan, not yet confirmed by the user):* the byte budget of 4 MiB; persisted in anonymity mode too; a flush interval of 5 seconds; `CHANGELOG.adoc` for unreleased changes; quarantined messages are persisted; files beyond the conversation cap are deleted, `.unreadable*` files are never cleaned up.
-* *Open:* accept decisions are still memory only; deleting or rolling back files is not detected; stored messages have no forward secrecy; `historyFor` and `peers` still change the LRU order (as before); the restore is synchronous.
+* *Open:* accept decisions were memory only here (done in the unreleased accepted-contacts wave); deleting or rolling back files is not detected; stored messages have no forward secrecy; `historyFor` and `peers` still change the LRU order (as before); the restore is synchronous.
 
 == Wave — encrypted persistence of the mail inbox and sent folder
 
 * *Status:* unreleased; no wire format change, no migration (new directories, a new file format v1); verified by tests and on loopback only; no external review.
 * *Done:* `EncryptedFileMailFolderStore` keeps one encrypted file per mail under `mail-inbox/` and `mail-sent/`; restore with full verification before the inbox subscribes and before HTTP starts; separate write budgets; the at-rest primitives are shared with the DM history (`storage.atrest`). Format and behaviour: `architecture.adoc`, "Mail inbox and sent folder at rest".
 * *Decisions (not yet confirmed by the user):* persisted by default in every mode, anonymity mode included; FIFO eviction of the inbox unchanged; no byte cap on disk; the acceptance policy is not re-run on restore; the persistence-reservation cap of the blockstore is not refilled.
-* *Open:* accepted contacts are still memory only (own wave); an operator switch for the persistence; no CLI support; plaintext mail in the blockstore is unencrypted (as before); deleting or rolling back files is not detected.
+* *Open:* accepted contacts were memory only here (done in the unreleased accepted-contacts wave); an operator switch for the persistence; no CLI support; plaintext mail in the blockstore is unencrypted (as before); deleting or rolling back files is not detected.
+
+== Wave — encrypted persistence of the accepted contacts
+
+* *Status:* unreleased; no wire format change, no migration (new directory `dm-accepted-contacts/`, file format v1); verified by tests and on loopback only; no external review.
+* *Done:* `DmAcceptedContacts` reports changes to a `DmAcceptedContactsSink`, can be restored and has `remove`; `EncryptedFileDmAcceptedContactsStore` keeps one encrypted file; the browser node restores it before `BrowserAcceptance`, `InboxGossip` and `MailboxGossip` exist; removals are written after about 200 ms, additions after 5 seconds, writes are budgeted; a file that is damaged, foreign or of a newer format yields no contacts and is never overwritten with an empty set; `architecture.adoc`, `running.adoc`, `status.adoc`.
+* *Decisions (defaults of the wave plan, not yet confirmed by the user):* persisted in every mode including anonymity mode, no operator switch; no HTTP route or button for `remove` (a UI task); the recency order is written with the next change or on stop only; the budget values (64 KiB/s, burst 1 MiB, 5 s, 200 ms) are provisional, not derived from pilot data; a file with more entries than the cap is set aside as a whole.
+* *Open:* rolling back or deleting the file is not detected; explicit and implicit acceptance share one LRU (no pinning); no route or button to revoke a contact; no operator switch; after a crash a removal can be lost within about 200 ms.

@@ -65,7 +65,7 @@ private val logger = KotlinLogging.logger {}
  * whole of the DM data model this wave, so there is nothing to build a thread view over.
  *
  * **History.** `BrowserServer.start` keeps the [DmStore] on disk (encrypted, `dm-history/`), so conversations and
- * sent entries come back after a restart, in anonymity mode too. Accept decisions do not: they are memory only.
+ * sent entries come back after a restart, in anonymity mode too. Accept decisions survive a restart too, separately (encrypted, `dm-accepted-contacts/`).
  *
  * **Acceptance gates (wired since V0.9.15).** `BrowserServer.start` hands ONE `DmAcceptanceCheck` instance to
  * both `MailboxGossip.attach` (offline pre-check, gossip and DHT path) and `DmSessionManager.attach` (post-decrypt
