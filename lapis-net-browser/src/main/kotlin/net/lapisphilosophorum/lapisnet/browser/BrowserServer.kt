@@ -14,6 +14,9 @@ import net.lapisphilosophorum.lapisnet.call.CallManager
 import net.lapisphilosophorum.lapisnet.call.CallMediaEngine
 import net.lapisphilosophorum.lapisnet.call.CallMediaPolicy
 import net.lapisphilosophorum.lapisnet.call.WebRtcCallMediaEngine
+import net.lapisphilosophorum.lapisnet.chain.BoundedElectrumClient
+import net.lapisphilosophorum.lapisnet.chain.ElectrumMode
+import net.lapisphilosophorum.lapisnet.chain.ElectrumTransportPolicy
 import net.lapisphilosophorum.lapisnet.directory.AnonymousCapability
 import net.lapisphilosophorum.lapisnet.directory.AnonymousPeerRecordGossip
 import net.lapisphilosophorum.lapisnet.directory.DhtOutbox
@@ -100,8 +103,10 @@ import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
 import net.lapisphilosophorum.lapisnet.trust.VERITAS_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
+import net.lapisphilosophorum.lapisnet.virtus.LTR_CHAIN_VERIFICATION_FILE
 import net.lapisphilosophorum.lapisnet.virtus.LTR_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.virtus.LtrGossip
+import net.lapisphilosophorum.lapisnet.virtus.OnChainProofVerifier
 import java.nio.file.Path
 import java.time.Clock
 import java.time.Instant
@@ -502,16 +507,12 @@ class BrowserServer private constructor(
          * reachable from other machines unless an operator explicitly configures otherwise (V0.4,
          * see [net.lapisphilosophorum.lapisnet.networking.BootstrapConfig.resolveListenAddress]).
          *
-         * [KarmaAnchorCache] is built here over [karmaAnchorSource], which defaults to a real
-         * [ElectrumTimeAnchorSource] using its default, no-argument constructor - i.e.
-         * [net.lapisphilosophorum.lapisnet.karma.ElectrumServers.PLACEHOLDER]'s empty server list,
-         * unless/until a real deployment configuration wires in a real server list. Constructing the
-         * default does no network I/O by itself (the underlying Electrum connection is established
-         * lazily, on the first real vote - see
-         * [net.lapisphilosophorum.lapisnet.karma.RealElectrumRpc]'s doc comment), so this is safe to
-         * do unconditionally on every [start] call. [karmaAnchorSource] is overridable purely as a
-         * test seam (mirroring [nodeForTesting]/[pubsubForTesting]'s established reasoning) - with
-         * the default empty [net.lapisphilosophorum.lapisnet.karma.ElectrumServers.PLACEHOLDER],
+         * [KarmaAnchorCache] is built here over [karmaAnchorSource]. By default that is an
+         * [ElectrumTimeAnchorSource] over the servers of [BrowserConfig.electrum], under the same transport
+         * policy as the on-chain proof check; with no server, or in anonymity mode without SOCKS or the opt-in,
+         * it gets an empty list and never connects. Constructing it does no network I/O.
+         * [karmaAnchorSource] is overridable purely as a test seam (mirroring
+         * [nodeForTesting]/[pubsubForTesting]'s established reasoning) - without a server,
          * every real `POST /api/karma` call fails with a clean 502 in any environment without a
          * configured, reachable Electrum server (see `BrowserApi`'s `/api/karma` route), which would
          * make a real end-to-end test of Karma vote propagation impossible without this override.
@@ -523,7 +524,7 @@ class BrowserServer private constructor(
             bootstrapPeers: List<Multiaddr> = emptyList(),
             listenAddress: Multiaddr = Multiaddr("/ip4/127.0.0.1/tcp/0"),
             dataDirectory: Path,
-            karmaAnchorSource: BitcoinTimeAnchorSource = ElectrumTimeAnchorSource(),
+            karmaAnchorSource: BitcoinTimeAnchorSource? = null,
             /** Test seam only - mirrors [karmaAnchorSource]'s established reasoning. Defaults to
              * [resolveKeystorePassphrase] (env var, else interactive console, else `null`), exactly
              * the real production behavior. Overriding this lets a test exercise the
@@ -672,8 +673,43 @@ class BrowserServer private constructor(
                 cleanupOnFailure += { runCatching { pubsub.stop() } }
                 val veritas = VeritasGossip.attach(pubsub, storage, dataDirectory.resolve(VERITAS_INDEX_FILE))
                 cleanupOnFailure += { runCatching { veritas.stop() } }
-                val virtus = LtrGossip.attach(pubsub, storage, dataDirectory.resolve(LTR_INDEX_FILE))
+                val electrum = config.electrum
+                val electrumMode =
+                    ElectrumTransportPolicy.resolveMode(
+                        electrum.servers,
+                        electrum.socksProxy,
+                        anonymousNode,
+                        electrum.allowClearnetInAnonymity,
+                    )
+                if (electrumMode == ElectrumMode.NONE) {
+                    logger.info {
+                        "no Electrum server configured: on-chain LTR boosts are not checked and do not count"
+                    }
+                } else if (electrumMode == ElectrumMode.BLOCKED_BY_ANONYMITY) {
+                    logger.info {
+                        "anonymity mode: no direct Electrum connection, on-chain LTR boosts are not checked " +
+                            "(use --electrum-socks-proxy)"
+                    }
+                }
+                val chainVerifier =
+                    OnChainProofVerifier.create(
+                        electrum.servers,
+                        electrum.socksProxy,
+                        anonymousNode,
+                        electrum.allowClearnetInAnonymity,
+                        dataDirectory.resolve(LTR_CHAIN_VERIFICATION_FILE),
+                    )
+                cleanupOnFailure += { runCatching { chainVerifier.close() } }
+                val virtus =
+                    LtrGossip.attach(
+                        pubsub,
+                        storage,
+                        dataDirectory.resolve(LTR_INDEX_FILE),
+                        chainVerifier,
+                        chainVerifier::enqueue,
+                    )
                 cleanupOnFailure += { runCatching { virtus.stop() } }
+                chainVerifier.start { virtus.allOnChainRecords() }
                 val karma = KarmaGossip.attach(pubsub, storage, dataDirectory.resolve(KARMA_INDEX_FILE))
                 cleanupOnFailure += { runCatching { karma.stop() } }
                 // Wave Q20: announce the newest post bodies this node holds (own and gossiped alike) in the DHT. Never in
@@ -695,7 +731,20 @@ class BrowserServer private constructor(
                         },
                     )
                 cleanupOnFailure += { runCatching { posts.stop() } }
-                val karmaAnchorCache = KarmaAnchorCache(karmaAnchorSource)
+                val anchorSource =
+                    karmaAnchorSource ?: run {
+                        val usable = electrumMode == ElectrumMode.CLEARNET || electrumMode == ElectrumMode.SOCKS
+                        ElectrumTimeAnchorSource(
+                            BoundedElectrumClient(
+                                if (usable) electrum.servers else emptyList(),
+                                electrum.socksProxy,
+                            ),
+                        )
+                    }
+                if (karmaAnchorSource == null) {
+                    cleanupOnFailure += { runCatching { (anchorSource as? AutoCloseable)?.close() } }
+                }
+                val karmaAnchorCache = KarmaAnchorCache(anchorSource)
                 // V0.9.3 - InboxGossip.attach subscribes this identity's own inbox topic immediately,
                 // same "attach = subscribe now" contract as veritas/virtus/karma/posts above.
                 // MailSender/SentFolder are plain, resource-free objects - constructed here purely so
@@ -904,6 +953,11 @@ class BrowserServer private constructor(
                 // start) leaves no thread behind. Registered first, so the rollback stops it LAST of the
                 // supervised parts but BEFORE the earlier-attached layers they depend on (reverse attach order).
                 val supervisor = NodeServiceSupervisor("lapis-browser")
+                // stopped by the supervisor, ahead of the storage
+                supervisor.register("chain-verifier") { chainVerifier.close() }
+                if (karmaAnchorSource == null) {
+                    supervisor.register("karma-anchor") { (anchorSource as? AutoCloseable)?.close() }
+                }
                 cleanupOnFailure += { supervisor.stopAll() }
 
                 // DHT fallback (default on). Order matters: the DHT is attached over the already attached
@@ -1293,6 +1347,15 @@ class BrowserServer private constructor(
                         mailAcceptanceGates = acceptance.mailGateNames(),
                         mailBlocked = acceptance.mailBlocks.toStatus(),
                         configFile = BrowserConfig.FILE_NAME,
+                        electrum =
+                            chainVerifier.snapshot().let {
+                                ElectrumStatusResponse(
+                                    serverCount = it.serverCount,
+                                    mode = it.mode.name.lowercase(),
+                                    queueLength = it.queueLength,
+                                    lastErrorClass = it.lastErrorClass ?: "none",
+                                )
+                            },
                         holePunching =
                             node.holePunching.let { punch ->
                                 val status = punch?.status()

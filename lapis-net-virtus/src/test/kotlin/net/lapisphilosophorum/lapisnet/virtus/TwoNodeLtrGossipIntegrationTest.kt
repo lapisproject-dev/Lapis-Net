@@ -37,8 +37,8 @@ class TwoNodeLtrGossipIntegrationTest :
 
                 val pubsubA = GossipPubSub.attach(nodeA)
                 val pubsubB = GossipPubSub.attach(nodeB)
-                val ltrA = LtrGossip.attach(pubsubA, storageA)
-                val ltrB = LtrGossip.attach(pubsubB, storageB)
+                val ltrA = LtrGossip.attach(pubsubA, storageA, null, AllVerifiedProvider)
+                val ltrB = LtrGossip.attach(pubsubB, storageB, null, AllVerifiedProvider)
 
                 nodeA.connect(PeerInfo(nodeB.peerId, nodeB.listenAddresses()))
 
@@ -59,6 +59,9 @@ class TwoNodeLtrGossipIntegrationTest :
                 recordsOnB shouldBe listOf(record)
                 ltrB.currentWeight(cid, viewId, atEpochSeconds = record.timestampSeconds) shouldBe
                     LtrWeightCalculator.decayedWeightMsat(record, record.timestampSeconds)
+
+                // the same record carries no weight on a node that cannot verify it
+                LtrProofStatusProvider.WITHOUT_VERIFIER.statusOf(record).check shouldBe ProofCheck.NOT_CHECKABLE
 
                 // Durable persistence: node B's local blockstore must hold the exact same bytes A
                 // announced, addressable by the same content-addressed CID.

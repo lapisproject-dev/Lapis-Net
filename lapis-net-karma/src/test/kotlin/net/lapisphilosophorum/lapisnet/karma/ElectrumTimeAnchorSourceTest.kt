@@ -13,9 +13,16 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import net.lapisphilosophorum.lapisnet.chain.BitcoinAddressDerivation
+import net.lapisphilosophorum.lapisnet.chain.BoundedElectrumClient
+import net.lapisphilosophorum.lapisnet.chain.CoinbaseProof
+import net.lapisphilosophorum.lapisnet.chain.ElectrumRpc
+import net.lapisphilosophorum.lapisnet.chain.ElectrumRpcException
+import net.lapisphilosophorum.lapisnet.chain.ElectrumServers
+import net.lapisphilosophorum.lapisnet.chain.HistoryEntry
+import net.lapisphilosophorum.lapisnet.chain.MerkleProof
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
-import java.time.Duration
 
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
@@ -33,13 +40,43 @@ private class FakeElectrumRpc(
         return historyByScriptHash[scriptHash.toHex()] ?: emptyList()
     }
 
-    override fun rawTransaction(txHash: ByteArray): ByteArray {
+    override fun rawTransaction(txidInternal: ByteArray): ByteArray {
         if (failRawTx) throw ElectrumRpcException("simulated raw transaction failure")
-        return rawTxByHash[txHash.toHex()]
-            ?: throw ElectrumRpcException("no such transaction in fake: ${txHash.toHex()}")
+        return rawTxByHash[txidInternal.toHex()]
+            ?: throw ElectrumRpcException("no such transaction in fake: ${txidInternal.toHex()}")
     }
 
     override fun tipHeight(): Int = tip
+
+    override fun transactionMerkle(
+        txidInternal: ByteArray,
+        height: Int,
+    ): MerkleProof = error("not used by karma")
+
+    override fun coinbaseProof(height: Int): CoinbaseProof = error("not used by karma")
+
+    override fun blockHeaders(
+        startHeight: Int,
+        count: Int,
+    ): List<ByteArray> = error("not used by karma")
+}
+
+private abstract class FailingTipRpc : ElectrumRpc {
+    override fun scriptHashHistory(scriptHash: ByteArray) = emptyList<HistoryEntry>()
+
+    override fun rawTransaction(txidInternal: ByteArray) = ByteArray(0)
+
+    override fun transactionMerkle(
+        txidInternal: ByteArray,
+        height: Int,
+    ): MerkleProof = error("not used by karma")
+
+    override fun coinbaseProof(height: Int): CoinbaseProof = error("not used by karma")
+
+    override fun blockHeaders(
+        startHeight: Int,
+        count: Int,
+    ): List<ByteArray> = error("not used by karma")
 }
 
 /** Builds a real (via `bitcoin-kmp`'s own transaction-building API, not hand-rolled bytes) P2WPKH-
@@ -65,7 +102,7 @@ private fun buildUnrelatedTransaction(seed: Byte): Transaction =
     buildSpendingTransaction(Secp256k1KeyPair.generate().publicKey, seed)
 
 private fun anchorSource(rpc: ElectrumRpc): ElectrumTimeAnchorSource =
-    ElectrumTimeAnchorSource(emptyList(), rpc, Duration.ofSeconds(1), maxHistoryEntriesScanned = 2_000)
+    ElectrumTimeAnchorSource(rpc, maxHistoryEntriesScanned = 2_000)
 
 class ElectrumTimeAnchorSourceTest :
     FunSpec({
@@ -227,7 +264,7 @@ class ElectrumTimeAnchorSourceTest :
                     rawTxByHash = rawTxByHash,
                 )
             val source =
-                ElectrumTimeAnchorSource(emptyList(), rpc, Duration.ofSeconds(1), maxHistoryEntriesScanned = cap)
+                ElectrumTimeAnchorSource(rpc, maxHistoryEntriesScanned = cap)
 
             source.findFirstOutgoingTransaction(pubkey) shouldBe TimeAnchorLookupResult.NotFound
         }
@@ -243,7 +280,7 @@ class ElectrumTimeAnchorSourceTest :
                     historyByScriptHash = mapOf(scriptHash.toHex() to listOf(HistoryEntry(txHash, height = 1))),
                     rawTxByHash = mapOf(txHash.toHex() to Transaction.write(tx)),
                 )
-            val source = ElectrumTimeAnchorSource(emptyList(), rpc, Duration.ofSeconds(1), maxHistoryEntriesScanned = 3)
+            val source = ElectrumTimeAnchorSource(rpc, maxHistoryEntriesScanned = 3)
 
             val result = source.findFirstOutgoingTransaction(pubkey)
 
@@ -258,11 +295,7 @@ class ElectrumTimeAnchorSourceTest :
 
         test("currentChainTipHeight throws (never returns a placeholder) when the rpc fails") {
             val failingRpc =
-                object : ElectrumRpc {
-                    override fun scriptHashHistory(scriptHash: ByteArray) = emptyList<HistoryEntry>()
-
-                    override fun rawTransaction(txHash: ByteArray) = ByteArray(0)
-
+                object : FailingTipRpc() {
                     override fun tipHeight(): Int = throw ElectrumRpcException("simulated failure")
                 }
 
@@ -271,18 +304,14 @@ class ElectrumTimeAnchorSourceTest :
 
         test("currentChainTipHeight's thrown exception never carries the rpc's raw message") {
             // A raw ElectrumRpcException.message can embed a compromised/misbehaving Electrum
-            // server's own response text (see RealElectrumRpc.tipHeight's "... response missing
+            // server's own response text (see BoundedElectrumClient.tipHeight's "... response missing
             // height: $response" message) - that text must never reach a caller, let alone
             // KarmaAnchorCache.currentClaimFor's KarmaAnchorResolutionException and, from there,
             // POST /api/karma's HTTP response body. Mirrors findFirstOutgoingTransaction's
             // identical sanitization for the genesis-lookup path.
             val secretLookingServerText = "attacker-controlled-response-fragment-should-never-leak"
             val failingRpc =
-                object : ElectrumRpc {
-                    override fun scriptHashHistory(scriptHash: ByteArray) = emptyList<HistoryEntry>()
-
-                    override fun rawTransaction(txHash: ByteArray) = ByteArray(0)
-
+                object : FailingTipRpc() {
                     override fun tipHeight(): Int = throw ElectrumRpcException(secretLookingServerText)
                 }
 
@@ -291,11 +320,11 @@ class ElectrumTimeAnchorSourceTest :
             thrown.message shouldNotContain secretLookingServerText
         }
 
-        test("RealElectrumRpc against an empty server list throws only when actually used, not on construction") {
-            // Constructing must not throw or attempt any connection - see RealElectrumRpc's doc
+        test("BoundedElectrumClient against an empty server list throws only when actually used, not on construction") {
+            // Constructing must not throw or attempt any connection - see BoundedElectrumClient's doc
             // comment on lazy connection. Only an actual call touches the network (or, here, fails
             // immediately because there is nothing configured to connect to).
-            val rpc = RealElectrumRpc(emptyList())
+            val rpc = BoundedElectrumClient(emptyList(), null)
 
             shouldThrow<ElectrumRpcException> { rpc.scriptHashHistory(ByteArray(32)) }
         }

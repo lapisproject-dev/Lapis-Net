@@ -190,7 +190,7 @@ soon as V0.2 lands, instead of only after every scoring dimension exists.
 + Nabu persistence (mirroring the Veritas V0.1.5/V0.1.7 pattern), 10%/24h
 decay math, accumulation (independent records per (cid, view) pair, never
 merged). Structural-only `OnChainProof` — no live Bitcoin chain
-verification yet (known, documented limitation).
+verification in this wave (added later, see "Wave — chain verification of on-chain LTR proofs").
 
 | V0.2.2
 | Minimal-Browser (MVP): a local, loopback-only Ktor HTTP server embedding
@@ -2452,3 +2452,9 @@ _Status: released in `v0.15.0`. No wire format change, no migration. Verified on
 * *Open:* to be removed when https://github.com/libp2p/jvm-libp2p/pull/572 is released (1.4.1 does not contain it); the workaround duplicates library internals and has to be re-checked on every jvm-libp2p bump.
 
 Also in `v0.16.0`: `MultiNodeCallSignalsOverCircuitsTest` no longer fails when a circuit expires during the wait for a refused call (test only).
+
+== Wave — chain verification of on-chain LTR proofs
+
+* *Status:* unreleased; no wire format change, no migration (one new local file); verified with a fake Electrum server and synthetic transactions and headers only.
+* *Done:* module `lapis-net-chain` (bounded Electrum client, headers, proof of work, merkle paths, transport policy), `OnChainProofVerifier`, the `LNV1` commitment format, only verified records carry weight, Electrum options in the browser, proof status in the timeline. Details: `architecture.adoc`, "Chain verification of on-chain LTR proofs".
+* *Open:* a test against a real Electrum server; server quorum; TLS; verification of the time anchor of received Karma votes; an authoring endpoint for on-chain boosts; a re-check after a deep reorganisation; an external review.

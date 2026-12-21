@@ -52,8 +52,9 @@ and Farcaster have millions of users and mature client ecosystems; Lapis Net doe
   are *not protected by forward secrecy*, and deleting or rolling back the files is not detected (see
   link:docs/architecture.adoc[docs/architecture.adoc]). The call history is still held in memory only.
 * Since `v0.14.0` a received direct message with attachments can be forwarded in both modes, a received mail with attachments in anonymity mode only (the node fetches first, then sends once).
-* *On-chain payment claims are not checked against the chain*: LTR amounts backed by an on-chain proof (and Karma time
-  anchors) can be made up at no cost. Do not treat them as evidence of spending.
+* *On-chain LTR boosts count only after a chain check* (unreleased): it needs an Electrum server that you configure
+  (`--electrum-servers`, none by default). Verified only against a fake server and synthetic data, never against a real
+  Bitcoin or Electrum server. Karma time anchors of received votes are still not verified.
 * There is no embedded Lightning node (proof verification only), no group calls, no video and no
   multi-device messaging.
 

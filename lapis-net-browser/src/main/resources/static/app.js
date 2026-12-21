@@ -95,10 +95,109 @@ function credibilityBadgeClass(post) {
   return post.credibilityScoreMicros >= RESOLVED_HIGH_THRESHOLD_MICROS ? "resolved-high" : "resolved-low";
 }
 
+// Only proofs this node has verified carry weight; the others are shown by the proof badge.
 function ltrWeightText(post) {
-  if (post.ltrRecordCount === 0 || post.ltrWeightMsat <= 0) return "No boosts yet";
+  if (post.ltrVerifiedCount === 0 || post.ltrWeightMsat <= 0) return "No boosts yet";
   const sats = (post.ltrWeightMsat / 1000).toFixed(2);
-  return `Boosted ${sats} sats by ${post.ltrRecordCount} supporter${post.ltrRecordCount === 1 ? "" : "s"}`;
+  return `Boosted ${sats} sats by ${post.ltrVerifiedCount} supporter${post.ltrVerifiedCount === 1 ? "" : "s"}`;
+}
+
+// Fixed texts per reason code; an unknown code falls back to a generic one. Never shows server text.
+const PROOF_REASON_TEXT = {
+  lightning: "verified (Lightning)",
+  onchain: "verified on chain",
+  pending: "not verified yet – waiting for the check",
+  unconfirmed: "not verified – waiting for confirmations",
+  tx_not_found: "not verified – transaction not found",
+  wrong_recipient: "not verified – pays a different recipient",
+  amount_exceeds_payment: "not verified – claims more than was paid",
+  binding_mismatch: "not verified – payment belongs to another boost",
+  missing_binding: "not verified – payment does not name a boost",
+  bad_output_index: "not verified – named output does not exist",
+  duplicate_payment: "not verified – payment already used",
+  expired: "not verified – gave up waiting",
+  timestamp_after_confirmation: "not verified – dated after the payment",
+  invalid_transaction: "not verified – transaction cannot be proven",
+  no_server_configured: "not checkable – no Electrum server configured",
+  anonymity_mode: "not checkable – anonymity mode, no Electrum proxy",
+  server_unreachable: "not checkable – Electrum server unreachable",
+  queue_full: "not checkable – too many proofs waiting",
+  difficulty_floor: "not checkable – block difficulty too low",
+  history_too_large: "not checkable – address history too large",
+};
+
+let electrumMode = null;
+
+function proofReasonText(record) {
+  const known = Object.prototype.hasOwnProperty.call(PROOF_REASON_TEXT, record.proofCheckReason);
+  const text = known ? PROOF_REASON_TEXT[record.proofCheckReason] : "not verified";
+  return record.proofCheckReason === "unconfirmed" && typeof record.confirmations === "number"
+    ? `${text} (${record.confirmations}/6)`
+    : text;
+}
+
+function proofBadgeText(post) {
+  const notCounted = post.ltrUnverifiedCount + post.ltrNotCheckableCount;
+  if (notCounted === 0) return "✓ Boosts verified";
+  let text = `⚠ ${notCounted} boost proof${notCounted === 1 ? "" : "s"} not counted`;
+  if (post.ltrNotCheckableCount > 0 && electrumMode === "none") text += " – no Electrum server configured";
+  if (post.ltrNotCheckableCount > 0 && electrumMode === "blocked_by_anonymity") text += " – anonymity mode";
+  return text;
+}
+
+async function showProofRecords(cid, badge, container) {
+  if (badge.getAttribute("aria-expanded") === "true") {
+    badge.setAttribute("aria-expanded", "false");
+    container.hidden = true;
+    return;
+  }
+  badge.setAttribute("aria-expanded", "true");
+  container.hidden = false;
+  container.textContent = "loading…";
+  try {
+    const records = await fetchJson("/api/ltr/records?cid=" + encodeURIComponent(cid));
+    const table = document.createElement("table");
+    table.className = "proof-table";
+    const caption = document.createElement("caption");
+    caption.textContent = "Boost proofs for this post";
+    table.appendChild(caption);
+    const head = table.createTHead().insertRow();
+    for (const title of ["Type", "Sats", "Date", "Payer", "Status"]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = title;
+      head.appendChild(th);
+    }
+    const body = table.createTBody();
+    for (const record of records) {
+      const row = body.insertRow();
+      for (const value of [
+        record.proofType === "lightning" ? "Lightning" : "On-chain",
+        (record.initialValueMsat / 1000).toFixed(2),
+        new Date(record.timestampSeconds * 1000).toLocaleDateString("en"),
+        shortFingerprint(record.payerFingerprint),
+        proofReasonText(record),
+      ]) {
+        row.insertCell().textContent = value;
+      }
+    }
+    container.textContent = "";
+    container.appendChild(table);
+  } catch (error) {
+    container.textContent = "Boost proofs unavailable.";
+  }
+}
+
+function renderProofBadge(li, post) {
+  const badge = li.querySelector(".timeline-proof-badge");
+  const container = li.querySelector(".timeline-proof-records");
+  if (!post.ltrRecordCount) return;
+  const text = proofBadgeText(post);
+  badge.hidden = false;
+  badge.textContent = text;
+  badge.setAttribute("aria-label", `${text.replace(/^[✓⚠] /, "")}. Show boost proofs`);
+  badge.classList.add(post.ltrUnverifiedCount + post.ltrNotCheckableCount === 0 ? "proof-ok" : "proof-warn");
+  badge.addEventListener("click", () => showProofRecords(post.cid, badge, container));
 }
 
 // Pairs the raw number with a plain word, matching ltrWeightText()'s/credibilityBadgeText()'s
@@ -257,6 +356,28 @@ function renderAnonymityStatus(status) {
       : "";
 }
 
+function renderElectrumStatus(electrum) {
+  const target = document.getElementById("node-status-electrum");
+  if (!electrum) {
+    target.textContent = "unavailable";
+    return;
+  }
+  electrumMode = electrum.mode;
+  const modes = {
+    clearnet: "direct connection",
+    socks: "through a SOCKS proxy",
+    blocked_by_anonymity: "off – anonymity mode without a SOCKS proxy",
+    none: "off – no Electrum server configured, on-chain boosts do not count",
+  };
+  let text = Object.prototype.hasOwnProperty.call(modes, electrum.mode) ? modes[electrum.mode] : "unknown";
+  if (electrum.mode === "clearnet" || electrum.mode === "socks") {
+    text += ` (${electrum.serverCount} server(s), ${electrum.queueLength} waiting`;
+    if (electrum.lastErrorClass !== "none") text += `, last problem: ${electrum.lastErrorClass}`;
+    text += ")";
+  }
+  target.textContent = text;
+}
+
 // V0.9.15 status panel. Every value is written through textContent; the node only ever sends enum-like strings,
 // booleans and numbers here, never absolute paths.
 async function loadNodeStatus() {
@@ -272,6 +393,7 @@ async function loadNodeStatus() {
       : "off";
     document.getElementById("node-status-publish").textContent = status.publishRelayReliability ? "on" : "off";
     renderAnonymityStatus(status);
+    renderElectrumStatus(status.electrum);
     document.getElementById("node-status-acceptance-text").textContent =
       status.acceptanceGates.length === 0
         ? "No rule active: everybody is accepted."
@@ -326,6 +448,7 @@ function renderTimelineItem(post) {
   li.querySelector(".timeline-timestamp").textContent = formatRelativeTime(post.publishedAtEpochSeconds);
   li.querySelector(".timeline-text").textContent = timelineBodyText(post);
   li.querySelector(".timeline-ltr").textContent = ltrWeightText(post);
+  renderProofBadge(li, post);
 
   // Karma is visually and structurally its own row, separate from the credibility badge above -
   // it never implies sort order or truth, only a personalized like count/score (see the

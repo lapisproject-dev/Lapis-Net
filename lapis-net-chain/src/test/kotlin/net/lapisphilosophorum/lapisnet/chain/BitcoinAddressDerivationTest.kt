@@ -1,4 +1,4 @@
-package net.lapisphilosophorum.lapisnet.karma
+package net.lapisphilosophorum.lapisnet.chain
 
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe

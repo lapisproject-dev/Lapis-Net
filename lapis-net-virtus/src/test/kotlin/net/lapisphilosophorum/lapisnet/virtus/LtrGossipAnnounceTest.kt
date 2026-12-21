@@ -82,7 +82,7 @@ class LtrGossipAnnounceTest :
             try {
                 val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-announce-dup"))
                 val pubsub = GossipPubSub.attach(node)
-                val ltr = LtrGossip.attach(pubsub, storage)
+                val ltr = LtrGossip.attach(pubsub, storage, null, AllVerifiedProvider)
                 try {
                     val payer = identity.secp256k1KeyPair
                     val viewId = Secp256k1KeyPair.generate()
@@ -127,7 +127,7 @@ class LtrGossipAnnounceTest :
             try {
                 val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-announce-retry"))
                 val pubsub = GossipPubSub.attach(node)
-                val ltr = LtrGossip.attach(pubsub, storage)
+                val ltr = LtrGossip.attach(pubsub, storage, null, AllVerifiedProvider)
                 try {
                     val payer = identity.secp256k1KeyPair
                     val viewId = Secp256k1KeyPair.generate()
@@ -167,7 +167,7 @@ class LtrGossipAnnounceTest :
             try {
                 val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-announce-two-real"))
                 val pubsub = GossipPubSub.attach(node)
-                val ltr = LtrGossip.attach(pubsub, storage)
+                val ltr = LtrGossip.attach(pubsub, storage, null, AllVerifiedProvider)
                 try {
                     val payer = identity.secp256k1KeyPair
                     val viewId = Secp256k1KeyPair.generate()
@@ -229,7 +229,7 @@ class LtrGossipAnnounceTest :
             try {
                 val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-announce-concurrent"))
                 val pubsub = GossipPubSub.attach(node)
-                val ltr = LtrGossip.attach(pubsub, storage)
+                val ltr = LtrGossip.attach(pubsub, storage, null, AllVerifiedProvider)
                 try {
                     val payer = identity.secp256k1KeyPair
                     val viewId = Secp256k1KeyPair.generate()

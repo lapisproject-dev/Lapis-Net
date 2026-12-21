@@ -32,6 +32,10 @@ data class TimelineEntry(
     val credibility: Credibility,
     val ltrWeightMsat: Double,
     val ltrRecordCount: Int,
+    /** The three counts add up to [ltrRecordCount]; only the verified records make up [ltrWeightMsat]. */
+    val ltrVerifiedCount: Int,
+    val ltrUnverifiedCount: Int,
+    val ltrNotCheckableCount: Int,
     val karmaScore: Double,
     val karmaVoteCount: Int,
     val filteredOut: Boolean,

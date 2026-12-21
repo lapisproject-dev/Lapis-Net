@@ -10,6 +10,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.serialization.json.Json
+import net.lapisphilosophorum.lapisnet.chain.ElectrumServerConfig
 import net.lapisphilosophorum.lapisnet.directory.DirectoryAnonymityMode
 import net.lapisphilosophorum.lapisnet.directory.DirectoryModeState
 import net.lapisphilosophorum.lapisnet.directory.FileDirectoryModeStore
@@ -21,6 +22,9 @@ import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.networking.config.AnonymityMode
 import net.lapisphilosophorum.lapisnet.networking.config.NodeWiringOptions
 import net.lapisphilosophorum.lapisnet.networking.dcutr.HolePunchMode
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.nio.file.Files
 import kotlin.time.Duration.Companion.seconds
 
@@ -111,6 +115,37 @@ class BrowserServerAnonymityTest :
                 own.shouldNotBeNull().addresses.isNotEmpty() shouldBe true
             } finally {
                 server.stop()
+            }
+        }
+
+        test("anonymity on: a configured Electrum server without SOCKS or opt-in is never contacted").config(
+            timeout = 120.seconds,
+        ) {
+            ServerSocket(0, 10, InetAddress.getLoopbackAddress()).use { electrum ->
+                val config =
+                    BrowserConfig(
+                        NodeWiringOptions(anonymity = AnonymityMode.ON, holePunching = HolePunchMode.OFF),
+                        electrum =
+                            ElectrumSettings(listOf(ElectrumServerConfig("127.0.0.1", electrum.localPort))),
+                    )
+                val server = startWiredTestServer(config = config)
+                try {
+                    val port = server.boundPort
+                    val (code, body) =
+                        rawHttp(
+                            port,
+                            "GET",
+                            "/api/node/status",
+                            mapOf("Host" to "127.0.0.1:$port", "Sec-Fetch-Site" to "same-origin"),
+                        )
+                    code shouldBe 200
+                    body shouldContain "\"mode\":\"blocked_by_anonymity\""
+                    body shouldNotContain electrum.localPort.toString() + "\""
+                    electrum.soTimeout = 1_000
+                    shouldThrow<SocketTimeoutException> { electrum.accept() }
+                } finally {
+                    server.stop()
+                }
             }
         }
 

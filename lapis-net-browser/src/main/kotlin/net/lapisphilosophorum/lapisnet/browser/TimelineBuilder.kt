@@ -4,8 +4,10 @@ import io.ipfs.cid.Cid
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.karma.KarmaVote
 import net.lapisphilosophorum.lapisnet.trust.TrustGraph
+import net.lapisphilosophorum.lapisnet.virtus.LtrProofStatusProvider
 import net.lapisphilosophorum.lapisnet.virtus.LtrRecord
 import net.lapisphilosophorum.lapisnet.virtus.LtrWeightCalculator
+import net.lapisphilosophorum.lapisnet.virtus.ProofCheck
 
 /**
  * Combines Veritas trust-graph credibility ([CredibilityCalculator]) and Virtus/LTR sort-weight
@@ -61,6 +63,7 @@ object TimelineBuilder {
         localIdentity: Secp256k1PublicKey,
         candidates: List<TimelineCandidate>,
         ltrRecordsByCid: Map<Cid, List<LtrRecord>>,
+        ltrStatus: LtrProofStatusProvider,
         options: TimelineOptions = TimelineOptions(),
         karmaVotesByCid: Map<Cid, List<KarmaVote>> = emptyMap(),
         karmaVotesByVoter: (Secp256k1PublicKey) -> List<KarmaVote> = { emptyList() },
@@ -75,7 +78,10 @@ object TimelineBuilder {
                         confirmers = candidate.confirmers,
                     )
                 val records = ltrRecordsByCid[candidate.cid] ?: emptyList()
-                val ltrWeightMsat = LtrWeightCalculator.accumulatedWeightMsat(records, options.atEpochSeconds)
+                // each status is read once, so that weight and counts can not disagree
+                val checks = records.associateWith { ltrStatus.statusOf(it) }
+                val ltrWeightMsat =
+                    LtrWeightCalculator.accumulatedWeightMsat(records, { checks.getValue(it) }, options.atEpochSeconds)
 
                 val karmaVotes = karmaVotesByCid[candidate.cid] ?: emptyList()
                 val karmaScore =
@@ -105,6 +111,9 @@ object TimelineBuilder {
                     credibility = credibility,
                     ltrWeightMsat = ltrWeightMsat,
                     ltrRecordCount = records.size,
+                    ltrVerifiedCount = records.count { checks.getValue(it).check == ProofCheck.VERIFIED },
+                    ltrUnverifiedCount = records.count { checks.getValue(it).check == ProofCheck.UNVERIFIED },
+                    ltrNotCheckableCount = records.count { checks.getValue(it).check == ProofCheck.NOT_CHECKABLE },
                     karmaScore = karmaScore,
                     karmaVoteCount = karmaVotes.size,
                     filteredOut = filteredOut,

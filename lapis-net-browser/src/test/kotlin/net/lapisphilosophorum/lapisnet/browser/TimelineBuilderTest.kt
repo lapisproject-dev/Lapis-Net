@@ -11,6 +11,7 @@ import net.lapisphilosophorum.lapisnet.karma.KarmaVote
 import net.lapisphilosophorum.lapisnet.karma.MAX_STRUCTURAL_BLOCK_HEIGHT
 import net.lapisphilosophorum.lapisnet.trust.TrustGraph
 import net.lapisphilosophorum.lapisnet.trust.VeritasGrant
+import net.lapisphilosophorum.lapisnet.virtus.LtrProofStatusProvider
 import net.lapisphilosophorum.lapisnet.virtus.LtrRecord
 import net.lapisphilosophorum.lapisnet.virtus.OnChainProof
 
@@ -30,7 +31,7 @@ class TimelineBuilderTest :
             val local = Secp256k1KeyPair.generate().publicKey
             val graph = TrustGraph.fromEdges(emptyList())
 
-            val entries = TimelineBuilder.build(graph, local, emptyList(), emptyMap())
+            val entries = TimelineBuilder.build(graph, local, emptyList(), emptyMap(), AllVerifiedProvider)
 
             entries.shouldBeEmpty()
         }
@@ -47,6 +48,7 @@ class TimelineBuilderTest :
                     local.publicKey,
                     listOf(candidate),
                     emptyMap(),
+                    AllVerifiedProvider,
                     // A threshold of the maximum possible score would filter out virtually any
                     // RESOLVED candidate - but NO_PATH must still never be filtered.
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 1_000_000),
@@ -69,6 +71,7 @@ class TimelineBuilderTest :
                     local.publicKey,
                     listOf(candidate),
                     emptyMap(),
+                    AllVerifiedProvider,
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 250_000),
                 )
 
@@ -119,6 +122,7 @@ class TimelineBuilderTest :
                     local.publicKey,
                     candidates,
                     ltrRecordsByCid,
+                    AllVerifiedProvider,
                     TimelineBuilder.TimelineOptions(atEpochSeconds = now),
                 )
 
@@ -133,7 +137,14 @@ class TimelineBuilderTest :
             val newer = TimelineCandidate(testCid(2), newerAuthor, publishedAtEpochSeconds = 2_000)
             val graph = TrustGraph.fromEdges(emptyList())
 
-            val entries = TimelineBuilder.build(graph, local.publicKey, listOf(older, newer), emptyMap())
+            val entries =
+                TimelineBuilder.build(
+                    graph,
+                    local.publicKey,
+                    listOf(older, newer),
+                    emptyMap(),
+                    AllVerifiedProvider,
+                )
 
             entries.map { it.cid } shouldBe listOf(newer.cid, older.cid)
         }
@@ -149,6 +160,7 @@ class TimelineBuilderTest :
                     local.publicKey,
                     listOf(candidate),
                     emptyMap(),
+                    AllVerifiedProvider,
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 1_000_000),
                 )
 
@@ -161,7 +173,14 @@ class TimelineBuilderTest :
             val candidate = TimelineCandidate(testCid(1), author, publishedAtEpochSeconds = 1_000)
             val graph = TrustGraph.fromEdges(emptyList())
 
-            val entries = TimelineBuilder.build(graph, local.publicKey, listOf(candidate), emptyMap())
+            val entries =
+                TimelineBuilder.build(
+                    graph,
+                    local.publicKey,
+                    listOf(candidate),
+                    emptyMap(),
+                    AllVerifiedProvider,
+                )
 
             entries.single().ltrRecordCount shouldBe 0
             entries.single().ltrWeightMsat shouldBe 0.0
@@ -185,6 +204,7 @@ class TimelineBuilderTest :
                     local.publicKey,
                     listOf(candidate),
                     emptyMap(),
+                    AllVerifiedProvider,
                     karmaVotesByCid = mapOf(cid to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
                 )
@@ -217,6 +237,7 @@ class TimelineBuilderTest :
                     local.publicKey,
                     listOf(candidate),
                     emptyMap(),
+                    AllVerifiedProvider,
                     karmaVotesByCid = mapOf(cid to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
                 )
@@ -249,6 +270,7 @@ class TimelineBuilderTest :
                     local.publicKey,
                     listOf(candidate),
                     emptyMap(),
+                    AllVerifiedProvider,
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 250_000),
                     karmaVotesByCid = mapOf(cid to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
@@ -285,10 +307,34 @@ class TimelineBuilderTest :
                     local.publicKey,
                     listOf(older, newer),
                     emptyMap(),
+                    AllVerifiedProvider,
                     karmaVotesByCid = mapOf(cidOlderHighKarma to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
                 )
 
             entries.map { it.cid } shouldBe listOf(newer.cid, older.cid)
+        }
+
+        test("without a verifier an on-chain boost adds no weight and is counted as not checkable") {
+            val local = Secp256k1KeyPair.generate()
+            val viewId = Secp256k1KeyPair.generate().publicKey
+            val candidate = TimelineCandidate(testCid(1), local.publicKey, publishedAtEpochSeconds = 1_000)
+            val record =
+                LtrRecord.create(local, testCid(1), viewId, initialValueMsat = 5_000, proof = testProof())
+
+            val entry =
+                TimelineBuilder
+                    .build(
+                        TrustGraph.fromEdges(emptyList()),
+                        local.publicKey,
+                        listOf(candidate),
+                        mapOf(testCid(1) to listOf(record)),
+                        LtrProofStatusProvider.WITHOUT_VERIFIER,
+                    ).single()
+
+            entry.ltrWeightMsat shouldBe 0.0
+            entry.ltrRecordCount shouldBe 1
+            entry.ltrVerifiedCount shouldBe 0
+            entry.ltrNotCheckableCount shouldBe 1
         }
     })

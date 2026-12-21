@@ -117,7 +117,15 @@ private fun <T> session(
         try {
             val pubsub = GossipPubSub.attach(node)
             try {
-                val gossip = LtrGossip.attach(pubsub, storage, dir.resolve(LTR_INDEX_FILE), maxEntries, index)
+                val gossip =
+                    LtrGossip.attach(
+                        pubsub,
+                        storage,
+                        dir.resolve(LTR_INDEX_FILE),
+                        maxEntries,
+                        index,
+                        statusProvider = AllVerifiedProvider,
+                    )
                 try {
                     return block(storage, gossip)
                 } finally {

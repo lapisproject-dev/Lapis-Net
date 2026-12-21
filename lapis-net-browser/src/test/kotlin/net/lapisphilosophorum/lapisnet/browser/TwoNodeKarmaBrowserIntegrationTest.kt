@@ -34,9 +34,9 @@ private val json = Json { ignoreUnknownKeys = true }
 private const val WARMUP_TOPIC = "lapisnet-browser-karma-demo:warmup:v1"
 
 /** A [BitcoinTimeAnchorSource] that always reports "not found", with zero real network I/O -
- * BrowserServer.start()'s default real [net.lapisphilosophorum.lapisnet.karma.ElectrumTimeAnchorSource]
+ * BrowserServer.start()'s default real [net.lapisphilosophorum.lapisnet.chain.ElectrumTimeAnchorSource]
  * would always fail with [TimeAnchorLookupResult.LookupFailed] in this sandboxed test environment
- * (no reachable Electrum server, see [net.lapisphilosophorum.lapisnet.karma.ElectrumServers.PLACEHOLDER]'s
+ * (no reachable Electrum server, see [net.lapisphilosophorum.lapisnet.chain.ElectrumServers.PLACEHOLDER]'s
  * doc comment), which would make casting a real vote via `POST /api/karma` impossible - this fake
  * resolves cleanly to [net.lapisphilosophorum.lapisnet.karma.NoAnchorClaim] instead, letting this
  * test exercise the real vote-creation/gossip/propagation path end-to-end without needing a real

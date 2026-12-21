@@ -20,6 +20,7 @@ import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
 import net.lapisphilosophorum.lapisnet.networking.LapisNode
 import net.lapisphilosophorum.lapisnet.networking.deriveLibp2pPeerId
+import net.lapisphilosophorum.lapisnet.storage.BlockDigestManifest
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -420,6 +421,7 @@ class LtrGossipOnGossipMessageTest :
                 index.recordsFor(cid, viewId.publicKey) shouldBe listOf(genuineRecord)
                 LtrWeightCalculator.accumulatedWeightMsat(
                     index.recordsFor(cid, viewId.publicKey),
+                    AllVerifiedProvider,
                     atEpochSeconds = genuineRecord.timestampSeconds,
                 ) shouldBe LtrWeightCalculator.decayedWeightMsat(genuineRecord, genuineRecord.timestampSeconds)
             } finally {
@@ -462,6 +464,7 @@ class LtrGossipOnGossipMessageTest :
                 index.recordsFor(cid, viewId.publicKey) shouldBe listOf(firstRecord, secondRecord)
                 LtrWeightCalculator.accumulatedWeightMsat(
                     index.recordsFor(cid, viewId.publicKey),
+                    AllVerifiedProvider,
                     atEpochSeconds = firstRecord.timestampSeconds,
                 ) shouldBe
                     LtrWeightCalculator.decayedWeightMsat(firstRecord, firstRecord.timestampSeconds) +
@@ -552,5 +555,106 @@ class LtrGossipOnGossipMessageTest :
             } finally {
                 node.stop()
             }
+        }
+
+        test("on-chain records over the intake budget are ignored, not stored, not indexed, not forwarded") {
+            val identity = DualKeyIdentity.generate()
+            val node = LapisNode.create(identity)
+            node.start(bootstrapPeers = emptyList())
+            try {
+                val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-ongossip-intake"))
+                val manifestPath = Files.createTempDirectory("ltr-ongossip-intake-m").resolve("m")
+                val manifest = BlockDigestManifest(manifestPath, "lapis-ltr-records v1", 100)
+                val from = DualKeyIdentity.generate().deriveLibp2pPeerId()
+                val payer = identity.secp256k1KeyPair
+                val viewId = Secp256k1KeyPair.generate().publicKey
+                val index = LtrRecordIndex(maxTracked = 100, maxPersisted = 2)
+                var now = 0L
+                val intake = OnChainIntakeLimiter(perPeerBurst = 1, clockMillis = { now })
+
+                val first = LtrRecord.create(payer, testCid(1), viewId, 1000, proof = testProof(1))
+                val second = LtrRecord.create(payer, testCid(2), viewId, 1000, proof = testProof(2))
+                val third = LtrRecord.create(payer, testCid(3), viewId, 1000, proof = testProof(3))
+
+                val bytes1 = LtrRecordCodec.encode(first)
+                val bytes2 = LtrRecordCodec.encode(second)
+                LtrGossip.onGossipMessage(bytes1, from, storage, index, manifest, intake) shouldBe
+                    ValidationResult.Valid
+                LtrGossip.onGossipMessage(bytes2, from, storage, index, manifest, intake) shouldBe
+                    ValidationResult.Ignore
+                index.isTrackedByContentId(second) shouldBe false
+                index.recordsFor(testCid(2), viewId).size shouldBe 0
+                // the refused record spent no persistence reservation: the second place is still free
+                index.tryReservePersistence(third) shouldBe true
+                manifest.close()
+            } finally {
+                node.stop()
+            }
+        }
+
+        test("Lightning records are never throttled by the on-chain intake budget") {
+            val identity = DualKeyIdentity.generate()
+            val node = LapisNode.create(identity)
+            node.start(bootstrapPeers = emptyList())
+            try {
+                val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-ongossip-intake-ln"))
+                val from = DualKeyIdentity.generate().deriveLibp2pPeerId()
+                val index = LtrRecordIndex()
+                val intake = OnChainIntakeLimiter(perPeerBurst = 1, globalBurst = 1) { 0L }
+                // the budget is used up by one on-chain record
+                val onChain =
+                    LtrRecord.create(
+                        identity.secp256k1KeyPair,
+                        testCid(9),
+                        Secp256k1KeyPair.generate().publicKey,
+                        1000,
+                        proof = testProof(9),
+                    )
+                val onChainBytes = LtrRecordCodec.encode(onChain)
+                LtrGossip.onGossipMessage(onChainBytes, from, storage, index, null, intake) shouldBe
+                    ValidationResult.Valid
+                repeat(5) { n ->
+                    val viewId = Secp256k1KeyPair.generate()
+                    val cid = testCid((20 + n).toByte())
+                    val proof = validLightningProof(cid, viewId, 1_000)
+                    val record =
+                        LtrRecord.create(
+                            identity.secp256k1KeyPair,
+                            cid,
+                            viewId.publicKey,
+                            1_000,
+                            proof = proof,
+                        )
+                    val bytes = LtrRecordCodec.encode(record)
+                    LtrGossip.onGossipMessage(bytes, from, storage, index, null, intake) shouldBe ValidationResult.Valid
+                    index.isTrackedByContentId(record) shouldBe true
+                }
+            } finally {
+                node.stop()
+            }
+        }
+
+        test("intakeDecision: verified records bypass the budget, known final results cost nothing") {
+            val from = DualKeyIdentity.generate().deriveLibp2pPeerId()
+            val payer = Secp256k1KeyPair.generate()
+            val viewId = Secp256k1KeyPair.generate().publicKey
+            val record = LtrRecord.create(payer, testCid(1), viewId, 1000, proof = testProof(1))
+            val intake = OnChainIntakeLimiter(globalBurst = 1, perPeerBurst = 1) { 0L }
+
+            fun provider(reason: ProofCheckReason) = LtrProofStatusProvider { ProofStatus(reason) }
+
+            val verified = provider(ProofCheckReason.VERIFIED_ONCHAIN)
+            val final = provider(ProofCheckReason.WRONG_RECIPIENT)
+            val pending = provider(ProofCheckReason.PENDING)
+            LtrGossip.intakeDecision(record, from, intake, verified) shouldBe IntakeDecision.BYPASS_VERIFIED
+            LtrGossip.intakeDecision(record, from, intake, final) shouldBe IntakeDecision.KNOWN_FINAL
+            LtrGossip.intakeDecision(record, from, intake, final) shouldBe IntakeDecision.KNOWN_FINAL
+            // neither of the above took the single token
+            LtrGossip.intakeDecision(record, from, intake, pending) shouldBe IntakeDecision.ADMITTED
+            LtrGossip.intakeDecision(record, from, intake, pending) shouldBe IntakeDecision.OVER_BUDGET
+            // a throwing provider counts as "not verified"
+            val broken = LtrProofStatusProvider { error("boom") }
+            LtrGossip.intakeDecision(record, from, intake, broken) shouldBe IntakeDecision.OVER_BUDGET
+            LtrGossip.intakeDecision(record, from, null, pending) shouldBe IntakeDecision.ADMITTED
         }
     })

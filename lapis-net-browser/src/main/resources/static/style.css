@@ -302,6 +302,65 @@ ul#timeline-list {
   font-size: 0.85rem;
 }
 
+.timeline-ltr-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+button.timeline-proof-badge {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+button.timeline-proof-badge[hidden] {
+  display: none;
+}
+
+button.timeline-proof-badge.proof-ok,
+button.timeline-proof-badge.proof-ok:hover {
+  background: var(--badge-high-bg);
+  color: var(--badge-high-text);
+}
+
+button.timeline-proof-badge.proof-warn,
+button.timeline-proof-badge.proof-warn:hover {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+button.timeline-proof-badge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.timeline-proof-records {
+  overflow-x: auto;
+  font-size: 0.85rem;
+}
+
+.proof-table {
+  border-collapse: collapse;
+}
+
+.proof-table caption {
+  text-align: left;
+  color: var(--muted);
+}
+
+.proof-table th,
+.proof-table td {
+  border: 1px solid var(--border);
+  padding: 0.2rem 0.5rem;
+  text-align: left;
+}
+
 /* Karma is its own row, visually and structurally separate from the credibility badge and the
    LTR-boost line above - it never implies sort order or truth, only a personalized like
    count/score. See KarmaScoring's server-side doc comment and TimelineBuilder.build's doc

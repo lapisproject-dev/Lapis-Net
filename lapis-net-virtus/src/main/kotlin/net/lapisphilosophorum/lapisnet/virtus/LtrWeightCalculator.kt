@@ -47,15 +47,22 @@ object LtrWeightCalculator {
         return record.initialValueMsat.toDouble() * decayFactor
     }
 
-    /** Sum of [decayedWeightMsat] across [records] as of [atEpochSeconds] - the sort-weight for a
+    /** The records [status] reports as verified: the only ones that carry weight. */
+    fun countedRecords(
+        records: Collection<LtrRecord>,
+        status: LtrProofStatusProvider,
+    ): List<LtrRecord> = records.filter { status.statusOf(it).check == ProofCheck.VERIFIED }
+
+    /** Sum of [decayedWeightMsat] across the verified [records] as of [atEpochSeconds] - the sort-weight for a
      * `(cid, viewId)` pair, per the Virtus spec note's "Akkumulationslogik" section: every
      * independent record for the pair contributes its own decayed value, none are merged or
-     * resolved to a single winner (see [LtrRecordIndex]'s doc comment). Does not mutate
-     * [records] or any element in it - purely a read-only fold. */
+     * resolved to a single winner (see [LtrRecordIndex]'s doc comment). [status] is deliberately
+     * mandatory: nothing may sum unchecked proofs by accident. Does not mutate [records]. */
     fun accumulatedWeightMsat(
         records: Collection<LtrRecord>,
+        status: LtrProofStatusProvider,
         atEpochSeconds: Long = System.currentTimeMillis() / 1000,
-    ): Double = records.sumOf { decayedWeightMsat(it, atEpochSeconds) }
+    ): Double = countedRecords(records, status).sumOf { decayedWeightMsat(it, atEpochSeconds) }
 
     /**
      * The exact, undecayed sum of [LtrRecord.initialValueMsat] across [records] - a real
@@ -67,9 +74,8 @@ object LtrWeightCalculator {
      * behavior is deliberate and must not be changed to a saturating or wrapping sum.
      *
      * **Caller contract - MUST catch [ArithmeticException].** See [MAX_INITIAL_VALUE_MSAT]'s doc
-     * comment: as few as 5 maximum-value records already overflow a running [Long] sum, and this
-     * wave's [OnChainProof] has no live chain verification, so a handful of self-signed
-     * maximum-value records is a trivial, cheap way for an adversary to trigger this. Any caller
+     * comment: as few as 5 maximum-value records already overflow a running [Long] sum. Only
+     * verified records are counted, but this function stays fail-loud. Any caller
      * that feeds this function a network-derived/untrusted record set - e.g. records obtained from
      * [net.lapisphilosophorum.lapisnet.virtus.LtrGossip.currentRecords] - MUST catch
      * [ArithmeticException]. This is not a defensive nicety for a remote edge case; it is a
@@ -77,6 +83,8 @@ object LtrWeightCalculator {
      *
      * @throws ArithmeticException if the sum would overflow [Long.MAX_VALUE].
      */
-    fun totalInvestedMsat(records: Collection<LtrRecord>): Long =
-        records.fold(0L) { acc, r -> Math.addExact(acc, r.initialValueMsat) }
+    fun totalInvestedMsat(
+        records: Collection<LtrRecord>,
+        status: LtrProofStatusProvider,
+    ): Long = countedRecords(records, status).fold(0L) { acc, r -> Math.addExact(acc, r.initialValueMsat) }
 }

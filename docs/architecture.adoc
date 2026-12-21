@@ -1002,27 +1002,127 @@ throws `ArithmeticException` on overflow rather than silently wrapping) because 
 accounting figure, not a ranking heuristic — unlike the decayed weight, it is meant to answer "how
 many sats have actually flowed to this view," where floating-point imprecision would be wrong.
 
-**Known, deliberately accepted gap: no live on-chain verification.** `OnChainProof` validates only
-that a claimed Bitcoin txid is a structurally plausible 32-byte hash and that its output index is a
-non-negative value within a defensive sanity cap — it does not verify that a transaction with that
-txid exists on-chain, that its output really pays the claimed view's address, or that its
-`OP_RETURN` output actually encodes the claimed `cid`/`viewId` pair. This has a sharper consequence
-here than the analogous gap does for Veritas: because the fach-spec's whole anti-Sybil claim for LTR
-rests on "every boost costs real sats," and this wave cannot check that a payment is real, an
-`LtrRecord` today is exactly as cheap to fabricate as a `VeritasGrant` — a malicious node can claim
-an arbitrary msat amount was paid, at zero cost, and any view that honors `LtrGossip.currentWeight()`
-or `LtrWeightCalculator.totalInvestedMsat()` today is trivially manipulable by anyone willing to run
-this code. Closing this gap is real future work (a chain-verification sub-wave, or reusing whatever
-SPV/full-node integration the Lightning wave, V0.6, ends up needing anyway) — until then, a
-browser/view that wants economically-trustworthy sorting must run its own verification layer on top
-of `LtrGossip.currentRecords()`, or knowingly accept this wave's weaker guarantee (cryptographic
-attribution to a claimed payer, no proof the payer actually paid).
+**On-chain verification** was not part of this wave: `OnChainProof` itself only validates the shape. Whether the
+payment exists is checked afterwards, see <<chain-verification>>.
 
 **No Bitcoin transaction library dependency was added this wave.** `fr.acinq.bitcoin:bitcoin-kmp-jvm`
 exists on Maven Central and its POM pins the exact `secp256k1-kmp-jvm` version already used by this
 project, so it is a safe candidate for whichever future wave actually constructs, signs, or verifies
 real Bitcoin transaction bytes — nothing in V0.2.1 parses or constructs transaction bytes, so adding
 the dependency now would be unused weight.
+
+[[chain-verification]]
+== Chain verification of on-chain LTR proofs
+
+Only proofs this node has checked carry weight. Lightning proofs are checked on receipt, as before. An on-chain proof
+is checked off the gossip path: the GossipSub validator never does network I/O.
+
+[kuml, ltr-chain-verification, svg]
+----
+import dev.kuml.c4.dsl.c4Model
+
+c4Model(name = "LtrChainVerification") {
+    val server = softwareSystem(name = "Electrum server") { description = "operator-configured, not trusted" }
+    val node = softwareSystem(name = "Lapis Net Node") {
+        container(name = "LtrGossip") { technology = "lapis-net-virtus" }
+        container(name = "OnChainProofVerifier") { technology = "lapis-net-virtus" }
+        container(name = "BoundedElectrumClient") { technology = "lapis-net-chain" }
+        container(name = "Verification state file") { technology = "local file" }
+    }
+    relationship(source = node, target = server) { technology = "TCP or SOCKS" }
+    containerDiagram(name = "Chain verification of on-chain LTR proofs") {
+        system = node
+    }
+}
+----
+
+=== Payment format
+
+One transaction with an output to `P2WPKH(HASH160(viewId))` and exactly one `OP_RETURN` output with 36 bytes:
+
+----
+"LNV1" || SHA-256("LapisNet:virtus-ltr-onchain:v1" || u16be(len(cid)) || cid || viewId || payer || nonce)
+----
+
+This is an own format and deviates from the specification note: `CID || ViewID` in clear text plus the payer does not
+fit into 80 bytes. The commitment binds the payer and the record nonce, so copying the txid of a public payment does
+not work. For the single view the browser uses today (a placeholder key without a known owner) the payment is in
+effect burnt. The operator of a view receives its payments and can therefore boost its own view for the fees only.
+`btcTxid` is in internal byte order (the reverse of explorer hex). There is no authoring endpoint; a wallet builds the
+payment with `OnChainCommitment.payload` and the record with `LtrRecord.create(..., nonce)`.
+
+=== Checks
+
+. The transaction fetched by txid must hash to that txid. A 64-byte non-witness serialisation is rejected.
+. The claimed output exists, pays the view, holds at least the claimed value (no capping), and the commitment matches.
+. The transaction is in the block at the reported height (merkle path), and *six chained headers* from that block have
+  valid proof of work with a target no easier than four times the target of checkpoint block 950000. The headers are
+  used instead of the server's tip height, which could simply be claimed.
+. The record timestamp is at most two hours after the block time, so an old payment can not be replayed as fresh.
+. One output backs one record: the oldest timestamp wins, then the smallest encoded bytes.
+
+=== States and limits
+
+`verified` (counts), `unverified` (for example `unconfirmed`, `tx_not_found`, `binding_mismatch`) and `not_checkable`
+(no server, anonymity mode, server unreachable, queue full, difficulty floor, history of more than 1000 entries).
+Unconfirmed payments are retried every 10 minutes and expire after 72 hours, unknown transactions after 7 days,
+server failures back off from 30 seconds to 1 hour. About four requests per output at one request per second: a full
+queue of 2048 outputs takes about 2.3 hours. Final results are kept in `ltr-chain-verification.manifest` (at most
+64000 lines); they outlive the records.
+
+=== Intake limit and wait bound
+
+Creating an on-chain record costs nothing until its payment is checked, so a peer could fill the index and the
+verifier's queue with free records and keep real ones waiting. Three limits work together:
+
+. *Gossip intake* (`OnChainIntakeLimiter`, in `LtrGossip.onGossipMessage` after the duplicate check): a record that is
+  neither Lightning, nor verified, nor known to be finally negative needs a token from two buckets, 3 per minute for the
+  node (burst 20) and 1 per minute for the forwarding peer (burst 4, at most 1024 peers, least recently used dropped).
+  Both buckets must have a token, and none is charged otherwise. A refused record is ignored: not stored, not indexed,
+  not forwarded; the peer is not punished. The bucket keys exist in memory only and are never logged; only the number
+  of refusals is counted.
+. *Index quota* (`LtrRecordIndex`): at most 8000 of the 64000 places hold unproven on-chain records. The oldest unproven
+  record makes room for a new one; a proven or Lightning record is never evicted for an unproven newcomer. The same
+  holds in `OnChainProofVerifier` (verified results are kept apart from the other results) and in the state file (over
+  its limit the oldest negative result goes first).
+. *Order of work* (`OnChainProofVerifier`): the worker rotates strictly between due retries, gossip arrivals and the
+  sweep share, so the sweep share is served at least every third job. The sweep share is first in first out and the
+  sweep walks the index in insertion order with a cursor, so every record is offered once per round trip.
+
+The bound, with `U` = 8000 unproven places, `S` = 1024 places of the sweep share and `c` = 5 s per job (at most five
+calls at one per second): fewer than `U + S` records stand before a real one, the sweep share is reached every `3c`, so
+`W <= (U + S) * 3c + sweep interval`, about 38 hours at the very worst. An unproven record lives at least
+`(U - burst) / intake rate`, about 44 hours, so it is still in the index when its turn comes. The bound needs
+`intake rate * 3c * (1 + S / U) < 1`, here about 0.85. `OnChainSpamFloodTest` checks it on a simulated clock with the
+real classes: a real record that arrives before a flood, into a saturated index, by gossip or only through the sweep,
+against a single attacking peer and against ten, with the sizes scaled down by the same ratio. In those runs it was
+verified within the first minute; the typical case is minutes, the 38 hours is a proven upper bound only under the
+conditions below.
+
+Conditions and remaining risks: the servers must answer within the rate limit (a slow server stretches `c` up to the job
+timeout of 45 s); records added by `announce()` or restore do not pass the intake; with at least three attacking
+connections the node-wide bucket is empty most of the time and a real record that arrives then is ignored here and not
+forwarded (resending it later works, GossipSub's own seen cache does not); admitted unproven records still use the
+persistence quota (64000) and manifest for good. Never measured against a real Electrum server.
+
+=== Trust in the server, and privacy
+
+A lying server can delay or prevent a verification, but it can not create weight without mining six blocks above the
+difficulty floor. That cost is paid once, not per forgery: the six headers are only checked for their own proof of work
+and for being chained to each other, not against the real best chain (no checkpoint, no second server confirming the
+header hash). Six forged headers at the floor difficulty (about a quarter of the mainnet difficulty) can commit through
+their merkle root to very many fabricated transactions, so one effort can forge unlimited weight for every node that
+uses that server. Anybody on the way can act as that server, because there is no TLS. A record expires only when every
+configured server has said no (counted as distinct servers, not as consecutive answers). There is no server quorum for
+block headers yet; this is a known limit, to be closed by a header cross-check between two servers or a pinned
+checkpoint list. There is no TLS. The server, and anybody on the way in clear text, sees txids,
+script hashes and heights. Every received record is checked, so this reveals the node's gossip stock, not what the
+user reads. In anonymity mode there is no contact without a SOCKS proxy or an explicit opt-in; the Karma time anchor
+follows the same setting. A reorganisation deeper than the checked headers is not noticed later.
+
+*Never tested against a real Bitcoin or Electrum server:* all tests use a fake server and synthetic, but really
+serialised, transactions and headers with an easy difficulty floor (the production floor is checked against one real
+header).
 
 == Minimal-Browser MVP (V0.2.2)
 
@@ -1233,10 +1333,9 @@ regression test proving the leak no longer occurs.
 * **No live chain verification anywhere** — see above; this is the wave's central, permanent design
   boundary for the gossip path, not a gap expected to close later the way V0.2.1's `OnChainProof`
   gap might.
-* **`RealElectrumRpc`'s connection has no `close()`/lifecycle wiring into `BrowserServer.stop()`** —
-  a real, if bounded, resource gap: one live socket + daemon thread persists for the process
-  lifetime once a node's first vote establishes it. Not attacker-amplifiable, since nothing external
-  can trigger additional `RealElectrumRpc` instances to be constructed.
+* **Electrum transport:** since the chain verification wave the Karma time anchor uses the bounded client of
+  `lapis-net-chain` (<<chain-verification>>); the browser closes it on stop, and it follows the same transport policy.
+  Histories of more than 1000 entries are now refused (before: up to 2000 entries were scanned).
 * **Empty `ElectrumServers.PLACEHOLDER` ships by default** — every real `POST /api/karma` call fails
   with a clean 502 out of the box until an operator configures a real, reachable Electrum server
   list; this sandbox's outbound network policy could not verify real Electrum reachability during

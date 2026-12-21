@@ -169,6 +169,25 @@ class LtrRecord private constructor(
             random: SecureRandom = SecureRandom(),
         ): LtrRecord {
             val nonce = ByteArray(NONCE_SIZE).also(random::nextBytes)
+            return create(payer, cid, viewId, initialValueMsat, proof, nonce, timestampSeconds)
+        }
+
+        /**
+         * Like the other [create], with a [nonce] chosen by the caller. For an on-chain payment the nonce has to
+         * exist BEFORE the payment: it goes into [OnChainCommitment.payload] of the `OP_RETURN` output, and the
+         * record that refers to the finished transaction is then created with that same nonce.
+         */
+        fun create(
+            payer: Secp256k1KeyPair,
+            cid: Cid,
+            viewId: Secp256k1PublicKey,
+            initialValueMsat: Long,
+            proof: LtrProof,
+            nonce: ByteArray,
+            timestampSeconds: Long = System.currentTimeMillis() / 1000,
+        ): LtrRecord {
+            require(nonce.size == NONCE_SIZE) { "nonce must be exactly $NONCE_SIZE bytes" }
+            val ownNonce = nonce.copyOf()
             val body =
                 LtrRecordCodec.encodeSignedBody(
                     cid = cid,
@@ -176,11 +195,20 @@ class LtrRecord private constructor(
                     payer = payer.publicKey,
                     initialValueMsat = initialValueMsat,
                     timestampSeconds = timestampSeconds,
-                    nonce = nonce,
+                    nonce = ownNonce,
                     proof = proof,
                 )
             val signature = payer.sign(signingDigest(body))
-            return LtrRecord(cid, viewId, payer.publicKey, initialValueMsat, timestampSeconds, nonce, proof, signature)
+            return LtrRecord(
+                cid,
+                viewId,
+                payer.publicKey,
+                initialValueMsat,
+                timestampSeconds,
+                ownNonce,
+                proof,
+                signature,
+            )
         }
 
         /** Self-contained cryptographic verification: checks [record]'s signature against the

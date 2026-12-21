@@ -48,6 +48,7 @@
       <li>Reachability: <strong id="node-status-reachability">&hellip;</strong></li>
       <li>Auto-relay: <strong id="node-status-relay">&hellip;</strong></li>
       <li>Relay reliability publishing: <strong id="node-status-publish">&hellip;</strong></li>
+      <li>On-chain boost check: <strong id="node-status-electrum">&hellip;</strong></li>
       <li>Anonymity: <ul id="node-status-anonymity" class="node-status-lines"><li>&hellip;</li></ul><span id="node-status-anonymity-error" class="node-status-note"></span></li>
     </ul>
     <div id="node-status-acceptance">
@@ -121,7 +122,7 @@
   <details id="score-explainer" open>
     <summary>What do the badges next to each post mean?</summary>
     <p><strong>Credibility</strong> shows how much <em>you</em> — through people you trust, and people they trust — can vouch for this author. "Unrated" means you have no trust path to them yet. It does not mean they are distrusted.</p>
-    <p><strong>Boost</strong> shows how many sats other people have spent to promote this post. It fades over time, and is usually zero right now since boosting isn't fully wired up yet.</p>
+    <p><strong>Boost</strong> shows how many sats other people have spent to promote this post. It fades over time, and is usually zero right now since boosting isn't fully wired up yet. Only payment proofs your node could verify count; on-chain ones need an Electrum server.</p>
     <p><strong>Karma</strong> shows how much the people <em>you</em> trust have liked this post — a stranger's like counts for nothing to you, only people on your own trust graph move this number. Liking a post is also a public, signed statement under your own identity, not an anonymous click.</p>
   </details>
 
@@ -146,7 +147,11 @@
       <span class="timeline-timestamp"></span>
     </div>
     <p class="timeline-text"></p>
-    <div class="timeline-ltr"></div>
+    <div class="timeline-ltr-row">
+      <span class="timeline-ltr"></span>
+      <button type="button" class="timeline-proof-badge" aria-expanded="false" hidden></button>
+    </div>
+    <div class="timeline-proof-records" hidden></div>
     <div class="timeline-karma-row">
       <span class="timeline-karma"></span>
       <button type="button" class="timeline-like-button btn-secondary">&hearts; Like</button>

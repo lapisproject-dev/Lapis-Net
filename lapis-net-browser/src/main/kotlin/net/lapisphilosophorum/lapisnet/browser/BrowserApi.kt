@@ -50,6 +50,8 @@ import net.lapisphilosophorum.lapisnet.virtus.LightningProof
 import net.lapisphilosophorum.lapisnet.virtus.LightningProofVerifier
 import net.lapisphilosophorum.lapisnet.virtus.LtrGossip
 import net.lapisphilosophorum.lapisnet.virtus.LtrRecord
+import net.lapisphilosophorum.lapisnet.virtus.LtrWeightCalculator
+import net.lapisphilosophorum.lapisnet.virtus.ProofCheck
 import java.security.MessageDigest
 
 private val logger = KotlinLogging.logger {}
@@ -75,6 +77,9 @@ data class TimelinePostResponse(
     val credibilityScoreMicros: Int,
     val ltrWeightMsat: Double,
     val ltrRecordCount: Int,
+    val ltrVerifiedCount: Int,
+    val ltrUnverifiedCount: Int,
+    val ltrNotCheckableCount: Int,
     val karmaScore: Double,
     val karmaVoteCount: Int,
     /**
@@ -123,6 +128,35 @@ data class NewLightningLtrResponse(
     val cid: String,
     val initialValueMsat: Long,
     val ltrRecordCount: Int,
+)
+
+/** One LTR record of `GET /api/ltr/records`: no txid, no full key. */
+@Serializable
+data class LtrRecordResponse(
+    /** `"lightning"|"onchain"`. */
+    val proofType: String,
+    val initialValueMsat: Long,
+    val timestampSeconds: Long,
+    val payerFingerprint: String,
+    /** `"verified"|"unverified"|"not_checkable"`. */
+    val proofCheck: String,
+    val proofCheckReason: String,
+    val confirmations: Int? = null,
+    /** The decayed weight this record contributes; 0 unless verified. */
+    val countedWeightMsat: Double,
+)
+
+private const val MAX_LTR_RECORDS_RESPONSE = 200
+
+/** State of the Electrum access, numbers and enums only, never a host. */
+@Serializable
+data class ElectrumStatusResponse(
+    val serverCount: Int = 0,
+    /** `"clearnet"|"socks"|"blocked_by_anonymity"|"none"`. */
+    val mode: String = "none",
+    val queueLength: Int = 0,
+    /** Simple class name of the last failure, or `"none"`. */
+    val lastErrorClass: String = "none",
 )
 
 @Serializable
@@ -341,6 +375,7 @@ data class NodeStatusResponse(
     val anonymityLookupRelaysAvailable: Int = 0,
     val anonymityLookupRelaysKnown: Int = 0,
     val anonymityLookupRelaysOnBackoff: Int = 0,
+    val electrum: ElectrumStatusResponse = ElectrumStatusResponse(),
 )
 
 /** V0.9.20 - hole-punching state for the status panel: counters only, never addresses or peer ids. */
@@ -454,6 +489,7 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
                     localIdentity = deps.identity.secp256k1KeyPair.publicKey,
                     candidates = candidates,
                     ltrRecordsByCid = ltrRecordsByCid,
+                    ltrStatus = deps.virtus.statusProvider,
                     karmaVotesByCid = karmaVotesByCid,
                     karmaVotesByVoter = deps.karma::currentVotesByVoter,
                 )
@@ -480,12 +516,48 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
                         credibilityScoreMicros = entry.credibility.scoreMicros,
                         ltrWeightMsat = entry.ltrWeightMsat,
                         ltrRecordCount = entry.ltrRecordCount,
+                        ltrVerifiedCount = entry.ltrVerifiedCount,
+                        ltrUnverifiedCount = entry.ltrUnverifiedCount,
+                        ltrNotCheckableCount = entry.ltrNotCheckableCount,
                         karmaScore = entry.karmaScore,
                         karmaVoteCount = entry.karmaVoteCount,
                         contentState = body.contentState,
                     )
                 }
             call.respond(response)
+        }
+
+        get("/api/ltr/records") {
+            if (!call.requireLoopbackRequest()) return@get
+            val cid = call.request.queryParameters["cid"]?.let { parseCidOrNull(it) }
+            if (cid == null) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("cid is not a valid CID"))
+                return@get
+            }
+            val now = System.currentTimeMillis() / 1000
+            val records =
+                deps.virtus
+                    .currentRecordsWithStatus(cid, PLACEHOLDER_VIEW_ID)
+                    .take(MAX_LTR_RECORDS_RESPONSE)
+                    .map { (record, status) ->
+                        LtrRecordResponse(
+                            proofType = if (record.proof is LightningProof) "lightning" else "onchain",
+                            initialValueMsat = record.initialValueMsat,
+                            timestampSeconds = record.timestampSeconds,
+                            payerFingerprint = record.payer.fingerprint(),
+                            proofCheck = status.check.wire,
+                            proofCheckReason = status.reason.wire,
+                            confirmations = status.confirmations,
+                            countedWeightMsat =
+                                if (status.check == ProofCheck.VERIFIED) {
+                                    LtrWeightCalculator.decayedWeightMsat(record, now)
+                                } else {
+                                    0.0
+                                },
+                        )
+                    }
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respond(records)
         }
 
         post("/api/posts") {

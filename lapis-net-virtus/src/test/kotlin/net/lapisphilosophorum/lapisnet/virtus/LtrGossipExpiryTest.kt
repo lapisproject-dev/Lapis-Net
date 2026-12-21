@@ -136,6 +136,7 @@ private fun <T> session(
                         index,
                         retention,
                         { now },
+                        statusProvider = AllVerifiedProvider,
                     )
                 try {
                     return block(storage, gossip, index)
@@ -236,7 +237,7 @@ class LtrGossipExpiryTest :
             session(dir) { _, gossip, _ ->
                 snapshot(gossip) shouldBe setOf(enc(atLimit).toList(), enc(fresh).toList())
                 gossip.currentWeight(CID, VIEW, NOW + DAY) shouldBe
-                    LtrWeightCalculator.accumulatedWeightMsat(listOf(atLimit, fresh), NOW + DAY)
+                    LtrWeightCalculator.accumulatedWeightMsat(listOf(atLimit, fresh), AllVerifiedProvider, NOW + DAY)
             }
             lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(atLimit))), hex(blockDigest(enc(fresh))))
         }

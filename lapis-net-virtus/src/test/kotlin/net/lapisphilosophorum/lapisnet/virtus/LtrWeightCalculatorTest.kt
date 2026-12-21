@@ -85,7 +85,12 @@ class LtrWeightCalculatorTest :
             val recordFresh = recordAt(BASE_TIME, initialValueMsat = 1_000_000L)
             val recordOneDayOld = recordAt(BASE_TIME - 24 * 3600, initialValueMsat = 1_000_000L)
 
-            val total = LtrWeightCalculator.accumulatedWeightMsat(listOf(recordFresh, recordOneDayOld), BASE_TIME)
+            val total =
+                LtrWeightCalculator.accumulatedWeightMsat(
+                    listOf(recordFresh, recordOneDayOld),
+                    AllVerifiedProvider,
+                    BASE_TIME,
+                )
 
             // 1_000_000 (fresh, t=0h) + 900_000 (one day old, t=24h decay)
             total shouldBe (1_900_000.0 plusOrMinus 0.01)
@@ -95,16 +100,28 @@ class LtrWeightCalculatorTest :
             val records = listOf(recordAt(BASE_TIME, 1_000_000L), recordAt(BASE_TIME - 3600, 500_000L))
             val snapshotBefore = records.map { it.contentId().toList() to it.initialValueMsat }
 
-            LtrWeightCalculator.accumulatedWeightMsat(records, BASE_TIME)
+            LtrWeightCalculator.accumulatedWeightMsat(records, AllVerifiedProvider, BASE_TIME)
 
             val snapshotAfter = records.map { it.contentId().toList() to it.initialValueMsat }
             snapshotAfter shouldBe snapshotBefore
         }
 
+        test("without a verifier on-chain records have no weight and nothing invested") {
+            val records = listOf(recordAt(BASE_TIME, 1_000_000L))
+
+            LtrWeightCalculator.accumulatedWeightMsat(
+                records,
+                LtrProofStatusProvider.WITHOUT_VERIFIER,
+                BASE_TIME,
+            ) shouldBe
+                0.0
+            LtrWeightCalculator.totalInvestedMsat(records, LtrProofStatusProvider.WITHOUT_VERIFIER) shouldBe 0L
+        }
+
         test("totalInvestedMsat is the exact, undecayed sum") {
             val records = listOf(recordAt(BASE_TIME, 1_000_000L), recordAt(BASE_TIME - 999_999, 2_500_000L))
 
-            LtrWeightCalculator.totalInvestedMsat(records) shouldBe 3_500_000L
+            LtrWeightCalculator.totalInvestedMsat(records, AllVerifiedProvider) shouldBe 3_500_000L
         }
 
         test("totalInvestedMsat throws ArithmeticException on overflow") {
@@ -120,7 +137,7 @@ class LtrWeightCalculatorTest :
             val records = List(4393) { maxValueRecord }
 
             io.kotest.assertions.throwables.shouldThrow<ArithmeticException> {
-                LtrWeightCalculator.totalInvestedMsat(records)
+                LtrWeightCalculator.totalInvestedMsat(records, AllVerifiedProvider)
             }
         }
     })

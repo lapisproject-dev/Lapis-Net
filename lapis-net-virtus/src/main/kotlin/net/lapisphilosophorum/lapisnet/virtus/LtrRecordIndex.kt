@@ -1,7 +1,10 @@
 package net.lapisphilosophorum.lapisnet.virtus
 
+import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ipfs.cid.Cid
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * Wraps an [LtrRecord.contentId] byte array with value equality, so it can be used as a
@@ -17,6 +20,8 @@ internal data class LtrContentId(
     override fun equals(other: Any?): Boolean = other is LtrContentId && bytes.contentEquals(other.bytes)
 
     override fun hashCode(): Int = bytes.contentHashCode()
+
+    fun toHex(): String = bytes.joinToString("") { "%02x".format(it) }
 }
 
 /**
@@ -40,29 +45,49 @@ internal data class LtrContentId(
 class LtrRecordIndex internal constructor(
     private val maxTracked: Int = MAX_TRACKED_RECORDS,
     private val maxPersisted: Int = MAX_PERSISTED_RECORDS,
+    private val maxUnverifiedOnChain: Int = MAX_UNVERIFIED_ONCHAIN_RECORDS,
 ) {
     /** Public entry point - always uses [MAX_TRACKED_RECORDS]/[MAX_PERSISTED_RECORDS]. The
      * internal constructor above exists purely as a test seam, mirroring
      * [net.lapisphilosophorum.lapisnet.trust.VeritasGrantIndex]'s own constructor pattern. */
-    constructor() : this(MAX_TRACKED_RECORDS, MAX_PERSISTED_RECORDS)
+    constructor() : this(MAX_TRACKED_RECORDS, MAX_PERSISTED_RECORDS, MAX_UNVERIFIED_ONCHAIN_RECORDS)
+
+    init {
+        require(maxUnverifiedOnChain >= 1) { "maxUnverifiedOnChain must be at least 1" }
+    }
+
+    /**
+     * Tells whether a record carries proven weight: Lightning records (verified on receipt) and on-chain records
+     * whose payment the chain verifier has confirmed. Everything else is an unproven on-chain record, which is free
+     * to create and therefore limited to [maxUnverifiedOnChain] places that never push out a proven record. Called
+     * under this index's lock, so it must not call back into this index; the verifier's own lock comes second
+     * (lock order: index, then verifier, never the other way round).
+     */
+    @Volatile
+    internal var isVerified: (LtrRecord) -> Boolean = { it.proof is LightningProof }
+
+    /**
+     * Called after a record was newly added, outside this index's lock. It must return at once (it only hands the
+     * record to a bounded queue); whatever it throws is swallowed.
+     */
+    @Volatile
+    internal var onAdded: ((LtrRecord) -> Unit)? = null
 
     private val recordsByPair = HashMap<Pair<Cid, Secp256k1PublicKey>, MutableList<LtrRecord>>()
 
-    /** Backed by a [LinkedHashMap] constructed with access-order tracking enabled, exactly
-     * mirroring [net.lapisphilosophorum.lapisnet.trust.VeritasGrantIndex.grantsByContentId] -
-     * see that field's doc comment for why this is FIFO-equivalent in practice, not true LRU. */
-    private val recordsByContentId =
-        object : LinkedHashMap<LtrContentId, LtrRecord>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LtrContentId, LtrRecord>): Boolean {
-                if (size <= maxTracked) return false
-                val evicted = eldest.value
-                val pairKey = evicted.cid to evicted.viewId
-                val bucket = recordsByPair[pairKey]
-                bucket?.remove(evicted)
-                if (bucket != null && bucket.isEmpty()) recordsByPair.remove(pairKey)
-                return true
-            }
-        }
+    /**
+     * In insertion order (a plain [LinkedHashMap]; nothing ever re-orders it, so the access-order variant of
+     * [net.lapisphilosophorum.lapisnet.trust.VeritasGrantIndex.grantsByContentId] was FIFO anyway). Eviction is
+     * explicit, see [addLocked]: unproven on-chain records go first.
+     */
+    private val recordsByContentId = LinkedHashMap<LtrContentId, LtrRecord>()
+
+    /**
+     * Content ids of on-chain records that were unproven when they were added, oldest first. An entry that was proven
+     * in the meantime is only noticed (and dropped from this set) when it comes up for eviction, so a proven record is
+     * never evicted in place of an unproven one.
+     */
+    private val unverifiedOnChain = LinkedHashSet<LtrContentId>()
 
     /** Backing set for [tryReservePersistence] - a plain, never-evicting [HashSet], mirroring
      * [net.lapisphilosophorum.lapisnet.trust.VeritasGrantIndex.persistedContentIds] exactly. */
@@ -122,8 +147,17 @@ class LtrRecordIndex internal constructor(
      * are no longer the only enforcement, and this method's return value is trustworthy on its own
      * even if a caller skips them entirely or loses its own race against them.
      */
+    fun add(record: LtrRecord): Boolean {
+        val added = addLocked(record)
+        if (added) {
+            runCatching { onAdded?.invoke(record) }
+                .onFailure { logger.debug { "LTR record listener failed (${it.javaClass.simpleName})" } }
+        }
+        return added
+    }
+
     @Synchronized
-    fun add(record: LtrRecord): Boolean =
+    private fun addLocked(record: LtrRecord): Boolean =
         runCatching {
             if (!LtrRecord.verify(record)) return@runCatching false
             val id = LtrContentId(record.contentId())
@@ -132,10 +166,51 @@ class LtrRecordIndex internal constructor(
             if (proof is LightningProof && hasLightningPaymentBeenUsed(record.cid, record.viewId, proof.paymentHash)) {
                 return@runCatching false
             }
+            val unproven = proof is OnChainProof && !isVerifiedSafe(record)
+            if (unproven) {
+                while (unverifiedOnChain.size >= maxUnverifiedOnChain && evictOldestUnverified()) {
+                    // each round frees or promotes one entry
+                }
+                // an unproven newcomer never pushes out a protected entry
+                if (recordsByContentId.size >= maxTracked && !evictOldestUnverified()) return@runCatching false
+            } else if (recordsByContentId.size >= maxTracked) {
+                if (!evictOldestUnverified()) dropLocked(recordsByContentId.keys.first())
+            }
             recordsByContentId[id] = record
             recordsByPair.getOrPut(record.cid to record.viewId) { mutableListOf() }.add(record)
+            if (unproven) unverifiedOnChain.add(id)
             true
         }.getOrDefault(false)
+
+    private fun isVerifiedSafe(record: LtrRecord): Boolean = runCatching { isVerified(record) }.getOrDefault(false)
+
+    /**
+     * Under the lock: evicts the oldest record that is still unproven. Entries that were proven since are only taken
+     * out of [unverifiedOnChain] on the way. `false` if no unproven record is left.
+     */
+    private fun evictOldestUnverified(): Boolean {
+        val iterator = unverifiedOnChain.iterator()
+        while (iterator.hasNext()) {
+            val id = iterator.next()
+            val tracked = recordsByContentId[id]
+            iterator.remove()
+            if (tracked == null || isVerifiedSafe(tracked)) continue
+            dropLocked(id)
+            return true
+        }
+        return false
+    }
+
+    /** Under the lock: takes a record out of the content-id and the pair maps. */
+    private fun dropLocked(id: LtrContentId): LtrRecord? {
+        val evicted = recordsByContentId.remove(id) ?: return null
+        unverifiedOnChain.remove(id)
+        val pairKey = evicted.cid to evicted.viewId
+        val bucket = recordsByPair[pairKey]
+        bucket?.remove(evicted)
+        if (bucket != null && bucket.isEmpty()) recordsByPair.remove(pairKey)
+        return evicted
+    }
 
     /**
      * Cheap, non-mutating, no-I/O admission pre-check: `true` iff [record] is not already tracked
@@ -249,11 +324,7 @@ class LtrRecordIndex internal constructor(
         runCatching {
             val id = LtrContentId(record.contentId())
             if (record.proof !is LightningProof) persistedContentIds.remove(id)
-            val tracked = recordsByContentId.remove(id) ?: return@runCatching false
-            val pairKey = tracked.cid to tracked.viewId
-            val bucket = recordsByPair[pairKey]
-            bucket?.remove(tracked)
-            if (bucket != null && bucket.isEmpty()) recordsByPair.remove(pairKey)
+            val tracked = dropLocked(id) ?: return@runCatching false
             val proof = tracked.proof
             if (proof is LightningProof) {
                 spentLightningPayments.add(
@@ -291,6 +362,11 @@ class LtrRecordIndex internal constructor(
         viewId: Secp256k1PublicKey,
     ): List<LtrRecord> = recordsByPair[cid to viewId]?.toList() ?: emptyList()
 
+    /** Every tracked on-chain record in insertion order (oldest first), for the verifier's sweep. */
+    @Synchronized
+    internal fun onChainRecordsInOrder(): List<LtrRecord> =
+        recordsByContentId.values.filter { it.proof is OnChainProof }
+
     /** Every distinct `(cid, viewId)` pair with at least one tracked record. */
     @Synchronized
     internal fun allPairs(): Set<Pair<Cid, Secp256k1PublicKey>> = recordsByPair.keys.toSet()
@@ -315,5 +391,14 @@ class LtrRecordIndex internal constructor(
          * [MAX_TRACKED_RECORDS] applies.
          */
         const val MAX_PERSISTED_RECORDS = 64_000
+
+        /**
+         * Places for on-chain records whose payment is not (yet) proven. Such a record costs nothing to make, so this
+         * share of [MAX_TRACKED_RECORDS] is all that spam can ever occupy, and the oldest unproven record makes room
+         * for a new one; proven and Lightning records are not touched by it. 8 000 places at the intake of
+         * [OnChainIntakeLimiter] (3 per minute) mean an unproven record lives for about 44 hours, longer than the
+         * verifier needs to reach a real record that arrived last (see [OnChainProofVerifier]).
+         */
+        const val MAX_UNVERIFIED_ONCHAIN_RECORDS = 8_000
     }
 }

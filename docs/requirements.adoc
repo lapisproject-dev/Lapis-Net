@@ -289,7 +289,7 @@ sysml2Model(name = "LapisNetRequirements") {
 
 | LN-104b
 | Partial
-| `OP_RETURN` proofs are checked for shape and signature only, never against the chain.
+| `OP_RETURN` proofs are verified against the chain through an operator-configured Electrum server (unreleased; never tested against a real one); unverified proofs count nothing. Own commitment format.
 
 | LN-201
 | Satisfied

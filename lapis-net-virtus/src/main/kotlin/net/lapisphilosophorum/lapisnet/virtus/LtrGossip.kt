@@ -82,6 +82,8 @@ class LtrGossip private constructor(
     private val index: LtrRecordIndex,
     private val subscription: PubsubSubscription,
     private val manifest: BlockDigestManifest?,
+    /** Decides which records carry weight; see [LtrProofStatusProvider.WITHOUT_VERIFIER]. */
+    val statusProvider: LtrProofStatusProvider,
 ) {
     /**
      * Persists, indexes, then publishes an already-locally-verified (self-signed) [record].
@@ -182,7 +184,16 @@ class LtrGossip private constructor(
         cid: Cid,
         viewId: Secp256k1PublicKey,
         atEpochSeconds: Long = System.currentTimeMillis() / 1000,
-    ): Double = LtrWeightCalculator.accumulatedWeightMsat(currentRecords(cid, viewId), atEpochSeconds)
+    ): Double = LtrWeightCalculator.accumulatedWeightMsat(currentRecords(cid, viewId), statusProvider, atEpochSeconds)
+
+    /** Every tracked record of the pair together with its current proof status. */
+    fun currentRecordsWithStatus(
+        cid: Cid,
+        viewId: Secp256k1PublicKey,
+    ): List<Pair<LtrRecord, ProofStatus>> = currentRecords(cid, viewId).map { it to statusProvider.statusOf(it) }
+
+    /** Every tracked record with an [OnChainProof]; for the verifier's periodic sweep. */
+    fun allOnChainRecords(): List<LtrRecord> = index.onChainRecordsInOrder()
 
     /** Unsubscribes from the gossip topic. No other sub-resources to release - mirrors
      * [net.lapisphilosophorum.lapisnet.trust.VeritasGossip.stop] exactly. */
@@ -236,6 +247,28 @@ class LtrGossip private constructor(
             retention: IndexRetention,
         ): LtrGossip = attach(pubsub, storage, manifestPath, LTR_INDEX_MAX_ENTRIES, LtrRecordIndex(), retention)
 
+        /**
+         * Like the [attach] with a [manifestPath]: [statusProvider] decides which records carry weight, and
+         * [onRecordAdded] (for the verifier's queue; it must not block) is told about every record added by gossip
+         * or [announce]. Records restored from the manifest are not reported; sweep [allOnChainRecords] for them.
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            statusProvider: LtrProofStatusProvider,
+            onRecordAdded: ((LtrRecord) -> Unit)? = null,
+        ): LtrGossip =
+            attach(
+                pubsub,
+                storage,
+                manifestPath,
+                LTR_INDEX_MAX_ENTRIES,
+                LtrRecordIndex(),
+                statusProvider = statusProvider,
+                onRecordAdded = onRecordAdded,
+            )
+
         internal fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
@@ -244,14 +277,45 @@ class LtrGossip private constructor(
             index: LtrRecordIndex,
             retention: IndexRetention = IndexRetention.LTR_DEFAULT,
             nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+            statusProvider: LtrProofStatusProvider = LtrProofStatusProvider.WITHOUT_VERIFIER,
+            onRecordAdded: ((LtrRecord) -> Unit)? = null,
+            intake: OnChainIntakeLimiter = OnChainIntakeLimiter(),
         ): LtrGossip {
             val manifest = manifestPath?.let { BlockDigestManifest(it, LTR_INDEX_HEADER, maxEntries) }
+            // before the restore: a restored on-chain record whose payment the verifier already knows to be proven
+            // must not count as unproven (and be evicted by the quota) while the index is being refilled
+            index.isVerified = { record ->
+                runCatching { statusProvider.statusOf(record).check == ProofCheck.VERIFIED }.getOrDefault(false)
+            }
             manifest?.let { restore(it, storage, index, retention, nowSeconds) }
+            index.onAdded = onRecordAdded
             val subscription =
                 pubsub.subscribe(LTR_RECORD_GOSSIP_TOPIC) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index, manifest)
+                    onGossipMessage(bytes, from, storage, index, manifest, intake, statusProvider)
                 }
-            return LtrGossip(pubsub, storage, index, subscription, manifest)
+            return LtrGossip(pubsub, storage, index, subscription, manifest, statusProvider)
+        }
+
+        /**
+         * Decides whether a gossip arrival may enter at all. Lightning records are never throttled (their proof was
+         * verified on receipt), a record whose payment is already proven passes without a token, one with a known
+         * final negative result is dropped without cost, and everything else must win a token from [intake]
+         * (`null` means no limit). A status provider that throws counts as "not verified".
+         */
+        internal fun intakeDecision(
+            record: LtrRecord,
+            from: PeerId,
+            intake: OnChainIntakeLimiter?,
+            statusProvider: LtrProofStatusProvider,
+        ): IntakeDecision {
+            if (record.proof !is OnChainProof) return IntakeDecision.NOT_ONCHAIN
+            val status = runCatching { statusProvider.statusOf(record) }.getOrNull()
+            if (status?.check == ProofCheck.VERIFIED) return IntakeDecision.BYPASS_VERIFIED
+            if (status != null && status.reason in FINAL_REASONS) return IntakeDecision.KNOWN_FINAL
+            if (intake == null) return IntakeDecision.ADMITTED
+            if (intake.tryAdmit(from)) return IntakeDecision.ADMITTED
+            logger.debug { "on-chain LTR intake over budget (refused=${intake.refusedCount()})" }
+            return IntakeDecision.OVER_BUDGET
         }
 
         /** Decode, signature check and Lightning proof check, the single path for gossip and restore. */
@@ -337,6 +401,8 @@ class LtrGossip private constructor(
             storage: NabuStorage,
             index: LtrRecordIndex,
             manifest: BlockDigestManifest? = null,
+            intake: OnChainIntakeLimiter? = null,
+            statusProvider: LtrProofStatusProvider = LtrProofStatusProvider.WITHOUT_VERIFIER,
         ): ValidationResult {
             val record =
                 decodeAndVerify(bytes) ?: run {
@@ -349,6 +415,13 @@ class LtrGossip private constructor(
                         "not persisting or re-propagating"
                 }
                 return ValidationResult.Invalid
+            }
+            // An on-chain record whose payment nobody has proven costs its creator nothing, so only a trickle of
+            // them is admitted (see OnChainIntakeLimiter). Ignore, not Invalid: the record is well formed, and the
+            // forwarding peer must not be punished for relaying it.
+            when (intakeDecision(record, from, intake, statusProvider)) {
+                IntakeDecision.KNOWN_FINAL, IntakeDecision.OVER_BUDGET -> return ValidationResult.Ignore
+                else -> Unit
             }
             if (index.tryReservePersistence(record)) {
                 try {
@@ -391,3 +464,6 @@ class LtrGossip private constructor(
         }
     }
 }
+
+/** What [LtrGossip.intakeDecision] decided for one gossip arrival. */
+internal enum class IntakeDecision { NOT_ONCHAIN, BYPASS_VERIFIED, KNOWN_FINAL, ADMITTED, OVER_BUDGET }

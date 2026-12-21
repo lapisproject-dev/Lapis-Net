@@ -12,7 +12,8 @@
 // gives this module lapis-net-networking's GossipPubSub/LapisNode/Host/PeerId transitively).
 // lapis-net-core stays `implementation`: domainSeparatedDigest is used internally only.
 //
-// electrum-client/bitcoin-kmp are `implementation` ONLY, never `api` - their types must never leak
+// lapis-net-chain (`api`: its ElectrumRpc appears in ElectrumTimeAnchorSource's constructor) does all Electrum I/O.
+// bitcoin-kmp is `implementation` ONLY, never `api` - its types must never leak
 // into any public API signature of this module (see BitcoinTimeAnchorSource/ElectrumTimeAnchorSource's
 // doc comments). Real chain lookups only ever run client-side, never in the GossipSub validation
 // path (KarmaGossip.onGossipMessage) - see TimeAnchorClaim.kt's doc comment for the full reasoning
@@ -26,6 +27,6 @@ dependencies {
     api(project(":lapis-net-identity"))
     api(project(":lapis-net-storage"))
     api(rootProject.libs.java.cid)
-    implementation(rootProject.libs.electrum.client)
+    api(project(":lapis-net-chain"))
     implementation(rootProject.libs.bitcoin.kmp)
 }

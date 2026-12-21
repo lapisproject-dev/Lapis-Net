@@ -3,3 +3,40 @@
 Releases up to and including `v0.16.0` are described in `docs/release-notes/`.
 
 == Unreleased
+
+=== Added
+
+* On-chain LTR proofs are verified against the Bitcoin chain through operator-configured Electrum servers (new module
+  `lapis-net-chain`, `OnChainProofVerifier`). Payment format `LNV1` (own format, deviating from the specification).
+* Browser options `--electrum-servers`, `--electrum-socks-proxy`, `--electrum-allow-clearnet-in-anonymity` (no server
+  by default), `GET /api/ltr/records`, proof status in the timeline and the status panel.
+
+=== Changed
+
+* *Only verified proofs carry weight.* Without an Electrum server, on-chain boosts count nothing.
+* `LtrWeightCalculator` requires a `LtrProofStatusProvider`; `electrum-client` was replaced by an own bounded client.
+  Karma address histories of more than 1000 entries are refused.
+* *Flood limit for unproven on-chain LTR records* (an on-chain record costs nothing to make until somebody checks the
+  payment):
+** Gossip intake: 3 unproven on-chain records per minute for the node (burst 20) and 1 per minute per forwarding peer
+   (burst 4, at most 1024 peers tracked), `OnChainIntakeLimiter`. A refused record is ignored (not stored, not indexed,
+   not forwarded) and the peer is not punished. Lightning records, records with a verified payment and records whose
+   negative result is final are not counted.
+** Index: at most 8000 unproven on-chain records in the 64000; the oldest unproven one makes room, a proven or Lightning
+   record is never pushed out by an unproven newcomer. The index is kept in insertion order.
+** Verifier: strict rotation between due retries, gossip arrivals and the sweep share (the sweep share is served at
+   least every third job); the sweep share is first in first out and the sweep walks the index in insertion order with
+   a cursor instead of a shuffled list; the cooldown for forgotten outpoints is 24 hours (was 6); verified results are
+   kept apart from the rest in memory and in the state file, so cheap negative results can not push them out.
+** Waiting time of a real record behind spam: at worst about 38 hours with the production numbers
+   (`(8000 + 1024) * 3 * 5 s + 60 s`), typically minutes. This holds only while the Electrum servers answer within the
+   rate limit (a slow server stretches it, up to a factor of 9), and not for records that reach the node by
+   `announce()` or restore instead of the gossip intake.
+
+Remaining risks of this limit: an attacker holding at least three connections can use up the global intake, and real
+records that arrive at this node at that moment are ignored (not stored, not forwarded; GossipSub's seen cache gives
+no second chance); records admitted by the intake still take a place in the durable persistence quota (64000) and the
+manifest quota for ever, which a flood at the global limit fills in about 15 days (not changed here); the bound was
+measured with a fake Electrum server and a simulated clock, never against a real server.
+
+Verified with a fake Electrum server and synthetic data only, never against a real Bitcoin or Electrum server.

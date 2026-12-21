@@ -29,6 +29,7 @@ dependencies {
     implementation(project(":lapis-net-trust"))
     implementation(project(":lapis-net-virtus"))
     implementation(project(":lapis-net-karma"))
+    implementation(project(":lapis-net-chain"))
     // V0.9.3 - new edge: mail was explicitly untouched by browser through V0.9.2.
     implementation(project(":lapis-net-mail"))
     // V0.8.6b - new edges: DM browser wiring needs the directory (PeerRecord/PrekeyBundle) and
@@ -72,7 +73,7 @@ dependencies {
     // in lapis-net-virtus. This is a test-classpath-only addition - production code in this module
     // (BrowserApi.kt) never depends on lightning-kmp/bitcoin-kmp; see LightningProofVerifier's
     // invoiceAmountMsatOrNull() helper, which is what the real route uses instead. bitcoin-kmp is
-    // pinned to the same 0.31.0 used everywhere else in this project (see lapis-net-virtus's
+    // pinned to the same 0.33.0 used everywhere else in this project (see lapis-net-virtus's
     // build.gradle.kts version note) purely for consistency across test suites, not because this
     // module's test code interacts with lapis-net-virtus's compiled classes directly.
     testImplementation(rootProject.libs.lightning.kmp)

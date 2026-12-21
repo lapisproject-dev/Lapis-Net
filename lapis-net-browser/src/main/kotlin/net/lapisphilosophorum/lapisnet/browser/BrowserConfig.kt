@@ -1,5 +1,7 @@
 package net.lapisphilosophorum.lapisnet.browser
 
+import net.lapisphilosophorum.lapisnet.chain.ElectrumServerConfig
+import net.lapisphilosophorum.lapisnet.chain.SocksProxyConfig
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptancePolicy
 import net.lapisphilosophorum.lapisnet.mail.MailAcceptanceGate
 import net.lapisphilosophorum.lapisnet.mail.MailAcceptancePolicy
@@ -68,11 +70,24 @@ data class MailAcceptanceSettings(
     val enabled: Boolean get() = gates().isNotEmpty()
 }
 
+/**
+ * Electrum access for the on-chain proof check and the Karma time anchor. **No server by default.** Server
+ * addresses come only from the operator, so private and loopback addresses (a local electrs) are deliberately
+ * allowed. Plaintext TCP or SOCKS, no TLS.
+ */
+data class ElectrumSettings(
+    val servers: List<ElectrumServerConfig> = emptyList(),
+    val socksProxy: SocksProxyConfig? = null,
+    /** In anonymity mode there is no direct Electrum connection unless this is set. */
+    val allowClearnetInAnonymity: Boolean = false,
+)
+
 /** The complete operator configuration of one browser process: shared wiring options plus acceptance gates. */
 data class BrowserConfig(
     val wiring: NodeWiringOptions = NodeWiringOptions(),
     val acceptance: DmAcceptanceSettings = DmAcceptanceSettings(),
     val mailAcceptance: MailAcceptanceSettings = MailAcceptanceSettings(),
+    val electrum: ElectrumSettings = ElectrumSettings(),
 ) {
     companion object {
         val DEFAULT = BrowserConfig()
@@ -89,6 +104,13 @@ data class BrowserConfig(
         private const val KEY_MAIL_VERITAS_GATE = "mail-veritas-gate"
         private const val KEY_MAIL_KARMA_MIN = "mail-karma-min-score"
         private const val KEY_MAIL_MIN_DEPOSIT = "mail-min-deposit-msat"
+        private const val KEY_ELECTRUM_SERVERS = "electrum-servers"
+        private const val KEY_ELECTRUM_SOCKS = "electrum-socks-proxy"
+        private const val KEY_ELECTRUM_CLEARNET = "electrum-allow-clearnet-in-anonymity"
+        private val ELECTRUM_KEYS = setOf(KEY_ELECTRUM_SERVERS, KEY_ELECTRUM_SOCKS, KEY_ELECTRUM_CLEARNET)
+        private const val MAX_ELECTRUM_SERVERS = 8
+        private const val MAX_HOST_LENGTH = 253
+
         private val ACCEPTANCE_KEYS =
             setOf(
                 KEY_VERITAS_GATE,
@@ -117,6 +139,9 @@ data class BrowserConfig(
                 "mailAcceptance.veritasGate" to KEY_MAIL_VERITAS_GATE,
                 "mailAcceptance.karmaMinScore" to KEY_MAIL_KARMA_MIN,
                 "mailAcceptance.minDepositMsat" to KEY_MAIL_MIN_DEPOSIT,
+                "electrumServers" to KEY_ELECTRUM_SERVERS,
+                "electrumSocksProxy" to KEY_ELECTRUM_SOCKS,
+                "electrumAllowClearnetInAnonymity" to KEY_ELECTRUM_CLEARNET,
             )
 
         /** The Lapis Net home directory: `$LAPISNET_HOME`, else `~/.lapisnet`. */
@@ -144,18 +169,76 @@ data class BrowserConfig(
                 merged.putAll(layer)
             }
             val wiring = NodeWiringOptions.resolve(merged.filterKeys { it in NodeWiringOptions.KNOWN_KEYS })
-            return BrowserConfig(wiring, resolveDmAcceptance(merged), resolveMailAcceptance(merged))
+            return BrowserConfig(
+                wiring,
+                resolveDmAcceptance(merged),
+                resolveMailAcceptance(merged),
+                resolveElectrum(merged),
+            )
         }
 
         private fun validateLayer(layer: Map<String, String>) {
             NodeWiringOptions.validateValues(layer.filterKeys { it in NodeWiringOptions.KNOWN_KEYS })
             for (key in layer.keys) {
-                if (key !in NodeWiringOptions.KNOWN_KEYS && key !in ACCEPTANCE_KEYS) {
+                if (key !in NodeWiringOptions.KNOWN_KEYS && key !in ACCEPTANCE_KEYS && key !in ELECTRUM_KEYS) {
                     throw InvalidWiringOptionException("unknown option --$key")
                 }
             }
             resolveDmAcceptance(layer)
             resolveMailAcceptance(layer)
+            resolveElectrum(layer)
+        }
+
+        private fun resolveElectrum(raw: Map<String, String>): ElectrumSettings {
+            val servers = raw[KEY_ELECTRUM_SERVERS]?.let { parseServers(it) } ?: emptyList()
+            val socks =
+                raw[KEY_ELECTRUM_SOCKS]?.let {
+                    val proxy = parseHostPort(KEY_ELECTRUM_SOCKS, it.trim())
+                    SocksProxyConfig(proxy.host, proxy.port)
+                }
+            val clearnet = raw[KEY_ELECTRUM_CLEARNET]?.let { parseBoolean(KEY_ELECTRUM_CLEARNET, it) } ?: false
+            return ElectrumSettings(servers, socks, clearnet)
+        }
+
+        private fun parseServers(raw: String): List<ElectrumServerConfig> {
+            val value = raw.trim()
+            if (value.isEmpty()) return emptyList()
+            val entries = value.split(',')
+            if (entries.size > MAX_ELECTRUM_SERVERS) {
+                throw InvalidWiringOptionException(
+                    "--$KEY_ELECTRUM_SERVERS takes at most $MAX_ELECTRUM_SERVERS entries",
+                )
+            }
+            val servers = entries.map { parseHostPort(KEY_ELECTRUM_SERVERS, it) }
+            if (servers.map { it.host.lowercase() to it.port }.toSet().size != servers.size) {
+                throw InvalidWiringOptionException("--$KEY_ELECTRUM_SERVERS has a duplicate entry")
+            }
+            return servers
+        }
+
+        /** `host:port` or `[ipv6]:port`. The message names the key only, never the value. */
+        private fun parseHostPort(
+            key: String,
+            entry: String,
+        ): ElectrumServerConfig {
+            fun invalid(): Nothing = throw InvalidWiringOptionException("--$key must be host:port or [ipv6]:port")
+            val colon = entry.lastIndexOf(':')
+            if (colon <= 0) invalid()
+            var host = entry.substring(0, colon)
+            val portText = entry.substring(colon + 1)
+            if (host.startsWith('[')) {
+                if (!host.endsWith(']')) invalid()
+                host = host.substring(1, host.length - 1)
+                if (':' !in host) invalid()
+            } else if (':' in host) {
+                invalid()
+            }
+            if (host.length !in 1..MAX_HOST_LENGTH) invalid()
+            if (host.any { it.isWhitespace() || it.isISOControl() || it in "[]/@" }) invalid()
+            if (portText.isEmpty() || portText.length > 5 || portText.any { it !in '0'..'9' }) invalid()
+            val port = portText.toInt()
+            if (port !in 1..65535) invalid()
+            return ElectrumServerConfig(host, port)
         }
 
         private fun resolveDmAcceptance(raw: Map<String, String>): DmAcceptanceSettings {
@@ -212,7 +295,7 @@ data class BrowserConfig(
 
         private fun readEnv(env: Map<String, String>): Map<String, String> {
             val result = LinkedHashMap(NodeWiringOptions.fromEnvironment(env))
-            for (key in ACCEPTANCE_KEYS) {
+            for (key in ACCEPTANCE_KEYS + ELECTRUM_KEYS) {
                 env[NodeWiringOptions.envNameOf(key)]?.let { result[key] = it }
             }
             return result
@@ -256,6 +339,12 @@ data class BrowserConfig(
             |  --mail-veritas-gate=true|false    [false]   file key mailAcceptance.veritasGate
             |  --mail-karma-min-score=<number>   [off]     file key mailAcceptance.karmaMinScore (finite, >= 0)
             |  --mail-min-deposit-msat=<integer> [1000000] file key mailAcceptance.minDepositMsat (>= 1; no effect yet)
+            |  --electrum-servers=<list>         [none]    file key electrumServers (host:port,[ipv6]:port; max 8)
+            |  --electrum-socks-proxy=<host:port> [off]    file key electrumSocksProxy
+            |  --electrum-allow-clearnet-in-anonymity=true|false [false] file key electrumAllowClearnetInAnonymity
+            |Electrum servers verify on-chain LTR boosts (plaintext TCP, no TLS) and serve the Karma time anchor.
+            |Without a server, on-chain boosts do not count. Examples: a local electrs
+            |--electrum-servers=127.0.0.1:50001, or through Tor --electrum-socks-proxy=127.0.0.1:9050.
             |With a mail gate on, mail from a sender who passes none of them is discarded; the sender is not told.
             |Acceptance gates are off by default (everybody is accepted). With a gate on, a sender who passes
             |none of them is quarantined (DM) or silently blocked (call). Priority: arguments, environment

@@ -1,4 +1,4 @@
-package net.lapisphilosophorum.lapisnet.karma
+package net.lapisphilosophorum.lapisnet.chain
 
 import fr.acinq.bitcoin.Crypto
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
@@ -24,13 +24,13 @@ private const val WITNESS_PROGRAM_SIZE = 20
  * type for a given public key: single-sig native SegWit P2WPKH
  * (`witness program = HASH160(compressed pubkey)`). A user whose real first Bitcoin activity was
  * via a legacy P2PKH address, a different derivation path, or a multisig/Taproot output will NOT be
- * found by [ElectrumTimeAnchorSource] and will read as [TimeAnchorLookupResult.NotFound] - which
- * [KarmaAnchorCache] correctly resolves to [NoAnchorClaim], the genuine "no anchor" state (see that
+ * found by `ElectrumTimeAnchorSource` (lapis-net-karma) and will read as `TimeAnchorLookupResult.NotFound` - which
+ * `KarmaAnchorCache` correctly resolves to `NoAnchorClaim`, the genuine "no anchor" state (see that
  * object's doc comment - NOT an error). This is an accepted, named limitation of this wave, not a
  * bug: extending recognition to other address types is future work.
  *
  * **The actual proof-of-spend check this scope limitation enables** (performed by
- * [ElectrumTimeAnchorSource], not here): for a P2WPKH input, the witness stack is literally
+ * `ElectrumTimeAnchorSource` (lapis-net-karma), not here): for a P2WPKH input, the witness stack is literally
  * `[signature, pubkey]` - scanning a candidate transaction's inputs for a witness whose SECOND stack
  * item equals the target's compressed pubkey bytes directly proves "this identity's key authorized a
  * spend", with no need to resolve the previous output's script (which would require either a second
@@ -67,20 +67,21 @@ object BitcoinAddressDerivation {
      * not match any real address's Electrum-indexed scripthash, and the server will report an empty
      * history - indistinguishable, from the caller's point of view, from a genuinely fresh address
      * that has never transacted. There is no exception, no protocol-level error, nothing to catch -
-     * only a silently wrong (empty) result. See [ElectrumTimeAnchorSource] for where this
+     * only a silently wrong (empty) result. See [ElectrumRpc.scriptHashHistory] for where this
      * scripthash is actually sent over the wire.
      */
-    fun electrumScriptHash(pubkey: Secp256k1PublicKey): ByteArray {
-        val scriptPubKey = p2wpkhScriptPubKey(pubkey)
-        val digest = MessageDigest.getInstance("SHA-256").digest(scriptPubKey)
-        return digest.reversedArray()
-    }
+    fun electrumScriptHash(pubkey: Secp256k1PublicKey): ByteArray =
+        electrumScriptHashOfScript(p2wpkhScriptPubKey(pubkey))
+
+    /** The Electrum scripthash of any [script]: its SHA-256, byte-reversed (see [electrumScriptHash]). */
+    fun electrumScriptHashOfScript(script: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(script).reversedArray()
 
     /** `OP_0 <20-byte witness program>` - the P2WPKH `scriptPubKey`, 22 bytes total. Hand-built
      * directly from opcode bytes rather than via `bitcoin-kmp`'s script-element DSL: this exact
      * 2-opcode shape is fixed and never varies for P2WPKH, so there is nothing a script builder
      * would add beyond what these three lines already express plainly. */
-    private fun p2wpkhScriptPubKey(pubkey: Secp256k1PublicKey): ByteArray {
+    fun p2wpkhScriptPubKey(pubkey: Secp256k1PublicKey): ByteArray {
         val program = p2wpkhWitnessProgram(pubkey)
         return byteArrayOf(OP_0, PUSH_20) + program
     }

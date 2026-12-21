@@ -46,8 +46,8 @@ class LtrAccumulationIntegrationTest :
 
                 val pubsubA = GossipPubSub.attach(nodeA)
                 val pubsubB = GossipPubSub.attach(nodeB)
-                val ltrA = LtrGossip.attach(pubsubA, storageA)
-                val ltrB = LtrGossip.attach(pubsubB, storageB)
+                val ltrA = LtrGossip.attach(pubsubA, storageA, null, AllVerifiedProvider)
+                val ltrB = LtrGossip.attach(pubsubB, storageB, null, AllVerifiedProvider)
 
                 nodeA.connect(PeerInfo(nodeB.peerId, nodeB.listenAddresses()))
 
@@ -80,7 +80,12 @@ class LtrAccumulationIntegrationTest :
                 recordsOnB shouldHaveSize 3
                 recordsOnB.toSet() shouldBe allRecords.toSet()
 
-                val expectedWeight = LtrWeightCalculator.accumulatedWeightMsat(allRecords, atEpochSeconds = now)
+                val expectedWeight =
+                    LtrWeightCalculator.accumulatedWeightMsat(
+                        allRecords,
+                        AllVerifiedProvider,
+                        atEpochSeconds = now,
+                    )
                 ltrB.currentWeight(cid, viewId, atEpochSeconds = now) shouldBe (expectedWeight plusOrMinus 0.01)
 
                 ltrA.stop()

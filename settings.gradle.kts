@@ -5,6 +5,7 @@ include(
     "lapis-net-identity",
     "lapis-net-storage",
     "lapis-net-trust",
+    "lapis-net-chain",
     "lapis-net-virtus",
     "lapis-net-karma",
     "lapis-net-madli",
