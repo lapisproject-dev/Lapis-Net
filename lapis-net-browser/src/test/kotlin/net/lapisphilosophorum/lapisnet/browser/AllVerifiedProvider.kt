@@ -12,3 +12,9 @@ internal val AllVerifiedProvider =
             if (record.proof is LightningProof) ProofCheckReason.LIGHTNING else ProofCheckReason.VERIFIED_ONCHAIN,
         )
     }
+
+/** For tests of everything around Karma anchor checking: every anchor counts as verified. */
+internal val AllVerifiedKarma =
+    net.lapisphilosophorum.lapisnet.karma.KarmaAnchorStatusProvider {
+        net.lapisphilosophorum.lapisnet.karma.AnchorVerificationState.VERIFIED
+    }

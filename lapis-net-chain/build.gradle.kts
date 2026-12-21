@@ -6,6 +6,14 @@
 //
 // lapis-net-identity is `api` because Secp256k1PublicKey appears in BitcoinAddressDerivation's signatures.
 // bitcoin-kmp (0.33.0) is `implementation`: its types never appear in this module's public API.
+//
+// java-test-fixtures (the second module to use it, after lapis-net-dm): FakeChain and FakeElectrumRpc let the
+// Karma anchor verifier (lapis-net-karma) be tested against a miniature, self-consistent chain without any
+// network. The fixtures mine headers at EASY_BITS, so a test chain costs milliseconds.
+plugins {
+    id("java-test-fixtures")
+}
+
 dependencies {
     implementation(project(":lapis-net-core"))
     api(project(":lapis-net-identity"))

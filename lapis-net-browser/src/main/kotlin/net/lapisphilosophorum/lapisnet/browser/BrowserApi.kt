@@ -27,11 +27,15 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.libp2p.core.PeerInfo
 import io.libp2p.core.multiformats.Multiaddr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import net.lapisphilosophorum.lapisnet.core.cid.CidBytesValidation
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptedContacts
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+import net.lapisphilosophorum.lapisnet.karma.AnchorVerificationState
+import net.lapisphilosophorum.lapisnet.karma.KarmaAnchorStatusProvider
 import net.lapisphilosophorum.lapisnet.karma.KarmaGossip
 import net.lapisphilosophorum.lapisnet.karma.KarmaVote
 import net.lapisphilosophorum.lapisnet.karma.KarmaVoteCodec
@@ -82,6 +86,11 @@ data class TimelinePostResponse(
     val ltrNotCheckableCount: Int,
     val karmaScore: Double,
     val karmaVoteCount: Int,
+    /** How the [karmaVoteCount] votes divide up; only the verified ones are in [karmaScore]. */
+    val karmaVerifiedCount: Int = 0,
+    val karmaPendingCount: Int = 0,
+    val karmaNotCheckableCount: Int = 0,
+    val karmaRejectedCount: Int = 0,
     /**
      * V0.10.0-J3: `"local"` (the body is here), `"fetching"` (looked up through circuits), `"not-found"` (two relays
      * did not find it) or `"unavailable"`. Without the body [text] is [CONTENT_UNAVAILABLE_MARKER].
@@ -108,6 +117,8 @@ data class NewKarmaVoteRequest(
 data class NewKarmaVoteResponse(
     val targetCid: String,
     val karmaVoteCount: Int,
+    /** What this node makes of its own anchor right now, e.g. `"pending"` right after the first vote; `"no_anchor"` without one. */
+    val ownAnchorState: String = "no_anchor",
 )
 
 /** Request body for `POST /api/ltr/lightning` - an *externally-obtained* `(preimage, signedInvoice)`
@@ -157,6 +168,9 @@ data class ElectrumStatusResponse(
     val queueLength: Int = 0,
     /** Simple class name of the last failure, or `"none"`. */
     val lastErrorClass: String = "none",
+    /** Karma anchors still waiting for a check, and how many genesis anchors are verified. */
+    val anchorQueueLength: Int = 0,
+    val anchorVerifiedCount: Int = 0,
 )
 
 @Serializable
@@ -272,6 +286,8 @@ class BrowserApiDependencies(
     val anonymityActive: Boolean = false,
     /** Wave Q21: the anonymity-mode download of mail attachments that are not local; `null` outside anonymity mode. */
     val anonymousAttachments: AnonymousAttachmentFetcher? = null,
+    /** Which Karma votes count: only those it calls verified. The default counts nothing (fail closed). */
+    val karmaStatus: KarmaAnchorStatusProvider = KarmaAnchorStatusProvider { AnchorVerificationState.NOT_CHECKABLE },
 )
 
 /** 409 body of the wave V0.10.0-J1a refusals: a human text plus a stable machine code. */
@@ -492,6 +508,7 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
                     ltrStatus = deps.virtus.statusProvider,
                     karmaVotesByCid = karmaVotesByCid,
                     karmaVotesByVoter = deps.karma::currentVotesByVoter,
+                    karmaStatus = deps.karmaStatus,
                 )
             val visible = TimelineBuilder.visible(entries, includeFilteredContent = includeFiltered)
 
@@ -521,6 +538,10 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
                         ltrNotCheckableCount = entry.ltrNotCheckableCount,
                         karmaScore = entry.karmaScore,
                         karmaVoteCount = entry.karmaVoteCount,
+                        karmaVerifiedCount = entry.karmaCounts.verified,
+                        karmaPendingCount = entry.karmaCounts.pending,
+                        karmaNotCheckableCount = entry.karmaCounts.notCheckable,
+                        karmaRejectedCount = entry.karmaCounts.rejected,
                         contentState = body.contentState,
                     )
                 }
@@ -592,9 +613,13 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
             // clean 502 response, never an uncaught exception (the installed StatusPages handler
             // would also catch it, but a dedicated response here gives the caller a clearer,
             // Karma-specific error message than the generic "internal server error" fallback).
-            val timeAnchor =
+            // Blocking Electrum calls: off the request thread (a coroutine timeout could not interrupt them, the
+            // per-call timeouts of the client bound them).
+            val ownAnchor =
                 try {
-                    deps.karmaAnchorCache.currentClaimFor(deps.identity.secp256k1KeyPair)
+                    withContext(
+                        Dispatchers.IO,
+                    ) { deps.karmaAnchorCache.currentOwnAnchor(deps.identity.secp256k1KeyPair) }
                 } catch (e: KarmaAnchorResolutionException) {
                     logger.warn(e) { "failed to resolve time anchor for a Karma vote" }
                     call.respond(
@@ -603,10 +628,16 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
                     )
                     return@post
                 }
-            val vote = KarmaVote.create(deps.identity.secp256k1KeyPair, targetCid, timeAnchor)
+            val vote = KarmaVote.create(deps.identity.secp256k1KeyPair, targetCid, ownAnchor.claim)
             deps.karma.announce(vote)
             val karmaVoteCount = deps.karma.currentVotesForTarget(targetCid).size
-            call.respond(NewKarmaVoteResponse(targetCid = targetCid.toString(), karmaVoteCount = karmaVoteCount))
+            call.respond(
+                NewKarmaVoteResponse(
+                    targetCid = targetCid.toString(),
+                    karmaVoteCount = karmaVoteCount,
+                    ownAnchorState = ownAnchor.state.apiName,
+                ),
+            )
         }
 
         // V0.6: the first LTR/Virtus record *authoring* endpoint - V0.2.2's known gap ("no LTR

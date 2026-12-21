@@ -170,7 +170,7 @@ class KarmaAnchorCacheTest :
             shouldThrow<KarmaAnchorResolutionException> { cache.currentClaimFor(identity) }
         }
 
-        test("a stale cached genesis inconsistent with a fresh tip height throws") {
+        test("a cached genesis above a fresh tip height is clamped to tip == genesis instead of failing") {
             val identity = Secp256k1KeyPair.generate()
             val source =
                 CountingAnchorSource(
@@ -178,16 +178,14 @@ class KarmaAnchorCacheTest :
                     tipHeight = 1_000,
                 )
             val cache = KarmaAnchorCache(source)
-
-            // First call: genesis(900) <= tip(1000) - consistent, resolves fine and caches the genesis.
             cache.currentClaimFor(identity).shouldBeInstanceOf<ChainAnchorClaim>()
 
-            // Second call: the cached genesis (900) is now ABOVE a freshly-queried tip (500) - e.g. a
-            // reorg, or this call reaching a different/lagging Electrum server than the original
-            // lookup did. ChainAnchorClaim's own init block rejects that as structurally inconsistent.
+            // e.g. a lagging server, or a genesis in the last blocks: tip (500) below genesis (900)
             source.setTipHeight(500)
 
-            shouldThrow<KarmaAnchorResolutionException> { cache.currentClaimFor(identity) }
-            source.findCallCount.get() shouldBe 1 // the genesis stayed cached - only the tip query re-ran
+            val claim = cache.currentClaimFor(identity).shouldBeInstanceOf<ChainAnchorClaim>()
+            claim.genesisBlockHeight shouldBe 900
+            claim.tipHeightAtVote shouldBe 900
+            source.findCallCount.get() shouldBe 1 // the genesis stayed cached
         }
     })

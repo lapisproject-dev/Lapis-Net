@@ -9,26 +9,29 @@ import net.lapisphilosophorum.lapisnet.chain.ElectrumRpc
 import net.lapisphilosophorum.lapisnet.chain.ElectrumRpcException
 import net.lapisphilosophorum.lapisnet.chain.ElectrumServerConfig
 import net.lapisphilosophorum.lapisnet.chain.ElectrumServers
+import net.lapisphilosophorum.lapisnet.chain.MIN_CONFIRMATIONS
+import net.lapisphilosophorum.lapisnet.chain.SocksProxyConfig
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 
 private val logger = KotlinLogging.logger {}
 
+/** At most this many servers are asked for a candidate; more would only lengthen the wait. */
+private const val MAX_SERVERS_ASKED = 8
+
 /**
- * The real, client-side-only [BitcoinTimeAnchorSource] implementation - a "trusting light client",
- * NOT a trustless SPV client. No genuine SPV client library exists on Maven Central for Kotlin/JVM
- * (confirmed during this wave's planning); building real header-chain-verified SPV from scratch is
- * out of scope for this wave. Every response from [rpc] - history entries, raw transaction bytes,
- * chain tip height - is trusted at face value, with NO merkle-proof verification against a block
- * header chain and NO independent cross-check against a second server. A malicious or compromised
- * Electrum server can lie to this class about ANY of those facts, and this class has no way to
- * detect it. This is an accepted, explicitly-named scope limitation for this wave, exactly mirroring
- * [net.lapisphilosophorum.lapisnet.virtus.OnChainProof]'s own "structural/trusting, not verified"
- * precedent - and it only matters for THIS node's own outgoing vote (see [KarmaAnchorCache]), since
- * [KarmaGossip] never calls this class at all (see that class's doc comment on why chain
- * verification never happens in the gossip path).
+ * Finds the CANDIDATE anchor of this node's own identity: the first outgoing Bitcoin transaction and a tip height.
+ * It is a source of candidates, NOT a verifier: nothing a server says here is trusted. Whatever this class returns
+ * is checked afterwards by [KarmaAnchorVerifier] against block headers and a second server, exactly like the anchors
+ * of everybody else's votes (see that class). A malicious server can therefore only make this node's own vote
+ * ([AnchorVerificationState.REJECTED], [AnchorVerificationState.PENDING] or a missing anchor); it cannot make it
+ * count for more.
+ *
+ * Every server of [rpcs] is asked (one [ElectrumRpc] per server; the first one that knows a transaction would be
+ * enough for a candidate, but asking all costs little and lets the lowest honest answer win), and the lowest height
+ * wins: disagreement is allowed here because the verifier decides.
  */
 class ElectrumTimeAnchorSource(
-    private val rpc: ElectrumRpc,
+    private val rpcs: List<ElectrumRpc>,
     /** Defense-in-depth cap on how many of a scripthash's history entries this class will fetch a
      * raw transaction for. A real address could in principle have an enormous transaction history;
      * without a cap, a single lookup could trigger unboundedly many `blockchain.transaction.get`
@@ -39,97 +42,133 @@ class ElectrumTimeAnchorSource(
     private val maxHistoryEntriesScanned: Int = 2_000,
 ) : BitcoinTimeAnchorSource,
     AutoCloseable {
-    /** Builds a [BoundedElectrumClient] over [servers] (direct TCP). Constructing does no network I/O. */
+    /** One server. */
+    constructor(rpc: ElectrumRpc, maxHistoryEntriesScanned: Int = 2_000) : this(listOf(rpc), maxHistoryEntriesScanned)
+
+    /** Builds one [BoundedElectrumClient] per distinct server (direct TCP, or through [socks]). Does no network I/O. */
     constructor(
         servers: List<ElectrumServerConfig> = ElectrumServers.PLACEHOLDER,
         maxHistoryEntriesScanned: Int = 2_000,
+        socks: SocksProxyConfig? = null,
     ) : this(
-        BoundedElectrumClient(servers, null, limits = ElectrumLimits(maxHistoryEntries = maxHistoryEntriesScanned)),
+        buildClients(servers, socks, maxHistoryEntriesScanned),
         maxHistoryEntriesScanned,
     )
 
-    override fun close() = rpc.close()
+    init {
+        require(rpcs.isNotEmpty()) { "at least one ElectrumRpc is needed" }
+    }
+
+    override fun close() {
+        rpcs.forEach { runCatching { it.close() } }
+    }
 
     /**
-     * Fetches [pubkey]'s P2WPKH scripthash history (capped at [maxHistoryEntriesScanned], earliest
-     * height first), and for each CONFIRMED candidate (Electrum protocol convention: `height > 0` -
-     * `0` or negative means unconfirmed/mempool, never a real "genesis" height a [ChainAnchorClaim]
-     * should anchor to) fetches its raw transaction bytes and parses them with `bitcoin-kmp`'s real
-     * `Transaction.read`, scanning every input's witness stack for a second item equal to [pubkey]'s
-     * compressed bytes - see [BitcoinAddressDerivation]'s class doc comment for why that alone
-     * proves "this identity's key authorized a spend" for a P2WPKH input. Returns
-     * [TimeAnchorLookupResult.Found] for the first (lowest-height) match, [TimeAnchorLookupResult.NotFound]
-     * if none of the scanned candidates match, and [TimeAnchorLookupResult.LookupFailed] - never an
-     * uncaught exception - for any RPC failure.
-     *
-     * An individual candidate transaction that fails to parse (corrupt bytes, a server returning
-     * something unexpected for that one entry) is skipped and logged, not treated as a fatal
-     * failure of the whole lookup - only an [ElectrumRpcException] (a real RPC/connection failure)
-     * aborts the whole call as [TimeAnchorLookupResult.LookupFailed].
+     * Asks every server (up to [MAX_SERVERS_ASKED]) for [pubkey]'s first confirmed transaction that spends a
+     * P2WPKH output of that key, and returns the one with the lowest height ([TimeAnchorLookupResult.Found]);
+     * [TimeAnchorLookupResult.NotFound] if at least one server answered and none found anything; and
+     * [TimeAnchorLookupResult.LookupFailed] - never an uncaught exception - only if no server answered at all.
+     * See [BitcoinAddressDerivation]'s class documentation for the recognized address type.
      */
-    override fun findFirstOutgoingTransaction(pubkey: Secp256k1PublicKey): TimeAnchorLookupResult =
-        try {
-            val scriptHash = BitcoinAddressDerivation.electrumScriptHash(pubkey)
-            val confirmedAscending =
-                rpc
-                    .scriptHashHistory(scriptHash)
-                    .filter { it.height > 0 }
-                    .sortedBy { it.height }
-                    .take(maxHistoryEntriesScanned)
-
-            val targetPubkeyBytes = pubkey.bytes
-            var found: TimeAnchorLookupResult.Found? = null
-            for (entry in confirmedAscending) {
-                // rpc.rawTransaction() is deliberately OUTSIDE the inner try/catch below - a real
-                // ElectrumRpcException from the RPC layer itself must propagate to the outer catch
-                // (a whole-lookup LookupFailed), never be conflated with Transaction.read()'s own
-                // RuntimeExceptions on merely-unparseable bytes for a single candidate (which alone
-                // should be skipped, not treated as a fatal RPC failure).
-                val rawBytes = rpc.rawTransaction(entry.txidInternal)
-                val transaction =
-                    try {
-                        Transaction.read(rawBytes)
-                    } catch (e: RuntimeException) {
-                        logger.debug(e) { "skipping unparseable candidate transaction at height ${entry.height}" }
-                        continue
-                    }
-                val spendsFromTarget =
-                    transaction.txIn.any { txIn ->
-                        val stack = txIn.witness.stack
-                        stack.size >= 2 && stack[1].toByteArray().contentEquals(targetPubkeyBytes)
-                    }
-                if (spendsFromTarget) {
-                    found = TimeAnchorLookupResult.Found(entry.height, transaction.hash.value.toByteArray())
-                    break
-                }
+    override fun findFirstOutgoingTransaction(pubkey: Secp256k1PublicKey): TimeAnchorLookupResult {
+        var answered = false
+        var best: TimeAnchorLookupResult.Found? = null
+        for (rpc in rpcs.take(MAX_SERVERS_ASKED)) {
+            try {
+                val found = lookupOn(rpc, pubkey)
+                answered = true
+                if (found != null && (best == null || found.genesisBlockHeight < best.genesisBlockHeight)) best = found
+            } catch (e: ElectrumRpcException) {
+                // e.message is never shown to a caller (it could flow into an HTTP body); the detail stays in the log
+                logger.warn(e) { "Electrum lookup failed on one server while resolving a Karma time anchor" }
             }
-            found ?: TimeAnchorLookupResult.NotFound
-        } catch (e: ElectrumRpcException) {
-            // e.message of an arbitrary ElectrumRpc implementation must never reach a caller, let alone flow all the way out to an
-            // HTTP response body (KarmaAnchorCache.currentClaimFor wraps LookupFailed.reason
-            // directly into KarmaAnchorResolutionException.message, which BrowserApi's
-            // POST /api/karma handler echoes into its 502 body). The full detail is still logged
-            // server-side here, at the one place that actually has it; only a generic, fixed
-            // reason crosses this trust boundary.
-            logger.warn(e) { "Electrum lookup failed while resolving a Karma time anchor" }
-            TimeAnchorLookupResult.LookupFailed("Electrum lookup failed")
         }
+        return when {
+            best != null -> best
+            answered -> TimeAnchorLookupResult.NotFound
+            else -> TimeAnchorLookupResult.LookupFailed("Electrum lookup failed")
+        }
+    }
 
-    /** @throws ElectrumRpcException on any RPC/connection failure - there is no safe non-throwing
-     * value for a chain tip query, see [BitcoinTimeAnchorSource.currentChainTipHeight]'s doc
-     * comment. The thrown exception's message is always the fixed, generic string below, never
-     * [rpc]'s own - mirrors [findFirstOutgoingTransaction]'s identical sanitization: a raw
-     * [ElectrumRpcException] from an [ElectrumRpc] implementation is not trusted to be free of server
-     * text, which must never cross out to a caller - let alone all the way
-     * out to an HTTP response body ([KarmaAnchorCache.currentClaimFor] wraps this exception's
-     * message directly into [KarmaAnchorResolutionException], which `BrowserApi`'s
-     * `POST /api/karma` handler echoes into its 502 body). Full detail is still logged server-side
-     * here, at the one place that actually has it. */
-    override fun currentChainTipHeight(): Int =
-        try {
-            rpc.tipHeight()
-        } catch (e: ElectrumRpcException) {
-            logger.warn(e) { "Electrum chain-tip lookup failed while resolving a Karma time anchor" }
-            throw ElectrumRpcException("Electrum chain-tip lookup failed", e)
+    /**
+     * One server's answer: the lowest confirmed transaction of [pubkey]'s P2WPKH history that has an input with an
+     * empty `scriptSig` and the witness `[signature, pubkey]`; `null` if there is none. A candidate that does not
+     * parse is skipped, only an [ElectrumRpcException] aborts. The prevout is checked later by the verifier.
+     */
+    private fun lookupOn(
+        rpc: ElectrumRpc,
+        pubkey: Secp256k1PublicKey,
+    ): TimeAnchorLookupResult.Found? {
+        val scriptHash = BitcoinAddressDerivation.electrumScriptHash(pubkey)
+        val confirmedAscending =
+            rpc
+                .scriptHashHistory(scriptHash)
+                .filter { it.height > 0 }
+                .sortedBy { it.height }
+                .take(maxHistoryEntriesScanned)
+        val targetPubkeyBytes = pubkey.bytes
+        for (entry in confirmedAscending) {
+            // rpc.rawTransaction() is deliberately OUTSIDE the try/catch below - a real ElectrumRpcException must
+            // propagate (a failed server), never be conflated with unparseable bytes for a single candidate
+            val rawBytes = rpc.rawTransaction(entry.txidInternal)
+            val transaction =
+                try {
+                    Transaction.read(rawBytes)
+                } catch (e: RuntimeException) {
+                    logger.debug(e) { "skipping unparseable candidate transaction at height ${entry.height}" }
+                    continue
+                }
+            val spendsFromTarget =
+                transaction.txIn.any { txIn ->
+                    val stack = txIn.witness.stack
+                    txIn.signatureScript.size() == 0 &&
+                        stack.size == 2 &&
+                        stack[1].toByteArray().contentEquals(targetPubkeyBytes)
+                }
+            if (spendsFromTarget) {
+                return TimeAnchorLookupResult.Found(entry.height, transaction.hash.value.toByteArray())
+            }
         }
+        return null
+    }
+
+    /**
+     * The lowest tip any answering server reports (a server that is behind must not
+     * make the vote claim a block it does not know).
+     *
+     * @throws ElectrumRpcException (fixed text, never server text) if no server answered
+     */
+    override fun currentChainTipHeight(): Int {
+        var lowest: Int? = null
+        for (rpc in rpcs.take(MAX_SERVERS_ASKED)) {
+            try {
+                val tip = rpc.tipHeight()
+                lowest = if (lowest == null) tip else minOf(lowest, tip)
+            } catch (e: ElectrumRpcException) {
+                logger.warn(e) { "Electrum chain-tip lookup failed on one server while resolving a Karma time anchor" }
+            }
+        }
+        return lowest ?: throw ElectrumRpcException("Electrum chain-tip lookup failed")
+    }
+
+    /**
+     * [currentChainTipHeight] minus `MIN_CONFIRMATIONS - 1` (never below [genesisHeight]): the block at that height
+     * already has [MIN_CONFIRMATIONS] confirmations, so a verifier finds its six headers at once and the vote does not
+     * have to wait about an hour as `pending`. This makes `t` smaller by five blocks, nothing more.
+     */
+    override fun anchorTipHeight(genesisHeight: Int): Int =
+        maxOf(genesisHeight, currentChainTipHeight() - (MIN_CONFIRMATIONS - 1))
+
+    private companion object {
+        fun buildClients(
+            servers: List<ElectrumServerConfig>,
+            socks: SocksProxyConfig?,
+            maxHistoryEntriesScanned: Int,
+        ): List<ElectrumRpc> {
+            val distinct = servers.distinctBy { it.host.lowercase() to it.port }
+            val limits = ElectrumLimits(maxHistoryEntries = maxHistoryEntriesScanned)
+            if (distinct.isEmpty()) return listOf(BoundedElectrumClient(emptyList(), socks, limits = limits))
+            return distinct.map { BoundedElectrumClient(listOf(it), socks, limits = limits) }
+        }
+    }
 }

@@ -14,7 +14,6 @@ import net.lapisphilosophorum.lapisnet.call.CallManager
 import net.lapisphilosophorum.lapisnet.call.CallMediaEngine
 import net.lapisphilosophorum.lapisnet.call.CallMediaPolicy
 import net.lapisphilosophorum.lapisnet.call.WebRtcCallMediaEngine
-import net.lapisphilosophorum.lapisnet.chain.BoundedElectrumClient
 import net.lapisphilosophorum.lapisnet.chain.ElectrumMode
 import net.lapisphilosophorum.lapisnet.chain.ElectrumTransportPolicy
 import net.lapisphilosophorum.lapisnet.directory.AnonymousCapability
@@ -53,7 +52,10 @@ import net.lapisphilosophorum.lapisnet.identity.PassphraseProvider
 import net.lapisphilosophorum.lapisnet.identity.resolveKeystorePassphrase
 import net.lapisphilosophorum.lapisnet.karma.BitcoinTimeAnchorSource
 import net.lapisphilosophorum.lapisnet.karma.ElectrumTimeAnchorSource
+import net.lapisphilosophorum.lapisnet.karma.KARMA_ANCHOR_STATE_FILE
 import net.lapisphilosophorum.lapisnet.karma.KARMA_INDEX_FILE
+import net.lapisphilosophorum.lapisnet.karma.KarmaAnchorStatusProvider
+import net.lapisphilosophorum.lapisnet.karma.KarmaAnchorVerifier
 import net.lapisphilosophorum.lapisnet.karma.KarmaGossip
 import net.lapisphilosophorum.lapisnet.madli.CachedVeritasObserverWeight
 import net.lapisphilosophorum.lapisnet.madli.DailyRelayReliabilityPublication
@@ -569,6 +571,8 @@ class BrowserServer private constructor(
             autoRelayConfig: AutoRelayConfig = AutoRelayConfig(),
             /** Test seam: replaces the Karma-per-identity adapter. */
             karmaLookupOverride: KarmaScoreLookup? = null,
+            /** Test seam: replaces the verification state of foreign Karma anchors (e.g. everything verified). */
+            karmaAnchorStatusOverride: KarmaAnchorStatusProvider? = null,
             /**
              * Test seam: replaces the peer-directory network locator of the path selection (loopback relays have no
              * public address). Must return a `RelayNetworkLocator`; typed `Any` so that the experimental onion type does
@@ -710,8 +714,34 @@ class BrowserServer private constructor(
                     )
                 cleanupOnFailure += { runCatching { virtus.stop() } }
                 chainVerifier.start { virtus.allOnChainRecords() }
-                val karma = KarmaGossip.attach(pubsub, storage, dataDirectory.resolve(KARMA_INDEX_FILE))
+                // Foreign Karma only counts once its time anchor is checked against Bitcoin block headers by at
+                // least two distinct servers; the verifier is created first so the gossip can hand it every vote.
+                val karmaVerifier =
+                    KarmaAnchorVerifier.create(
+                        electrum.servers,
+                        electrum.socksProxy,
+                        anonymousNode,
+                        electrum.allowClearnetInAnonymity,
+                        dataDirectory.resolve(KARMA_ANCHOR_STATE_FILE),
+                    )
+                cleanupOnFailure += { runCatching { karmaVerifier.close() } }
+                val karmaStatus: KarmaAnchorStatusProvider = karmaAnchorStatusOverride ?: karmaVerifier
+                val karma =
+                    KarmaGossip.attach(
+                        pubsub,
+                        storage,
+                        dataDirectory.resolve(KARMA_INDEX_FILE),
+                        karmaVerifier::enqueue,
+                    )
                 cleanupOnFailure += { runCatching { karma.stop() } }
+                karmaVerifier.start { karma.allAnchoredVotes() }
+                if (electrumMode == ElectrumMode.NONE || electrumMode == ElectrumMode.BLOCKED_BY_ANONYMITY) {
+                    logger.info { "Karma anchors cannot be checked in this Electrum mode: foreign Karma counts as 0" }
+                } else if (karmaVerifier.snapshot().serverCount < 2) {
+                    logger.info {
+                        "only one distinct Electrum server: Karma needs a second one and counts as 0 until then"
+                    }
+                }
                 // Wave Q20: announce the newest post bodies this node holds (own and gossiped alike) in the DHT. Never in
                 // anonymity mode (wiring.effective() and anonymousNode both say so): no object, no job.
                 val postBodyProvider =
@@ -734,17 +764,16 @@ class BrowserServer private constructor(
                 val anchorSource =
                     karmaAnchorSource ?: run {
                         val usable = electrumMode == ElectrumMode.CLEARNET || electrumMode == ElectrumMode.SOCKS
+                        // one client per distinct server (the own tip is the lowest of them, minus a margin)
                         ElectrumTimeAnchorSource(
-                            BoundedElectrumClient(
-                                if (usable) electrum.servers else emptyList(),
-                                electrum.socksProxy,
-                            ),
+                            servers = if (usable) electrum.servers else emptyList(),
+                            socks = electrum.socksProxy,
                         )
                     }
                 if (karmaAnchorSource == null) {
                     cleanupOnFailure += { runCatching { (anchorSource as? AutoCloseable)?.close() } }
                 }
-                val karmaAnchorCache = KarmaAnchorCache(anchorSource)
+                val karmaAnchorCache = KarmaAnchorCache(anchorSource, karmaVerifier)
                 // V0.9.3 - InboxGossip.attach subscribes this identity's own inbox topic immediately,
                 // same "attach = subscribe now" contract as veritas/virtus/karma/posts above.
                 // MailSender/SentFolder are plain, resource-free objects - constructed here purely so
@@ -778,7 +807,13 @@ class BrowserServer private constructor(
                         veritas = veritas,
                         karmaLookupFactory = { graph ->
                             karmaLookupOverride
-                                ?: PostKarmaScoreLookup(posts, karma, graph, identity.secp256k1KeyPair.publicKey)
+                                ?: PostKarmaScoreLookup(
+                                    posts,
+                                    karma,
+                                    graph,
+                                    identity.secp256k1KeyPair.publicKey,
+                                    karmaStatus,
+                                )
                         },
                         acceptedContacts = dmAcceptedContacts,
                     )
@@ -955,6 +990,7 @@ class BrowserServer private constructor(
                 val supervisor = NodeServiceSupervisor("lapis-browser")
                 // stopped by the supervisor, ahead of the storage
                 supervisor.register("chain-verifier") { chainVerifier.close() }
+                supervisor.register("karma-verifier") { karmaVerifier.close() }
                 if (karmaAnchorSource == null) {
                     supervisor.register("karma-anchor") { (anchorSource as? AutoCloseable)?.close() }
                 }
@@ -1354,6 +1390,8 @@ class BrowserServer private constructor(
                                     mode = it.mode.name.lowercase(),
                                     queueLength = it.queueLength,
                                     lastErrorClass = it.lastErrorClass ?: "none",
+                                    anchorQueueLength = karmaVerifier.snapshot().queueLength,
+                                    anchorVerifiedCount = karmaVerifier.snapshot().verifiedGenesisCount,
                                 )
                             },
                         holePunching =
@@ -1421,6 +1459,7 @@ class BrowserServer private constructor(
                         acceptedContacts = dmAcceptedContacts,
                         anonymityActive = anonymous,
                         anonymousAttachments = anonymousAttachments,
+                        karmaStatus = karmaStatus,
                     )
                 val httpEngine =
                     embeddedServer(Netty, port = httpPort, host = httpHost) {

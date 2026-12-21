@@ -52,6 +52,10 @@ object KarmaWeightCalculator {
      *    [ChainAnchorClaim]-carrying votes are "eligible" for the scarcity count at all.
      *
      * `Karma = t / (n + 1)`.
+     *
+     * **UNVERIFIED - never use the result for display or for a gate.** `t` comes from the claim on the wire, which
+     * nobody has checked against the chain; a forged claim yields any `t` it likes. Callers outside tests use
+     * [verifiedKarmaValue], which is `0` unless the claim was verified.
      */
     fun karmaValue(
         vote: KarmaVote,
@@ -82,6 +86,25 @@ object KarmaWeightCalculator {
     }
 
     /**
+     * [karmaValue] if [status] says the vote's anchor is [AnchorVerificationState.VERIFIED], `0.0` for every other
+     * state. `n` is unchanged: it still counts every structurally valid [ChainAnchorClaim] vote of the voter, checked
+     * or not, so that a voter cannot lower `n` by having votes unverified (and cannot raise another voter's).
+     */
+    fun verifiedKarmaValue(
+        vote: KarmaVote,
+        allVotesByThisVoter: Collection<KarmaVote>,
+        status: KarmaAnchorStatusProvider,
+    ): Double =
+        if (status.stateOf(vote) == AnchorVerificationState.VERIFIED) karmaValue(vote, allVotesByThisVoter) else 0.0
+
+    /** Like [totalRawKarmaForTarget], but only verified votes count (see [verifiedKarmaValue]). */
+    fun totalVerifiedKarmaForTarget(
+        votesForTarget: List<KarmaVote>,
+        votesByVoter: (Secp256k1PublicKey) -> List<KarmaVote>,
+        status: KarmaAnchorStatusProvider,
+    ): Double = votesForTarget.sumOf { vote -> verifiedKarmaValue(vote, votesByVoter(vote.voter), status) }
+
+    /**
      * Sum of [karmaValue] across [votesForTarget] as of the observer's own [votesByVoter]-derived
      * view - the raw (not yet Veritas-weighted) Karma total for a piece of content. Does not mutate
      * [votesForTarget] or any element in it - purely a read-only fold, mirroring
@@ -89,7 +112,7 @@ object KarmaWeightCalculator {
      * Veritas-weighting each vote's contribution before summing is a separate concern, one layer up
      * - see `net.lapisphilosophorum.lapisnet.browser.KarmaScoring.personalizedKarmaForTarget`,
      * which folds [karmaValue] together with a per-voter trust weight instead of calling this
-     * function.
+     * function. UNVERIFIED, like [karmaValue]: see [totalVerifiedKarmaForTarget].
      */
     fun totalRawKarmaForTarget(
         votesForTarget: List<KarmaVote>,

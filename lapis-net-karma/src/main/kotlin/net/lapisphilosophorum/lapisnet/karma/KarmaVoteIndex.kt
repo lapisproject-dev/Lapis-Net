@@ -214,6 +214,10 @@ class KarmaVoteIndex internal constructor(
     internal fun votesByVoter(voter: Secp256k1PublicKey): List<KarmaVote> =
         votesByVoterMap[voter]?.toList() ?: emptyList()
 
+    /** A snapshot of every tracked vote, for the periodic sweep of [KarmaAnchorVerifier]. */
+    @Synchronized
+    internal fun allVotes(): List<KarmaVote> = votesByContentId.values.toList()
+
     /** Every distinct target [Cid] with at least one tracked vote. */
     @Synchronized
     internal fun allTargets(): Set<Cid> = votesByTarget.keys.toSet()

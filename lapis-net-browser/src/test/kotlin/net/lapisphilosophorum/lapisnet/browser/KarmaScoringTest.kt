@@ -90,6 +90,7 @@ class KarmaScoringTest :
                     votesByVoter = votesByVoter,
                     graph = graph,
                     localIdentity = local.publicKey,
+                    status = AllVerifiedKarma,
                 )
 
             // trustedVote: t=100, n=0 -> raw 100.0, full trust -> 100.0 contribution.
@@ -101,6 +102,13 @@ class KarmaScoringTest :
             val local = Secp256k1KeyPair.generate().publicKey
             val graph = TrustGraph.fromEdges(emptyList())
 
-            KarmaScoring.personalizedKarmaForTarget(emptyList(), { emptyList() }, graph, local) shouldBe 0.0
+            KarmaScoring.personalizedKarmaForTarget(
+                emptyList(),
+                { emptyList() },
+                graph,
+                local,
+                status = AllVerifiedKarma,
+            ) shouldBe
+                0.0
         }
     })

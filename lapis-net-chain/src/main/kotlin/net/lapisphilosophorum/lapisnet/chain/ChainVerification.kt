@@ -9,6 +9,12 @@ private const val HASH_SIZE = 32
 /** Number of chained proof-of-work headers (the transaction's block included) an on-chain proof needs. */
 const val MIN_CONFIRMATIONS = 6
 
+/** Height of the checkpoint block described at [DIFFICULTY_FLOOR_TARGET]. */
+const val CHECKPOINT_HEIGHT = 950_000
+
+/** Block time (epoch seconds) of the checkpoint block described at [DIFFICULTY_FLOOR_TARGET]. */
+const val CHECKPOINT_TIME = 1_779_141_269L
+
 /**
  * Target of a real Bitcoin mainnet block: height 950000, hash
  * `000000000000000000010b93c9ea1c29fea277383f0f7d1f26de8b5802e885ff`, `bits` `0x17020f79`, time 1779141269
@@ -120,4 +126,72 @@ object MerkleVerifier {
         }
         return hash
     }
+}
+
+/** Outcome of [HeaderChainChecks.verifyLinkedWindow]. */
+sealed interface HeaderWindowResult {
+    object Ok : HeaderWindowResult
+
+    /** A header does not meet its own target, or its target is invalid. */
+    object BadPow : HeaderWindowResult
+
+    /** A header does not point at the hash of its predecessor. */
+    object BrokenLink : HeaderWindowResult
+
+    /** `bits` changed inside a retarget epoch, or by more than the factor four where an epoch starts. */
+    object BadRetarget : HeaderWindowResult
+
+    /** A header meets its own target, but that target is easier than the floor that was asked for. */
+    object BelowFloor : HeaderWindowResult
+}
+
+/** Pure checks on a run of consecutive block headers. A server's answer is never trusted without them. */
+object HeaderChainChecks {
+    private const val RETARGET_INTERVAL = 2016
+
+    /**
+     * Checks [headers] (consecutive, the first at [firstHeight]): every header meets its own target (and, if
+     * [floorTarget] is not `null`, that target is not easier than the floor), each one points at the hash of its
+     * predecessor, `bits` stays the same inside a retarget epoch and changes by at most the factor four where one
+     * starts (`height % 2016 == 0`).
+     */
+    fun verifyLinkedWindow(
+        headers: List<Header>,
+        firstHeight: Int,
+        floorTarget: BigInteger?,
+    ): HeaderWindowResult {
+        for ((i, header) in headers.withIndex()) {
+            if (!BlockHeaders.meetsOwnTarget(header)) return HeaderWindowResult.BadPow
+            if (floorTarget != null && !BlockHeaders.checkPow(header, floorTarget)) return HeaderWindowResult.BelowFloor
+            if (i == 0) continue
+            val previous = headers[i - 1]
+            if (!header.prevHashInternal.contentEquals(BlockHeaders.hashInternal(previous))) {
+                return HeaderWindowResult.BrokenLink
+            }
+            val height = firstHeight + i
+            if (height % RETARGET_INTERVAL != 0) {
+                if (header.bits != previous.bits) return HeaderWindowResult.BadRetarget
+            } else {
+                val old = BlockHeaders.targetFromBits(previous.bits) ?: return HeaderWindowResult.BadRetarget
+                val new = BlockHeaders.targetFromBits(header.bits) ?: return HeaderWindowResult.BadRetarget
+                // the compact encoding rounds down, so the lower bound gets a little slack
+                val slack = old.shiftRight(14)
+                if (new > old.shiftLeft(2) || new.shiftLeft(2).add(slack) < old) return HeaderWindowResult.BadRetarget
+            }
+        }
+        return HeaderWindowResult.Ok
+    }
+
+    /** Median of the times of [previous] (the up to eleven headers before a block, oldest first). */
+    fun medianTimePast(previous: List<Header>): Long {
+        if (previous.isEmpty()) return Long.MIN_VALUE
+        val times = previous.takeLast(11).map { it.time }.sorted()
+        return times[times.size / 2]
+    }
+
+    /** `true` iff [header]'s time is strictly after the median time past of [previous]. */
+    fun timeAboveMtp(
+        header: Header,
+        previous: List<Header>,
+    ): Boolean = header.time > medianTimePast(previous)
 }

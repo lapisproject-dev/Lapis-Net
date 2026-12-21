@@ -114,4 +114,37 @@ class KarmaWeightCalculatorTest :
 
             total shouldBe 400.0 // 100 (n=0) + 300 (n=0, different voter)
         }
+
+        test("verifiedKarmaValue is the formula for a verified vote and zero for every other state") {
+            val voter = Secp256k1KeyPair.generate()
+            val vote = KarmaVote.create(voter, testCid(1), anchor(100, 250))
+            for (state in AnchorVerificationState.entries) {
+                val expected = if (state == AnchorVerificationState.VERIFIED) 150.0 else 0.0
+                KarmaWeightCalculator.verifiedKarmaValue(vote, listOf(vote)) { state } shouldBe expected
+            }
+        }
+
+        test("n counts every anchored vote of the voter, verified or not") {
+            val voter = Secp256k1KeyPair.generate()
+            val first = KarmaVote.create(voter, testCid(1), anchor(0, 1000, 1), timestampSeconds = 1_000)
+            val second = KarmaVote.create(voter, testCid(2), anchor(0, 1000, 2), timestampSeconds = 2_000)
+            val onlySecondVerified =
+                KarmaAnchorStatusProvider {
+                    if (it ==
+                        second
+                    ) {
+                        AnchorVerificationState.VERIFIED
+                    } else {
+                        AnchorVerificationState.PENDING
+                    }
+                }
+
+            // the unverified first vote still counts towards n of the second: 1000 / 2
+            KarmaWeightCalculator.verifiedKarmaValue(second, listOf(first, second), onlySecondVerified) shouldBe 500.0
+            KarmaWeightCalculator.verifiedKarmaValue(first, listOf(first, second), onlySecondVerified) shouldBe 0.0
+            KarmaWeightCalculator.totalVerifiedKarmaForTarget(listOf(first, second), {
+                listOf(first, second)
+            }, onlySecondVerified) shouldBe
+                500.0
+        }
     })

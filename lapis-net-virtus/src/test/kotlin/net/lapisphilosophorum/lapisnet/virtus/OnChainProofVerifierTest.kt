@@ -8,6 +8,7 @@ import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.Dispatchers
 import net.lapisphilosophorum.lapisnet.chain.ElectrumMode
 import net.lapisphilosophorum.lapisnet.chain.ElectrumRpc
+import net.lapisphilosophorum.lapisnet.chain.TokenBucket
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
 import java.nio.file.Files
 import java.nio.file.Path

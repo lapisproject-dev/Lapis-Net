@@ -31,7 +31,15 @@ class TimelineBuilderTest :
             val local = Secp256k1KeyPair.generate().publicKey
             val graph = TrustGraph.fromEdges(emptyList())
 
-            val entries = TimelineBuilder.build(graph, local, emptyList(), emptyMap(), AllVerifiedProvider)
+            val entries =
+                TimelineBuilder.build(
+                    graph,
+                    local,
+                    emptyList(),
+                    emptyMap(),
+                    AllVerifiedProvider,
+                    karmaStatus = AllVerifiedKarma,
+                )
 
             entries.shouldBeEmpty()
         }
@@ -52,6 +60,7 @@ class TimelineBuilderTest :
                     // A threshold of the maximum possible score would filter out virtually any
                     // RESOLVED candidate - but NO_PATH must still never be filtered.
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 1_000_000),
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.single().credibility.level shouldBe CredibilityLevel.NO_PATH
@@ -73,6 +82,7 @@ class TimelineBuilderTest :
                     emptyMap(),
                     AllVerifiedProvider,
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 250_000),
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.single().credibility.level shouldBe CredibilityLevel.RESOLVED
@@ -124,6 +134,7 @@ class TimelineBuilderTest :
                     ltrRecordsByCid,
                     AllVerifiedProvider,
                     TimelineBuilder.TimelineOptions(atEpochSeconds = now),
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.map { it.cid } shouldBe listOf(cidHigh, cidLow)
@@ -144,6 +155,7 @@ class TimelineBuilderTest :
                     listOf(older, newer),
                     emptyMap(),
                     AllVerifiedProvider,
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.map { it.cid } shouldBe listOf(newer.cid, older.cid)
@@ -162,6 +174,7 @@ class TimelineBuilderTest :
                     emptyMap(),
                     AllVerifiedProvider,
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 1_000_000),
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.single().filteredOut shouldBe false
@@ -180,6 +193,7 @@ class TimelineBuilderTest :
                     listOf(candidate),
                     emptyMap(),
                     AllVerifiedProvider,
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.single().ltrRecordCount shouldBe 0
@@ -207,6 +221,7 @@ class TimelineBuilderTest :
                     AllVerifiedProvider,
                     karmaVotesByCid = mapOf(cid to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.single().karmaVoteCount shouldBe 1
@@ -240,6 +255,7 @@ class TimelineBuilderTest :
                     AllVerifiedProvider,
                     karmaVotesByCid = mapOf(cid to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.single().karmaVoteCount shouldBe 1
@@ -274,6 +290,7 @@ class TimelineBuilderTest :
                     TimelineBuilder.TimelineOptions(credibilityFilterThresholdMicros = 250_000),
                     karmaVotesByCid = mapOf(cid to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             (entries.single().karmaScore > 0.0) shouldBe true
@@ -310,6 +327,7 @@ class TimelineBuilderTest :
                     AllVerifiedProvider,
                     karmaVotesByCid = mapOf(cidOlderHighKarma to listOf(vote)),
                     karmaVotesByVoter = { emptyList() },
+                    karmaStatus = AllVerifiedKarma,
                 )
 
             entries.map { it.cid } shouldBe listOf(newer.cid, older.cid)
@@ -330,6 +348,7 @@ class TimelineBuilderTest :
                         listOf(candidate),
                         mapOf(testCid(1) to listOf(record)),
                         LtrProofStatusProvider.WITHOUT_VERIFIER,
+                        karmaStatus = AllVerifiedKarma,
                     ).single()
 
             entry.ltrWeightMsat shouldBe 0.0

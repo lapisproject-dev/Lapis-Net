@@ -5,6 +5,7 @@ import io.kotest.matchers.shouldBe
 import io.libp2p.core.PeerId
 import kotlinx.coroutines.Dispatchers
 import net.lapisphilosophorum.lapisnet.chain.ElectrumMode
+import net.lapisphilosophorum.lapisnet.chain.TokenBucket
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
 import net.lapisphilosophorum.lapisnet.networking.deriveLibp2pPeerId

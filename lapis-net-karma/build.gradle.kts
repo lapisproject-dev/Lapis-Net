@@ -19,6 +19,10 @@
 // path (KarmaGossip.onGossipMessage) - see TimeAnchorClaim.kt's doc comment for the full reasoning
 // (structural-only gossip acceptance, mirroring OnChainProof's V0.2.1 precedent).
 //
+// KarmaAnchorVerifier (V0.16.x): checks the time anchors of foreign votes against block headers, off the gossip path,
+// with its own bounded worker (kotlinx-coroutines) and over one client per Electrum server (a quorum); the tests
+// use lapis-net-chain's FakeChain/FakeElectrumRpc test fixtures, no network.
+//
 // Deliberately NOT a dependency on lapis-net-trust: Karma is a sibling scoring dimension to
 // Veritas and Virtus, not built on top of it (see docs/architecture.adoc's Layering section).
 // Veritas-weighting of a Karma vote happens one layer up, in lapis-net-browser's KarmaScoring.kt.
@@ -29,4 +33,6 @@ dependencies {
     api(rootProject.libs.java.cid)
     api(project(":lapis-net-chain"))
     implementation(rootProject.libs.bitcoin.kmp)
+    implementation(rootProject.libs.kotlinx.coroutines.core)
+    testImplementation(testFixtures(project(":lapis-net-chain")))
 }

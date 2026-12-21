@@ -11,8 +11,18 @@ Releases up to and including `v0.16.0` are described in `docs/release-notes/`.
 * Browser options `--electrum-servers`, `--electrum-socks-proxy`, `--electrum-allow-clearnet-in-anonymity` (no server
   by default), `GET /api/ltr/records`, proof status in the timeline and the status panel.
 
+* *Karma time anchors are verified* (`KarmaAnchorVerifier`, `KarmaAnchorStore`): a vote counts only if its genesis
+  transaction and its tip are proven by block headers (proof of work, links, retargeting, median time past, Merkle proof
+  with coinbase depth check, P2WPKH spend) and agreed by at least two distinct Electrum servers. Timeline entries show
+  how many likes are verified, being checked, not checkable or rejected; the status panel shows the anchor queue.
+
 === Changed
 
+* *Foreign Karma is worth 0 unless verified* (fail closed): with no Electrum server, in anonymity mode without a SOCKS
+  proxy, or with a single server, no foreign vote counts, and the Karma gates for direct messages and mail block those
+  senders. `KarmaScoring.personalizedKarmaForTarget` requires a status provider. The own anchor tip is the lowest server
+  tip minus 5 blocks. `ElectrumTimeAnchorSource` asks every configured server (one client each) instead of failing over.
+  `TokenBucket` moved to `lapis-net-chain`. No test ran against a real Bitcoin or Electrum server.
 * *Only verified proofs carry weight.* Without an Electrum server, on-chain boosts count nothing.
 * `LtrWeightCalculator` requires a `LtrProofStatusProvider`; `electrum-client` was replaced by an own bounded client.
   Karma address histories of more than 1000 entries are refused.

@@ -127,6 +127,7 @@ const PROOF_REASON_TEXT = {
 };
 
 let electrumMode = null;
+let electrumServerCount = 0;
 
 function proofReasonText(record) {
   const known = Object.prototype.hasOwnProperty.call(PROOF_REASON_TEXT, record.proofCheckReason);
@@ -208,7 +209,18 @@ function renderProofBadge(li, post) {
 function karmaText(post) {
   if (post.karmaVoteCount === 0) return "No likes yet";
   const likeWord = post.karmaVoteCount === 1 ? "like" : "likes";
-  return `♥ ${post.karmaVoteCount} ${likeWord} · Karma ${post.karmaScore.toFixed(2)}`;
+  let text = `♥ ${post.karmaVoteCount} ${likeWord} · Karma ${post.karmaScore.toFixed(2)}`;
+  // Only verified likes make up the Karma number; say what the others are, in words (no state by colour alone).
+  const parts = [];
+  if (post.karmaVerifiedCount > 0) parts.push(`${post.karmaVerifiedCount} verified`);
+  if (post.karmaPendingCount > 0) parts.push(`${post.karmaPendingCount} being checked`);
+  if (post.karmaNotCheckableCount > 0) parts.push(`${post.karmaNotCheckableCount} not checkable`);
+  if (post.karmaRejectedCount > 0) parts.push(`${post.karmaRejectedCount} rejected`);
+  if (post.karmaVerifiedCount !== post.karmaVoteCount && parts.length > 0) text += ` (${parts.join(", ")})`;
+  if (post.karmaNotCheckableCount > 0 && electrumMode === "none") text += " – no Electrum server configured";
+  if (post.karmaNotCheckableCount > 0 && electrumMode === "blocked_by_anonymity") text += " – anonymity mode";
+  if (post.karmaNotCheckableCount > 0 && electrumServerCount === 1) text += " – Karma needs a second Electrum server";
+  return text;
 }
 
 // Flashes [element] briefly to give felt confirmation that an action (posting, rating)
@@ -363,6 +375,7 @@ function renderElectrumStatus(electrum) {
     return;
   }
   electrumMode = electrum.mode;
+  electrumServerCount = electrum.serverCount;
   const modes = {
     clearnet: "direct connection",
     socks: "through a SOCKS proxy",
@@ -372,6 +385,8 @@ function renderElectrumStatus(electrum) {
   let text = Object.prototype.hasOwnProperty.call(modes, electrum.mode) ? modes[electrum.mode] : "unknown";
   if (electrum.mode === "clearnet" || electrum.mode === "socks") {
     text += ` (${electrum.serverCount} server(s), ${electrum.queueLength} waiting`;
+    if (electrum.serverCount === 1) text += ", Karma needs a second server";
+    text += `, Karma anchors: ${electrum.anchorQueueLength} waiting, ${electrum.anchorVerifiedCount} verified`;
     if (electrum.lastErrorClass !== "none") text += `, last problem: ${electrum.lastErrorClass}`;
     text += ")";
   }

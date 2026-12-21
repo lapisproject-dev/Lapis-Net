@@ -4,6 +4,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptanceCheck
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptedContacts
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+import net.lapisphilosophorum.lapisnet.karma.KarmaAnchorStatusProvider
 import net.lapisphilosophorum.lapisnet.karma.KarmaGossip
 import net.lapisphilosophorum.lapisnet.mail.MailAcceptanceCheck
 import net.lapisphilosophorum.lapisnet.mail.MailAcceptanceGate
@@ -254,6 +255,8 @@ internal class PostKarmaScoreLookup(
     private val karma: KarmaGossip,
     private val graph: TrustGraph,
     private val localIdentity: Secp256k1PublicKey,
+    /** Only verified votes count: a sender whose Karma is not checkable does not pass the gate. */
+    private val status: KarmaAnchorStatusProvider,
     private val maxPosts: Int = 20,
     private val ttlNanos: Long = 60_000_000_000L,
     private val clock: () -> Long = System::nanoTime,
@@ -288,6 +291,7 @@ internal class PostKarmaScoreLookup(
                     votesByVoter = karma::currentVotesByVoter,
                     graph = graph,
                     localIdentity = localIdentity,
+                    status = status,
                 )
             }
 

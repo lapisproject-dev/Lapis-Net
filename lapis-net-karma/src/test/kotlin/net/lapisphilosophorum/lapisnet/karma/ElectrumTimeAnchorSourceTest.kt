@@ -343,4 +343,109 @@ class ElectrumTimeAnchorSourceTest :
 
             result.shouldBeInstanceOf<TimeAnchorLookupResult.LookupFailed>()
         }
+
+        test("several servers: the lowest height wins, a server that fails is skipped, one answer is enough") {
+            val pubkey = Secp256k1KeyPair.generate().publicKey
+            val scriptHash = BitcoinAddressDerivation.electrumScriptHash(pubkey)
+            val early = buildSpendingTransaction(pubkey, seed = 1)
+            val late = buildSpendingTransaction(pubkey, seed = 2)
+            val earlyHash = ByteArray(32) { 0x44 }
+            val lateHash = ByteArray(32) { 0x55 }
+
+            fun server(
+                tx: Transaction,
+                hash: ByteArray,
+                height: Int,
+            ) = FakeElectrumRpc(
+                historyByScriptHash = mapOf(scriptHash.toHex() to listOf(HistoryEntry(hash, height))),
+                rawTxByHash = mapOf(hash.toHex() to Transaction.write(tx)),
+            )
+
+            val result =
+                ElectrumTimeAnchorSource(
+                    listOf(
+                        server(late, lateHash, 900),
+                        FakeElectrumRpc(failHistory = true),
+                        server(early, earlyHash, 300),
+                    ),
+                ).findFirstOutgoingTransaction(pubkey)
+            (result as TimeAnchorLookupResult.Found).genesisBlockHeight shouldBe 300
+
+            // one failing and one that answers "nothing": a real NotFound, not a failure
+            ElectrumTimeAnchorSource(listOf(FakeElectrumRpc(failHistory = true), FakeElectrumRpc()))
+                .findFirstOutgoingTransaction(pubkey) shouldBe TimeAnchorLookupResult.NotFound
+            // nobody answered
+            ElectrumTimeAnchorSource(listOf(FakeElectrumRpc(failHistory = true), FakeElectrumRpc(failHistory = true)))
+                .findFirstOutgoingTransaction(pubkey)
+                .shouldBeInstanceOf<TimeAnchorLookupResult.LookupFailed>()
+        }
+
+        test("only a native P2WPKH spend is a candidate: three witness items or a scriptSig are not") {
+            val pubkey = Secp256k1KeyPair.generate().publicKey
+            val scriptHash = BitcoinAddressDerivation.electrumScriptHash(pubkey)
+
+            fun source(
+                witnessItems: List<ByteVector>,
+                scriptSig: ByteVector,
+            ): ElectrumTimeAnchorSource {
+                val txIn =
+                    TxIn(
+                        OutPoint(TxId(ByteArray(32) { 1 }), 0L),
+                        scriptSig,
+                        TxIn.SEQUENCE_FINAL,
+                        ScriptWitness(witnessItems),
+                    )
+                val tx =
+                    Transaction(2L, listOf(txIn), listOf(TxOut(Satoshi(1_000L), ByteVector(byteArrayOf(0x6a)))), 0L)
+                val hash = ByteArray(32) { 0x66 }
+                return ElectrumTimeAnchorSource(
+                    FakeElectrumRpc(
+                        historyByScriptHash = mapOf(scriptHash.toHex() to listOf(HistoryEntry(hash, 500))),
+                        rawTxByHash = mapOf(hash.toHex() to Transaction.write(tx)),
+                    ),
+                )
+            }
+            val sig = ByteVector(ByteArray(71) { 0x30 })
+            val key = ByteVector(pubkey.bytes)
+            source(
+                listOf(sig, key),
+                ByteVector.empty,
+            ).findFirstOutgoingTransaction(pubkey).shouldBeInstanceOf<TimeAnchorLookupResult.Found>()
+            source(
+                listOf(ByteVector(ByteArray(3)), sig, key),
+                ByteVector.empty,
+            ).findFirstOutgoingTransaction(pubkey) shouldBe
+                TimeAnchorLookupResult.NotFound
+            source(
+                listOf(sig, key),
+                ByteVector(byteArrayOf(0x16, 0x00, 0x14)),
+            ).findFirstOutgoingTransaction(pubkey) shouldBe
+                TimeAnchorLookupResult.NotFound
+        }
+
+        test(
+            "the anchor tip is the lowest server tip minus five, never below the genesis; a lone failure does not hide it",
+        ) {
+            val failing =
+                object : FailingTipRpc() {
+                    override fun tipHeight(): Int = throw ElectrumRpcException("down")
+                }
+            val source =
+                ElectrumTimeAnchorSource(
+                    listOf(FakeElectrumRpc(tip = 1_000_100), FakeElectrumRpc(tip = 1_000_040), failing),
+                )
+            source.currentChainTipHeight() shouldBe 1_000_040
+            source.anchorTipHeight(genesisHeight = 500_000) shouldBe 1_000_035
+            // a genesis in the last blocks: the tip is clamped to it, t = 0 and no exception
+            source.anchorTipHeight(genesisHeight = 1_000_039) shouldBe 1_000_039
+            source.anchorTipHeight(genesisHeight = 1_000_040) shouldBe 1_000_040
+
+            val broken =
+                object : FailingTipRpc() {
+                    override fun tipHeight(): Int = throw ElectrumRpcException("secret server text 10.0.0.7")
+                }
+            val failure =
+                shouldThrow<ElectrumRpcException> { ElectrumTimeAnchorSource(listOf(broken)).anchorTipHeight(0) }
+            failure.message shouldBe "Electrum chain-tip lookup failed"
+        }
     })

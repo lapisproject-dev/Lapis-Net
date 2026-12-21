@@ -22,4 +22,11 @@ interface BitcoinTimeAnchorSource {
      * for a transaction-history query, so a real network/protocol failure has no safe non-throwing
      * value to return. */
     fun currentChainTipHeight(): Int
+
+    /**
+     * The tip height this node writes into its own vote for a voter whose first outgoing transaction is at
+     * [genesisHeight]. Default: [currentChainTipHeight]. [ElectrumTimeAnchorSource] lowers it to the height whose own
+     * block already has the confirmations a verifier needs (see there), never below [genesisHeight].
+     */
+    fun anchorTipHeight(genesisHeight: Int): Int = maxOf(genesisHeight, currentChainTipHeight())
 }

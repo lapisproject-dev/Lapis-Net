@@ -2,8 +2,10 @@ package net.lapisphilosophorum.lapisnet.browser
 
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+import net.lapisphilosophorum.lapisnet.karma.AnchorVerificationState
 import net.lapisphilosophorum.lapisnet.karma.BitcoinTimeAnchorSource
 import net.lapisphilosophorum.lapisnet.karma.ChainAnchorClaim
+import net.lapisphilosophorum.lapisnet.karma.KarmaAnchorVerifier
 import net.lapisphilosophorum.lapisnet.karma.NoAnchorClaim
 import net.lapisphilosophorum.lapisnet.karma.TimeAnchorClaim
 import net.lapisphilosophorum.lapisnet.karma.TimeAnchorLookupResult
@@ -61,7 +63,15 @@ class KarmaAnchorResolutionException(
  */
 class KarmaAnchorCache(
     private val source: BitcoinTimeAnchorSource,
+    /** Checks the own claim against Bitcoin block headers; `null` (tests of unrelated parts) means "state unknown". */
+    private val verifier: KarmaAnchorVerifier? = null,
 ) {
+    /** The own claim together with what this node itself makes of it (see [currentOwnAnchor]). */
+    data class OwnAnchor(
+        val claim: TimeAnchorClaim,
+        val state: AnchorVerificationState,
+    )
+
     /** One resolved genesis-lookup outcome, cached per [Secp256k1PublicKey] - see this class's doc
      * comment on the two different cache lifetimes these two variants get. */
     private sealed class GenesisCacheEntry {
@@ -107,6 +117,34 @@ class KarmaAnchorCache(
     fun currentClaimFor(
         identity: Secp256k1KeyPair,
         nowEpochSeconds: Long = System.currentTimeMillis() / 1000,
+    ): TimeAnchorClaim = currentOwnAnchor(identity, nowEpochSeconds).claim
+
+    /**
+     * Like [currentClaimFor], plus the verification state of the claim as this node's own [verifier] sees it right now
+     * (the check itself runs in the background, so a fresh claim is usually `PENDING` first). The chain tip is the
+     * lowest tip of all servers minus five blocks ([BitcoinTimeAnchorSource.anchorTipHeight]), so the claim stays
+     * verifiable for every other server and is never ahead of what a verifier has seen. A claim the verifier
+     * **rejects** is dropped from the cache and is never turned into a [NoAnchorClaim]: it is still returned (with
+     * state `REJECTED`) so the caller can show it, and the next call looks the genesis up again.
+     */
+    fun currentOwnAnchor(
+        identity: Secp256k1KeyPair,
+        nowEpochSeconds: Long = System.currentTimeMillis() / 1000,
+    ): OwnAnchor {
+        val claim = resolveClaim(identity, nowEpochSeconds)
+        if (claim !is ChainAnchorClaim) return OwnAnchor(claim, AnchorVerificationState.NO_ANCHOR)
+        val checker = verifier ?: return OwnAnchor(claim, AnchorVerificationState.NOT_CHECKABLE)
+        checker.enqueueOwn(identity.publicKey, claim)
+        val state = checker.stateOfClaim(identity.publicKey, claim, nowEpochSeconds)
+        if (state == AnchorVerificationState.REJECTED || state == AnchorVerificationState.REJECTED_FUTURE) {
+            cachedGenesis.remove(identity.publicKey)
+        }
+        return OwnAnchor(claim, state)
+    }
+
+    private fun resolveClaim(
+        identity: Secp256k1KeyPair,
+        nowEpochSeconds: Long,
     ): TimeAnchorClaim {
         val pubkey = identity.publicKey
         val cached = cachedGenesis[pubkey]
@@ -145,7 +183,9 @@ class KarmaAnchorCache(
 
         val tipHeight =
             try {
-                source.currentChainTipHeight()
+                // clamped to the genesis: a genesis in the last blocks (above the margin-reduced tip) yields a
+                // claim with tip == genesis (t = 0) instead of an inconsistent pair
+                source.anchorTipHeight(found.genesisBlockHeight)
             } catch (e: RuntimeException) {
                 throw KarmaAnchorResolutionException(
                     "failed to resolve current Bitcoin chain tip height for a Karma vote: ${e.message}",

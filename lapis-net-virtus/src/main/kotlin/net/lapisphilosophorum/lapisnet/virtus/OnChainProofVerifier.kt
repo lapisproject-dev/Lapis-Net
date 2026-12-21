@@ -30,6 +30,7 @@ import net.lapisphilosophorum.lapisnet.chain.HistoryTooLargeException
 import net.lapisphilosophorum.lapisnet.chain.MIN_CONFIRMATIONS
 import net.lapisphilosophorum.lapisnet.chain.MerkleVerifier
 import net.lapisphilosophorum.lapisnet.chain.SocksProxyConfig
+import net.lapisphilosophorum.lapisnet.chain.TokenBucket
 import net.lapisphilosophorum.lapisnet.chain.TxNotFoundException
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import java.math.BigInteger
@@ -78,29 +79,6 @@ internal data class VerifierLimits(
     val failureMaxSeconds: Long = 3_600,
     val unprovableRetrySeconds: Long = 6 * 3_600,
 )
-
-/** At most [capacity] calls in a burst, then [perSecond] calls per second. */
-internal class TokenBucket(
-    private val capacity: Int = 10,
-    private val perSecond: Double = 1.0,
-    private val clockMillis: () -> Long = System::currentTimeMillis,
-) {
-    private var tokens = capacity.toDouble()
-    private var last = clockMillis()
-
-    /** Takes a token and returns `0`, or returns how many milliseconds until one is available. */
-    @Synchronized
-    fun tryTake(): Long {
-        val now = clockMillis()
-        tokens = minOf(capacity.toDouble(), tokens + maxOf(0L, now - last) / 1000.0 * perSecond)
-        last = now
-        if (tokens >= 1.0) {
-            tokens -= 1.0
-            return 0
-        }
-        return Math.ceil((1.0 - tokens) / perSecond * 1000.0).toLong().coerceAtLeast(1)
-    }
-}
 
 /** Numbers and enums only, for the status panel. */
 data class VerifierStatus(

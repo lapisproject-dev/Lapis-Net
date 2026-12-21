@@ -1,6 +1,8 @@
 package net.lapisphilosophorum.lapisnet.browser
 
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+import net.lapisphilosophorum.lapisnet.karma.AnchorVerificationState
+import net.lapisphilosophorum.lapisnet.karma.KarmaAnchorStatusProvider
 import net.lapisphilosophorum.lapisnet.karma.KarmaVote
 import net.lapisphilosophorum.lapisnet.karma.KarmaWeightCalculator
 import net.lapisphilosophorum.lapisnet.trust.MAX_TRUST_MICROS
@@ -57,15 +59,56 @@ object KarmaScoring {
      * observer-derived, never trusted from the vote itself). Does not mutate [votesForTarget] or
      * any element in it - purely a read-only fold, mirroring
      * [net.lapisphilosophorum.lapisnet.virtus.LtrWeightCalculator.accumulatedWeightMsat]'s shape.
+     *
+     * **Only votes whose anchor [status] calls [AnchorVerificationState.VERIFIED] count** (the others are worth `0`,
+     * see [KarmaWeightCalculator.verifiedKarmaValue]). [status] is a required parameter without a default on purpose:
+     * a caller that forgot it would silently count forged anchors, so the compiler has to refuse it.
      */
     fun personalizedKarmaForTarget(
         votesForTarget: List<KarmaVote>,
         votesByVoter: (Secp256k1PublicKey) -> List<KarmaVote>,
         graph: TrustGraph,
         localIdentity: Secp256k1PublicKey,
+        status: KarmaAnchorStatusProvider,
     ): Double =
         votesForTarget.sumOf { vote ->
-            val rawValue = KarmaWeightCalculator.karmaValue(vote, votesByVoter(vote.voter))
+            val rawValue = KarmaWeightCalculator.verifiedKarmaValue(vote, votesByVoter(vote.voter), status)
             weightedContribution(rawValue, graph, localIdentity, vote.voter)
         }
+
+    /**
+     * How many of [votes] fall into each state a reader can understand. `pending` includes votes whose lookup failed,
+     * `notCheckable` includes a single configured server, `rejected` includes a future stamp and a conflict. Votes
+     * without a chain anchor are not counted (they never carry Karma).
+     */
+    fun karmaBreakdown(
+        votes: List<KarmaVote>,
+        status: KarmaAnchorStatusProvider,
+    ): KarmaStateCounts {
+        var verified = 0
+        var pending = 0
+        var notCheckable = 0
+        var rejected = 0
+        for (vote in votes) {
+            when (status.stateOf(vote)) {
+                AnchorVerificationState.VERIFIED -> verified++
+                AnchorVerificationState.PENDING, AnchorVerificationState.LOOKUP_FAILED -> pending++
+                AnchorVerificationState.NOT_CHECKABLE, AnchorVerificationState.SINGLE_SOURCE -> notCheckable++
+                AnchorVerificationState.REJECTED,
+                AnchorVerificationState.REJECTED_FUTURE,
+                AnchorVerificationState.CONFLICTING,
+                -> rejected++
+                AnchorVerificationState.NO_ANCHOR -> Unit
+            }
+        }
+        return KarmaStateCounts(verified, pending, notCheckable, rejected)
+    }
 }
+
+/** See [KarmaScoring.karmaBreakdown]. */
+data class KarmaStateCounts(
+    val verified: Int = 0,
+    val pending: Int = 0,
+    val notCheckable: Int = 0,
+    val rejected: Int = 0,
+)

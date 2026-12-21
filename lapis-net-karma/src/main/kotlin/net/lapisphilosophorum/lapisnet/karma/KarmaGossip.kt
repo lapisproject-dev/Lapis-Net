@@ -80,6 +80,7 @@ class KarmaGossip private constructor(
     private val index: KarmaVoteIndex,
     private val subscription: PubsubSubscription,
     private val manifest: BlockDigestManifest?,
+    private val onIndexed: ((KarmaVote) -> Unit)?,
 ) {
     /**
      * Persists, indexes, then publishes an already-locally-verified (self-signed) [vote]. Order
@@ -98,14 +99,22 @@ class KarmaGossip private constructor(
         val bytes = KarmaVoteCodec.encode(vote)
         storage.put(bytes)
         remember(manifest, bytes, own = true)
-        if (!index.add(vote)) {
+        val added = index.add(vote)
+        if (!added) {
             logger.warn {
                 "own announced vote (content id ${vote.contentId().fingerprintHex()}) was not tracked " +
                     "locally - already durably persisted and will still be published"
             }
         }
+        if (added) notifyIndexed(onIndexed, vote)
         pubsub.publish(KARMA_VOTE_GOSSIP_TOPIC, bytes)
     }
+
+    /**
+     * A snapshot of every tracked vote that carries a [ChainAnchorClaim]: what [KarmaAnchorVerifier]'s periodic sweep
+     * walks (it is the only way a vote restored from disk, or one the gossip budget declined, gets checked).
+     */
+    fun allAnchoredVotes(): List<KarmaVote> = index.allVotes().filter { it.timeAnchor is ChainAnchorClaim }
 
     /** Every tracked [KarmaVote] for [cid], in insertion order - see
      * [KarmaVoteIndex.votesForTarget]'s doc comment on why this is never resolved to one winner. */
@@ -164,6 +173,28 @@ class KarmaGossip private constructor(
             retention: IndexRetention,
         ): KarmaGossip = attach(pubsub, storage, manifestPath, KARMA_INDEX_MAX_ENTRIES, KarmaVoteIndex(), retention)
 
+        /**
+         * Like [attach] with a [manifestPath], and [onIndexed] is called for every vote that newly entered the index (from
+         * gossip or from [announce]) - only after it was validated and added. It must be quick and do no I/O (it runs on
+         * the gossip thread); an exception in it is logged and never changes the verdict. Used to hand votes to
+         * [KarmaAnchorVerifier.enqueue].
+         */
+        fun attach(
+            pubsub: GossipPubSub,
+            storage: NabuStorage,
+            manifestPath: Path?,
+            onIndexed: (KarmaVote) -> Unit,
+        ): KarmaGossip =
+            attach(
+                pubsub,
+                storage,
+                manifestPath,
+                KARMA_INDEX_MAX_ENTRIES,
+                KarmaVoteIndex(),
+                IndexRetention.KARMA_DEFAULT,
+                onIndexed = onIndexed,
+            )
+
         internal fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
@@ -172,14 +203,15 @@ class KarmaGossip private constructor(
             index: KarmaVoteIndex,
             retention: IndexRetention = IndexRetention.KARMA_DEFAULT,
             nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+            onIndexed: ((KarmaVote) -> Unit)? = null,
         ): KarmaGossip {
             val manifest = manifestPath?.let { BlockDigestManifest(it, KARMA_INDEX_HEADER, maxEntries) }
             manifest?.let { restore(it, storage, index, retention, nowSeconds) }
             val subscription =
                 pubsub.subscribe(KARMA_VOTE_GOSSIP_TOPIC) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index, manifest)
+                    onGossipMessage(bytes, from, storage, index, manifest, onIndexed)
                 }
-            return KarmaGossip(pubsub, storage, index, subscription, manifest)
+            return KarmaGossip(pubsub, storage, index, subscription, manifest, onIndexed)
         }
 
         /** Decode and signature check, the single path for gossip and restore; `null` if the vote is not valid. */
@@ -231,6 +263,23 @@ class KarmaGossip private constructor(
         private const val RESTORE_BLOCK_SLACK_BYTES = 128
 
         /**
+         * Hands a vote that just entered the index to the verification queue ([KarmaAnchorVerifier.enqueue]). The
+         * callback never influences the validation result ("same structure, same decision"): a failure in it is
+         * logged and swallowed. It runs outside the index's lock and must not block or do I/O.
+         */
+        private fun notifyIndexed(
+            callback: ((KarmaVote) -> Unit)?,
+            vote: KarmaVote,
+        ) {
+            if (callback == null) return
+            try {
+                callback(vote)
+            } catch (e: RuntimeException) {
+                logger.warn { "Karma anchor verification hook failed (${e.javaClass.simpleName})" }
+            }
+        }
+
+        /**
          * The GossipSub validator: structural decode AND signature verification happen here in one
          * step, gating both this node's acceptance and mesh-wide re-propagation. **No network or
          * chain call of any kind happens in this function** - see this class's doc comment for the
@@ -256,6 +305,7 @@ class KarmaGossip private constructor(
             storage: NabuStorage,
             index: KarmaVoteIndex,
             manifest: BlockDigestManifest? = null,
+            onIndexed: ((KarmaVote) -> Unit)? = null,
         ): ValidationResult {
             val vote =
                 decodeAndVerify(bytes) ?: run {
@@ -291,7 +341,9 @@ class KarmaGossip private constructor(
                         "$KARMA_VOTE_GOSSIP_TOPIC (still tracking and propagating it)"
                 }
             }
-            if (!index.add(vote)) {
+            if (index.add(vote)) {
+                notifyIndexed(onIndexed, vote)
+            } else {
                 // Narrow race: canAccept() and add() are two separate @Synchronized lock
                 // acquisitions - a concurrent gossip delivery of the identical content id could win
                 // the index slot between the two calls above. Still propagates - see

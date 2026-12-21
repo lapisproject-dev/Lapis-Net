@@ -2,6 +2,7 @@ package net.lapisphilosophorum.lapisnet.browser
 
 import io.ipfs.cid.Cid
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+import net.lapisphilosophorum.lapisnet.karma.KarmaAnchorStatusProvider
 import net.lapisphilosophorum.lapisnet.karma.KarmaVote
 import net.lapisphilosophorum.lapisnet.trust.TrustGraph
 import net.lapisphilosophorum.lapisnet.virtus.LtrProofStatusProvider
@@ -67,6 +68,8 @@ object TimelineBuilder {
         options: TimelineOptions = TimelineOptions(),
         karmaVotesByCid: Map<Cid, List<KarmaVote>> = emptyMap(),
         karmaVotesByVoter: (Secp256k1PublicKey) -> List<KarmaVote> = { emptyList() },
+        /** Required, no default: only votes it calls verified carry Karma (see [KarmaScoring.personalizedKarmaForTarget]). */
+        karmaStatus: KarmaAnchorStatusProvider,
     ): List<TimelineEntry> {
         val entries =
             candidates.map { candidate ->
@@ -90,7 +93,9 @@ object TimelineBuilder {
                         votesByVoter = karmaVotesByVoter,
                         graph = graph,
                         localIdentity = localIdentity,
+                        status = karmaStatus,
                     )
+                val karmaCounts = KarmaScoring.karmaBreakdown(karmaVotes, karmaStatus)
 
                 // A NO_PATH candidate is NEVER filtered by the credibility threshold below - only a
                 // RESOLVED score that's genuinely too low is. This branch is written out explicitly
@@ -116,6 +121,7 @@ object TimelineBuilder {
                     ltrNotCheckableCount = records.count { checks.getValue(it).check == ProofCheck.NOT_CHECKABLE },
                     karmaScore = karmaScore,
                     karmaVoteCount = karmaVotes.size,
+                    karmaCounts = karmaCounts,
                     filteredOut = filteredOut,
                 )
             }

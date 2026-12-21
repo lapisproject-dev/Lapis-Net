@@ -1256,17 +1256,12 @@ flooding gossip messages that each trigger an outbound network call would be a p
 amplification primitive). Chain data is only ever consulted client-side, once, at local vote-cast
 time, via `KarmaAnchorCache` — never as part of judging someone else's vote.
 
-**Chain-data source: a trusting light client, explicitly not trustless SPV.** No genuine SPV client
-library exists on Maven Central for Kotlin/JVM (confirmed during this wave's planning); building
-real header-chain-verified SPV from scratch was out of scope. `ElectrumTimeAnchorSource` talks to a
-real Electrum server over the `electrum-client`/`bitcoin-kmp` libraries and trusts every response at
-face value — history entries, raw transaction bytes, chain tip height — with no merkle-proof
-verification against a block header chain and no independent cross-check against a second server. A
-malicious or compromised Electrum server can lie about any of these facts undetected. This is an
-accepted, explicitly-documented scope limitation, mirroring `OnChainProof`'s own "structural/
-trusting, not verified" precedent, and only matters for a node's own outgoing vote — `KarmaGossip`
-never calls this class at all. The underlying Electrum protocol transport is also plaintext TCP
-only, no TLS, documented as a further caveat of the same "trusting, not verified" shape.
+**Chain-data source: Electrum servers, checked against block headers (unreleased).** An own vote is cast from
+`ElectrumTimeAnchorSource`, which asks every configured server (one client per distinct `host:port`) and takes the
+lowest genesis height; the anchor tip is the lowest tip of all servers minus 5 blocks, so the claim never runs ahead of
+what another node's servers have seen. The check of somebody else's claim is a separate, background job (see
+"Karma anchor verification" below); gossip never waits for it. The Electrum transport is plaintext TCP unless a SOCKS
+proxy is used, a caveat of the same kind as for the on-chain LTR verifier.
 
 **Bitcoin address derivation: P2WPKH only, a deliberate protocol-defined scope narrowing.** An
 identity's Bitcoin presence is looked up via `HASH160(compressed secp256k1 pubkey)` —
@@ -6292,6 +6287,53 @@ The whole set is one file of at most about 135 KiB. The key domain, the magics a
 A restored contact bypasses the DM and mail acceptance gates. Therefore everything that is not this node's own authenticated file counts as zero contacts, and the DM history is never used as a source. Only local decisions add contacts (the accept route, an own outbound DM or call signal, an own sent mail); a remote peer can neither add nor push out an accepted contact through lookups.
 
 *Limits:* deleting the file or restoring an old own copy is not detected (there is no trusted monotonic anchor), so removed contacts come back with a restored backup. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. Whoever holds the disk and the identity key can read and forge the file. Explicit and implicit (sent-to) acceptance share one LRU. No external review has taken place.
+
+== Karma anchor verification (unreleased)
+
+Karma `t/(n+1)` counts a vote only if its `ChainAnchorClaim` was checked against Bitcoin block headers and agreed by
+at least two distinct Electrum servers. Every other vote is worth 0 (fail closed). The wire format is unchanged.
+The observer still derives `n` itself (all structurally valid claims of the voter, sorted by timestamp and content id),
+so an unverified vote still counts towards `n` of the voter's later votes.
+
+*Threat model.* A1 a voter invents a genesis transaction; A2 a voter claims a tip far in the future or the past;
+A3 one lying Electrum server; A4 a transaction crafted to look like an inner Merkle node (CVE-2017-12842, 64-byte
+transactions); A5 a witness that merely ends in the voter's key (P2WSH, P2SH-wrapped, three-element stacks);
+A6 a flood of votes with claims that cost the node server calls; A7 a hanging or silent server.
+
+*Genesis check* (`KarmaAnchorVerifier`): the raw transaction must hash to the claimed txid and must not be 64 bytes
+when stripped; its first input must have an empty scriptSig and a witness of exactly signature and the voter's key;
+the previous transaction is fetched, hash-checked, and its output script must be the voter's P2WPKH script. The Merkle
+proof must name the claimed height, lead to the header's root and have the same depth as the coinbase proof. The header
+window `[h-11, h+5]` must be linked, each header must meet its own proof of work, the bits may change only on a
+2016-block boundary and by at most a factor 4, each time must lie above the median time past, and the block must not be
+older than Bitcoin's genesis block; at least 6 headers from `h` must exist.
+
+*Tip check:* the tip must be at least the compiled-in checkpoint height 950000; its header window `[tip-11, tip+5]` must
+pass the same chain checks and the difficulty floor, with at least 6 headers from the tip. The tip is plausible only if
+it is not further ahead than the checkpoint time allows (one block per 300 s plus 2016 blocks of slack). The tip block
+may be at most 2 hours younger than the vote, and the genesis height must not be above the tip height.
+
+*Quorum.* The primary server (rotating per job) runs the full check; every other server must give the same header hash
+at `h` and at `h+5`, and at least two servers must answer. A disagreement is `CONFLICTING` and is retried after one
+hour; a single answering server is `LOOKUP_FAILED` with exponential backoff (30 s up to 1 h, jittered). A proof that is
+simply not there yet is `PENDING` (10 minutes, doubling to 6 hours). A proven lie is `REJECTED` for 24 hours.
+
+*Queue and cost.* One worker, one call per second per server, a watchdog of 30 s per job. Three lanes (due retries,
+gossip with 256 places and a budget of 2 per second, sweep with 768 places) served in rotation, plus a small priority lane
+for the node's own anchor. A voter has at most 2 open genesis keys. Verified results and negative results are kept in
+separate bounded maps, so cheap negative results cannot push verified ones out. Only `VERIFIED` results are written to
+`karma-anchor-verification.state` (permissions 0600, bounded).
+
+*Residual trust (not removed by this wave).*
+
+* Two colluding or jointly compromised servers can forge an old genesis chain; the checks bind the headers to each other
+  and to a difficulty floor and a checkpoint, not to the best chain.
+* The servers learn the genesis txids and heights of the votes a node checks; two servers are told apart by `host:port`
+  only, not by operator.
+* A genuine key is `REJECTED` only if two servers find it invalid: an invalid answer from the primary is re-checked with the other servers as primary, and without a confirmation the key is `CONFLICTING` (retried after an hour), so one lying server cannot suppress the Karma of a tip height.
+* Never tested against a real Bitcoin or Electrum server, only against a fake chain with easy proof of work.
+* Without a server, in anonymity mode without a SOCKS proxy, or with only one distinct server, foreign Karma counts as 0,
+  and the Karma gates for direct messages and mail refuse those senders.
 
 == Diagrams
 

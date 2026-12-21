@@ -38,5 +38,7 @@ data class TimelineEntry(
     val ltrNotCheckableCount: Int,
     val karmaScore: Double,
     val karmaVoteCount: Int,
+    /** How the [karmaVoteCount] votes divide up by anchor state, see [KarmaScoring.karmaBreakdown]. Only verified ones are in [karmaScore]. */
+    val karmaCounts: KarmaStateCounts = KarmaStateCounts(),
     val filteredOut: Boolean,
 )
