@@ -1,3 +1,4 @@
+// src/liveTest: the opt-in live Electrum suite (not part of `check`, only compiled); see the root build.
 // lapis-net-karma: Karma (V0.3) data model. Karma is a cheap, one-click "like" mechanism
 // (KarmaVote) with built-in Sybil resistance via two mechanisms combined: (1) a Bitcoin-chain-
 // derived time anchor (t = blocks since the voter's own first outgoing Bitcoin transaction) and

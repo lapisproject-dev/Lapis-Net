@@ -1,3 +1,4 @@
+// src/liveTest: the opt-in live Electrum suite (not part of `check`, only compiled); see the root build.
 // lapis-net-virtus: Virtus (LTR economy) data model. V0.2.1 adds the signed LtrRecord (a
 // payer-signed claim binding an on-chain OP_RETURN Bitcoin payment to a (cid, view) pair), its
 // codec, GossipSub propagation + Nabu persistence (LtrGossip/LtrRecordIndex), and the pure

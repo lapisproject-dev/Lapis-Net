@@ -6,6 +6,14 @@ Releases up to and including `v0.16.0` are described in `docs/release-notes/`.
 
 === Added
 
+* *Opt-in live test suite against real Electrum servers* (`./gradlew liveElectrumTest -Plapis.live.electrum=true`,
+  `src/liveTest` of `lapis-net-chain`, `-karma` and `-virtus`; `check` only compiles it and never touches the network).
+  Three public servers (electrs-esplora, ElectrumX 1.20.0, Fulcrum 2.1.3), at most one request per second and server,
+  hard request budgets, only fixed public mainnet vectors. It checks headers, proof of work, retargets, median time past,
+  merkle proofs, the Karma anchor verifier (a real P2WPKH spend is `VERIFIED`) and the on-chain verifier (real
+  transactions settled with their real block time). Run on 2026-12-22: all 35 live tests passed in the first run (a later run had one public server timing out; the
+  checks that need it are then reported as "not counted"); no defect in the production code was found. A replay of the recorded real answers (`MainnetFixturesTest`, `KarmaAnchorMainnetReplayTest`) now also
+  runs in `check`. See `docs/running.adoc`.
 * On-chain LTR proofs are verified against the Bitcoin chain through operator-configured Electrum servers (new module
   `lapis-net-chain`, `OnChainProofVerifier`). Payment format `LNV1` (own format, deviating from the specification).
 * Browser options `--electrum-servers`, `--electrum-socks-proxy`, `--electrum-allow-clearnet-in-anonymity` (no server
@@ -22,7 +30,8 @@ Releases up to and including `v0.16.0` are described in `docs/release-notes/`.
   proxy, or with a single server, no foreign vote counts, and the Karma gates for direct messages and mail block those
   senders. `KarmaScoring.personalizedKarmaForTarget` requires a status provider. The own anchor tip is the lowest server
   tip minus 5 blocks. `ElectrumTimeAnchorSource` asks every configured server (one client each) instead of failing over.
-  `TokenBucket` moved to `lapis-net-chain`. No test ran against a real Bitcoin or Electrum server.
+  `TokenBucket` moved to `lapis-net-chain`. The unit tests use a fake chain; the opt-in live suite (see _Added_) runs the
+  code against real servers.
 * *Only verified proofs carry weight.* Without an Electrum server, on-chain boosts count nothing.
 * `LtrWeightCalculator` requires a `LtrProofStatusProvider`; `electrum-client` was replaced by an own bounded client.
   Karma address histories of more than 1000 entries are refused.
@@ -49,4 +58,6 @@ no second chance); records admitted by the intake still take a place in the dura
 manifest quota for ever, which a flood at the global limit fills in about 15 days (not changed here); the bound was
 measured with a fake Electrum server and a simulated clock, never against a real server.
 
-Verified with a fake Electrum server and synthetic data only, never against a real Bitcoin or Electrum server.
+Verified with a fake Electrum server and synthetic data, and by the opt-in live suite against three real servers
+(2026-12-22); the intake bounds and the wait bound were not measured against a real server, and no payment in the
+`LNV1` format exists on a real chain.

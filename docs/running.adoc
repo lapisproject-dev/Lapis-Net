@@ -50,6 +50,49 @@ No server is configured by default; on-chain LTR boosts then do not count, and K
 A local electrs: `--electrum-servers=127.0.0.1:50001`. Through Tor:
 `--electrum-servers=<onion address>:50001 --electrum-socks-proxy=127.0.0.1:9050`.
 
+== Live Electrum test suite (opt-in)
+
+`./gradlew clean check` never touches the network: it only compiles and lints the live sources (`src/liveTest` of
+`lapis-net-chain`, `lapis-net-karma`, `lapis-net-virtus`). The live suite runs the chain code against real public Bitcoin Electrum servers
+and is a separate task that does nothing unless you switch it on:
+
+[source,bash]
+----
+./gradlew clean liveElectrumTest -Plapis.live.electrum=true      # or: LAPIS_LIVE_ELECTRUM=true
+----
+
+Without the switch the task is skipped (and a live spec started from an IDE reports "skipped"). The CI workflow never runs it.
+
+[cols="2,3"]
+|===
+| Option | Meaning
+
+| `-Plapis.live.electrum=true` | Switches the suite on (also `LAPIS_LIVE_ELECTRUM=true`).
+| `-Plapis.live.electrum.servers=host:port,host:port` | Other servers instead of the default three (electrum.blockstream.info, bitcoin.lu.ke, electrum.bitaroo.net, all port 50001). One to three entries, plaintext TCP, strictly parsed.
+| `-Plapis.live.electrum.capture=true` | Writes every answer to `<module>/build/live-electrum/captured/`, the source of the offline fixtures.
+| `-Plapis.live.electrum.discover=true` | Also runs the vector search (`LiveVectorDiscoverySpec`, about 100 requests to one server) that finds the transactions in `LiveVectors.kt`; `-Plapis.live.electrum.discoverHeight=N` picks another block.
+|===
+
+What it does: one request per second and server at most (a pause of 1.1 s between two calls to a server, whatever the
+code under test does), a hard request budget per module (chain 140, karma 120, virtus 40, discovery 160; the budget is
+an error, never retried), a connection failure ends all calls to that server at once (no retry loop), a task timeout of
+20 minutes. A full run is about 160 requests and takes a few minutes. The report with every call and the number of
+calls, failures and time per server is written to `<module>/build/live-electrum/`. A server that does not answer is
+named as "DID NOT ANSWER" and does not fail a single-server check (in the chain specs that check is printed as not counted
+for this server, but the test itself still reports "passed", so read the report); a Karma check that needs the quorum is printed as "NOT COUNTED"
+and reported as skipped (neither passed nor failed) when too few servers answer or a server fails during it, but a wrong verdict always fails; the cross-server check
+needs at least two answers. Public servers are flaky: on 2026-12-22 one of the three timed out in some runs.
+
+Privacy: the servers see the IP address of this machine and the heights, txids and script hashes asked for, in clear
+text and coupled to that address, because the client has no TLS and the suite has no SOCKS option. All of it is *public data of fixed, unrelated third-party transactions*; never replace a vector by
+your own address or key, and never run the suite from a connection you do not want to show to those three operators.
+
+What it can show: the checks of `lapis-net-chain` on real headers and proofs, the Karma anchor verifier on a real P2WPKH
+spend, and the on-chain verifier up to the rejecting branch. What it can not show: that a correct payment in this
+project's `LNV1` format is accepted (no such payment exists on mainnet), TLS, SOCKS/Tor, reorganisations, other servers.
+The transactions in `LiveVectors.kt` are fixed mainnet data and stay valid; the only moving part is the tip. If a vector
+ever has to be renewed, run the vector search.
+
 == Files in the data directory
 
 In anonymity mode the `onion` subdirectory also holds `ipns-high-water.bin` (not created in normal mode): the encrypted marks that let the node reject older IPNS records after a restart. It can be deleted, which loses that protection. Back it up, if at all, together with the identity; restoring an old copy weakens the protection. See `anonymity.adoc`, "Persisted high-water mark".

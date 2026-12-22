@@ -1,3 +1,4 @@
+// src/liveTest: the opt-in live Electrum suite (not part of `check`, only compiled); see the root build.
 // lapis-net-chain: read-only access to the Bitcoin chain through operator-configured Electrum servers, plus
 // the pure verification functions (block headers, proof of work, merkle paths) used to check on-chain LTR
 // proofs (lapis-net-virtus) and Karma time anchors (lapis-net-karma). This is the only module that opens a
@@ -19,4 +20,6 @@ dependencies {
     api(project(":lapis-net-identity"))
     implementation(rootProject.libs.bitcoin.kmp)
     implementation(rootProject.libs.kotlinx.serialization.json)
+    // the opt-in live suite (src/liveTest of chain, karma, virtus) gates itself with kotest's Condition
+    testFixturesApi(rootProject.libs.kotest.runner.junit5)
 }

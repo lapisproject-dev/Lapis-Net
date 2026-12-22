@@ -2455,6 +2455,6 @@ Also in `v0.16.0`: `MultiNodeCallSignalsOverCircuitsTest` no longer fails when a
 
 == Wave — chain verification of on-chain LTR proofs
 
-* *Status:* unreleased; no wire format change, no migration (one new local file); verified with a fake Electrum server and synthetic transactions and headers only.
+* *Status:* unreleased; no wire format change, no migration (one new local file); verified with a fake Electrum server and synthetic transactions and headers, and (2026-12-22) by the opt-in live suite against three real servers: the inclusion path with real transactions and headers, not a payment in the `LNV1` format.
 * *Done:* module `lapis-net-chain` (bounded Electrum client, headers, proof of work, merkle paths, transport policy), `OnChainProofVerifier`, the `LNV1` commitment format, only verified records carry weight, Electrum options in the browser, proof status in the timeline. Details: `architecture.adoc`, "Chain verification of on-chain LTR proofs".
-* *Open:* a test against a real Electrum server; server quorum; TLS; verification of the time anchor of received Karma votes; an authoring endpoint for on-chain boosts; a re-check after a deep reorganisation; an external review.
+* *Open:* a test of a real `LNV1` payment (the opt-in live suite against three real servers exists since 2026-12-22 and covers everything else on this list that a fixed mainnet transaction can show; TLS, SOCKS/Tor, reorganisations and the intake bounds against huge real histories are not covered); server quorum; TLS; verification of the time anchor of received Karma votes; an authoring endpoint for on-chain boosts; a re-check after a deep reorganisation; an external review.

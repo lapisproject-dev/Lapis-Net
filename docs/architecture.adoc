@@ -1120,9 +1120,7 @@ script hashes and heights. Every received record is checked, so this reveals the
 user reads. In anonymity mode there is no contact without a SOCKS proxy or an explicit opt-in; the Karma time anchor
 follows the same setting. A reorganisation deeper than the checked headers is not noticed later.
 
-*Never tested against a real Bitcoin or Electrum server:* all tests use a fake server and synthetic, but really
-serialised, transactions and headers with an easy difficulty floor (the production floor is checked against one real
-header).
+*Tested against real servers (opt-in):* On 2026-12-22 the opt-in live suite (`liveElectrumTest`, `running.adoc`) ran this code against three real public servers over plaintext TCP: electrum.blockstream.info (electrs-esplora 0.4.1), bitcoin.lu.ke (ElectrumX 1.20.0) and electrum.bitaroo.net (Fulcrum 2.1.3), at most one request per second and server, about 160 requests per run. Checked on real data: the checkpoint header (hash, `bits`, time, proof of work, the floor being exactly four times its target), merkle proofs of a real transaction with the coinbase depth rule, the txid of a SegWit transaction against the hash of its full serialization, the wording of "not found", real retarget windows at heights 945504 and 949536 (the `bits` change and the rule accepts them), the median-time-past rule at the checkpoint, a run of six headers at the real tip above the floor, and byte-identical answers from the three servers. The on-chain verifier was run on real transactions (an `OP_RETURN` transaction and a native P2WPKH spend): its whole inclusion path (history, merkle proof, six headers with proof of work above the floor, the coinbase depth check) succeeded and the record was settled with the real block time, then rejected as `WRONG_RECIPIENT`, because no mainnet transaction carries this project's `LNV1` commitment. *Not tested live:* `VERIFIED_ONCHAIN` (amount, recipient and binding of a correct payment), the 1 MiB line limit and the 1000-entry history limit against a really huge history (the suite deliberately never asks for one), TLS, SOCKS/Tor, reorganisations, timeouts of really slow servers, other server implementations or versions. The unit tests still use a fake server, synthetic transactions and an easy floor; a replay of recorded real answers (`MainnetFixturesTest`) puts real work and a real retarget into `check`. The live suite and its privacy cost are described in `running.adoc`.
 
 == Minimal-Browser MVP (V0.2.2)
 
@@ -1333,9 +1331,9 @@ regression test proving the leak no longer occurs.
   Histories of more than 1000 entries are now refused (before: up to 2000 entries were scanned).
 * **Empty `ElectrumServers.PLACEHOLDER` ships by default** — every real `POST /api/karma` call fails
   with a clean 502 out of the box until an operator configures a real, reachable Electrum server
-  list; this sandbox's outbound network policy could not verify real Electrum reachability during
-  this wave (raw TCP to well-known public Electrum servers all timed out through the proxy), so an
-  unverified hostname list was deliberately not shipped in its place.
+  list; the sandbox of that wave could not reach any public Electrum server, so no hostname list was
+  shipped. Since 2026-12-22 three public servers are known to answer on plaintext port 50001 (see the live suite in
+  `running.adoc`), but still no list is shipped: a default contact would reveal which votes a node checks.
 * **`n`'s observer-dependent nature** — different observers can legitimately compute a different
   `karmaValue()` for the same vote depending on their own partial gossip view (which prior votes
   from that voter they happen to have indexed). This is by design: `n` is a local heuristic, not a
@@ -6331,7 +6329,7 @@ separate bounded maps, so cheap negative results cannot push verified ones out. 
 * The servers learn the genesis txids and heights of the votes a node checks; two servers are told apart by `host:port`
   only, not by operator.
 * A genuine key is `REJECTED` only if two servers find it invalid: an invalid answer from the primary is re-checked with the other servers as primary, and without a confirmation the key is `CONFLICTING` (retried after an hour), so one lying server cannot suppress the Karma of a tip height.
-* Never tested against a real Bitcoin or Electrum server, only against a fake chain with easy proof of work.
+* Tested against three real servers on 2026-12-22 (opt-in live suite, see the section on chain verification and `running.adoc`): a real P2WPKH spend in block 945506 (two blocks after a retarget, so the 17-header window crosses it) was `VERIFIED` with all three servers agreeing, as were tips at the real tip minus 5 and at the checkpoint height; a wrong height (server error, `LOOKUP_FAILED`, never a verdict), an unknown or foreign transaction, a P2WSH, nested or Taproot spend, a tip far in the future and a timestamp far in the future were not accepted. The unit tests use a fake chain with easy proof of work, plus a replay of recorded real answers. Not tested live: reorganisations, TLS, SOCKS/Tor, lying or slow real servers.
 * Without a server, in anonymity mode without a SOCKS proxy, or with only one distinct server, foreign Karma counts as 0,
   and the Karma gates for direct messages and mail refuse those senders.
 
