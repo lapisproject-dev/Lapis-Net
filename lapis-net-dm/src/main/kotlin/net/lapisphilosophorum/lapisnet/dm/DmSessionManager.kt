@@ -390,16 +390,21 @@ class DmSessionManager private constructor(
      * re-send after a verified rejection. MUST run inside [withPeerLock] for [recipient]; never touches the network.
      * Every refusal (anonymous resolve, full lane) happens BEFORE the ratchet step; the lane ticket is reserved in the
      * same critical section as the `encrypt`, so lane order equals ratchet order.
+     *
+     * [marksAcceptance] is `true` for every user-initiated send and `false` for the automatic re-send after a verified
+     * rejection: an automatic re-send must never promote (or silently re-promote) a peer to an accepted contact, e.g.
+     * one the user just removed (the peer controls when a rejection arrives). It has no default on purpose.
      */
     private fun prepareAutoLocked(
         recipient: Secp256k1PublicKey,
         plaintext: ByteArray,
+        marksAcceptance: Boolean,
     ): PreparedAuto {
         if (anonymous) {
             val (transport, target) = resolveAnonymousTarget(recipient, plaintext)
             val ticket = outboundLanes.reserve(recipient)
             try {
-                val envelopeBytes = DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext))
+                val envelopeBytes = DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext, marksAcceptance))
                 return PreparedAuto(ticket, envelopeBytes, null, transport, target)
             } catch (t: Throwable) {
                 outboundLanes.release(ticket)
@@ -408,7 +413,7 @@ class DmSessionManager private constructor(
         }
         val ticket = outboundLanes.reserve(recipient)
         try {
-            val envelopeBytes = DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext))
+            val envelopeBytes = DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext, marksAcceptance))
             // In-memory index lookup only (no I/O); after the envelope is built, as sendAuto always did.
             return PreparedAuto(ticket, envelopeBytes, peerDirectory.lookup(recipient), null, null)
         } catch (t: Throwable) {
@@ -1093,7 +1098,7 @@ class DmSessionManager private constructor(
     ) {
         val plaintext = DmContentCodec.encode(content)
         if (anonymous) {
-            val prepared = withPeerLock(recipient) { prepareAutoLocked(recipient, plaintext) }
+            val prepared = withPeerLock(recipient) { prepareAutoLocked(recipient, plaintext, marksAcceptance = true) }
             dispatchAuto(recipient, prepared)
             return
         }
@@ -1115,7 +1120,11 @@ class DmSessionManager private constructor(
                         ?: throw DmUnknownRecipientException("no directory record for ${who(recipient)}")
                 val reserved = outboundLanes.reserve(recipient)
                 try {
-                    Triple(found, reserved, DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext)))
+                    Triple(
+                        found,
+                        reserved,
+                        DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext, marksAcceptance = true)),
+                    )
                 } catch (t: Throwable) {
                     outboundLanes.release(reserved)
                     throw t
@@ -1202,7 +1211,7 @@ class DmSessionManager private constructor(
     ) {
         val plaintext = DmContentCodec.encode(content)
         if (anonymous) {
-            val prepared = withPeerLock(recipient) { prepareAutoLocked(recipient, plaintext) }
+            val prepared = withPeerLock(recipient) { prepareAutoLocked(recipient, plaintext, marksAcceptance = true) }
             val target = checkNotNull(prepared.anonymousTarget)
             depositInLane(prepared.ticket) {
                 beforeDispatchForTest?.invoke(recipient, prepared.envelopeBytes)
@@ -1218,7 +1227,8 @@ class DmSessionManager private constructor(
             withPeerLock(recipient) {
                 val reserved = outboundLanes.reserve(recipient)
                 try {
-                    reserved to DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext))
+                    reserved to
+                        DmEnvelopeCodec.encode(prepareEnvelopeLocked(recipient, plaintext, marksAcceptance = true))
                 } catch (t: Throwable) {
                     outboundLanes.release(reserved)
                     throw t
@@ -1257,7 +1267,7 @@ class DmSessionManager private constructor(
         content: DmContent,
     ): DmSendOutcome {
         val plaintext = DmContentCodec.encode(content)
-        val prepared = withPeerLock(recipient) { prepareAutoLocked(recipient, plaintext) }
+        val prepared = withPeerLock(recipient) { prepareAutoLocked(recipient, plaintext, marksAcceptance = true) }
         return dispatchAuto(recipient, prepared)
     }
 
@@ -1516,10 +1526,14 @@ class DmSessionManager private constructor(
      * Resolves or bootstraps a session (X3DH first contact via [bootstrapSenderSession], or reuse of
      * an existing/persisted session), encrypts [plaintext] under it, persists the resulting session
      * state, and caches it - identical substance to [send]'s/[sendOffline]'s former bodies.
+     *
+     * [marksAcceptance] gates the [DmAcceptedContacts.accept] call at the end: `true` only for user-initiated sends,
+     * `false` for the automatic re-send after a verified rejection (which must never re-add a removed contact).
      */
     private fun prepareEnvelopeLocked(
         recipient: Secp256k1PublicKey,
         plaintext: ByteArray,
+        marksAcceptance: Boolean,
     ): DmEnvelope {
         var session = getCachedOrLoad(recipient)
         val pending = loadPendingInitiation(recipient)
@@ -1631,7 +1645,9 @@ class DmSessionManager private constructor(
         // V0.8.6 - "this node itself sent that peer a message" half of DmAcceptedContacts' own
         // class doc comment, made reachable. A no-op when this manager was attach()ed without an
         // acceptedContacts instance (every prior wave's behavior, unchanged).
-        acceptedContacts?.accept(recipient)
+        if (marksAcceptance) {
+            acceptedContacts?.accept(recipient)
+        }
         return envelope
     }
 
@@ -2853,7 +2869,7 @@ class DmSessionManager private constructor(
                     for (item in items) {
                         try {
                             val tailBefore = replayTail(peer)
-                            prepared += prepareAutoLocked(peer, item)
+                            prepared += prepareAutoLocked(peer, item, marksAcceptance = false)
                             replayEntries += newReplayEntry(peer, tailBefore)
                         } catch (e: DmSessionException) {
                             failure = e

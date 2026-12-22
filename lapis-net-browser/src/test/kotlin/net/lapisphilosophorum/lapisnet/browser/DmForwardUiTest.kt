@@ -20,10 +20,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 /** Wave Q21-DF: the forward UI of `dm.html`/`dm.js`, run by the real page code in HtmlUnit against a stub node. */
-private val PEER_A = "aa".repeat(33)
-private val PEER_B = "bb".repeat(33)
-private val PEER_C = "cc".repeat(33)
-private val PEER_D = "dd".repeat(33)
+internal val PEER_A = "aa".repeat(33)
+internal val PEER_B = "bb".repeat(33)
+internal val PEER_C = "cc".repeat(33)
+internal val PEER_D = "dd".repeat(33)
 
 private fun message(
     direction: String,
@@ -42,14 +42,14 @@ private val messagesA =
                     {"cid":"a2","name":"<b>two</b>","mime":"text/plain","size":2048}]""",
         ) + "," + message("outbound") + "," + message("inbound", quarantined = true) + "]"
 
-private fun conversation(
+internal fun conversation(
     peer: String,
     accepted: Boolean = true,
     quarantined: Boolean = false,
 ) = """{"peerPublicKeyHex":"$peer","peerFingerprint":"${peer.take(12)}","accepted":$accepted,
     "lastMessage":${message("inbound", quarantined)}}"""
 
-private class DmStub(
+internal class DmStub(
     private val anonymity: String,
     private val conversations: String,
 ) {
@@ -58,6 +58,13 @@ private class DmStub(
     @Volatile var status = 200
 
     @Volatile var acceptedA = false
+
+    /** PEER_D has no history; its acceptance is only visible through the status route. */
+    @Volatile var acceptedD = false
+
+    /** What `/remove` answers; anything but 200 is an error with a hostile-looking body. */
+    @Volatile var removeStatus = 200
+    val contentTypes = CopyOnWriteArrayList<Pair<String, String?>>()
 
     @Volatile var answer = """{"deliveryState":"SENT","route":"direct","attachments":2}"""
     val posts = CopyOnWriteArrayList<Pair<String, String>>()
@@ -95,14 +102,41 @@ private class DmStub(
         when {
             path == "/api/node/status" -> respond(exchange, 200, """{"anonymityMode":"$anonymity"}""")
             path == "/api/identity" -> respond(exchange, 200, """{"fingerprint":"ffee"}""")
-            path == "/api/dm" -> respond(exchange, 200, conversations)
+            path == "/api/dm" ->
+                respond(
+                    exchange,
+                    200,
+                    conversations.replace(
+                        Regex(
+                            "(\"peerPublicKeyHex\":\"$PEER_A\",\"peerFingerprint\":\"[^\"]*\",\"accepted\":)(true|false)",
+                        ),
+                        "$1$acceptedA",
+                    ),
+                )
+            path.endsWith("/status") ->
+                respond(
+                    exchange,
+                    200,
+                    """{"peerPublicKeyHex":"x","accepted":${if (path.contains(PEER_D)) acceptedD else acceptedA}}""",
+                )
+            path.endsWith("/remove") -> {
+                posts += path to exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+                contentTypes += path to exchange.requestHeaders.getFirst("Content-Type")
+                gate?.await(60, TimeUnit.SECONDS)
+                if (removeStatus == 200) {
+                    if (path.contains(PEER_D)) acceptedD = false else acceptedA = false
+                    respond(exchange, 200, """{"peerPublicKeyHex":"$PEER_A","removed":true}""")
+                } else {
+                    respond(exchange, removeStatus, """{"error":"<img src=x onerror=alert(1)>"}""")
+                }
+            }
             path.endsWith("/forward") -> {
                 posts += path to exchange.requestBody.readBytes().toString(Charsets.UTF_8)
                 gate?.await(60, TimeUnit.SECONDS)
                 respond(exchange, status, answer)
             }
             path.endsWith("/accept") -> {
-                acceptedA = true
+                if (path.contains(PEER_D)) acceptedD = true else acceptedA = true
                 respond(exchange, 200, "{}")
             }
             path.startsWith("/api/dm/") -> {
@@ -129,7 +163,7 @@ private class DmStub(
     }
 }
 
-private class DmUi(
+internal class DmUi(
     val node: DmStub,
     val client: WebClient,
     val page: HtmlPage,
@@ -182,7 +216,7 @@ private class DmUi(
     fun submit() = click("#dm-compose-submit")
 }
 
-private fun withDmUi(
+internal fun withDmUi(
     anonymity: String = "off",
     conversations: String =
         "[" + conversation(PEER_A) + "," + conversation(PEER_B) + "," +

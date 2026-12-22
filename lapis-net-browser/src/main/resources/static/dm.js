@@ -215,8 +215,12 @@ const conversationItemTemplate = document.getElementById("dm-conversation-item-t
 
 const threadPanel = document.getElementById("dm-thread-panel");
 const threadPeerEl = document.getElementById("dm-thread-peer");
-const acceptBanner = document.getElementById("dm-accept-banner");
+const contactStatusTextEl = document.getElementById("dm-contact-status-text");
 const acceptButton = document.getElementById("dm-accept-button");
+const removeButton = document.getElementById("dm-remove-button");
+const removeConfirmEl = document.getElementById("dm-remove-confirm");
+const removeCancelButton = document.getElementById("dm-remove-cancel");
+const removeConfirmButton = document.getElementById("dm-remove-confirm-button");
 const messageListEl = document.getElementById("dm-message-list");
 const messageItemTemplate = document.getElementById("dm-message-item-template");
 const messageAttachmentItemTemplate = document.getElementById("dm-message-attachment-item-template");
@@ -248,6 +252,14 @@ let openPicker = null;
 // non-null while a forward request is in flight; calling it stops waiting
 let stopForward = null;
 const fingerprintByPeer = new Map();
+// contact state of the open conversation: peerAccepted comes from GET /api/dm/{peer}/status (also right for peers
+// without history), threadQuarantined from the history
+let contactStatusSeq = 0;
+let peerAccepted = false;
+let threadQuarantined = false;
+// true while a plain send is in flight; the forward flow has its own state (forwardDraft / stopForward)
+let sendInFlight = false;
+let removeInFlight = false;
 
 function peerLabel(peerHex) {
   return shortFingerprint(fingerprintByPeer.get(peerHex) || peerHex);
@@ -275,11 +287,60 @@ function renderConversationItem(conversation) {
   return fragment;
 }
 
+// --- contact status (accept / remove) ---
+
+function updateRemoveButtonState() {
+  removeButton.disabled = sendInFlight || removeInFlight || forwardDraft !== null || stopForward !== null;
+}
+
+function renderContactStatus() {
+  if (peerAccepted) {
+    setText(contactStatusTextEl, "Accepted contact");
+  } else if (threadQuarantined) {
+    setText(contactStatusTextEl, "Not a contact - inbound messages are quarantined.");
+  } else {
+    setText(contactStatusTextEl, "Not a contact - new messages from this person go through the request check.");
+  }
+  acceptButton.hidden = peerAccepted;
+  removeButton.hidden = !peerAccepted;
+  if (!peerAccepted) removeConfirmEl.hidden = true;
+  updateRemoveButtonState();
+}
+
+function closeRemoveConfirm(focusTarget) {
+  removeConfirmEl.hidden = true;
+  removeCancelButton.disabled = false;
+  removeConfirmButton.disabled = false;
+  if (focusTarget) focusTarget.focus();
+}
+
+// Reads the acceptance state of the open peer from the server. A response that belongs to an older request, an older
+// peer, or that started before the last accept/remove is ignored (see invalidateContactStatus).
+function refreshContactStatus() {
+  if (!currentPeerHex) return;
+  const peerHex = currentPeerHex;
+  const seq = ++contactStatusSeq;
+  fetchJson(`/api/dm/${encodeURIComponent(peerHex)}/status`)
+    .then((status) => {
+      if (seq !== contactStatusSeq || peerHex !== currentPeerHex) return;
+      peerAccepted = !!status.accepted;
+      renderContactStatus();
+    })
+    .catch(() => {
+      // keep the state shown so far
+    });
+}
+
+function invalidateContactStatus() {
+  contactStatusSeq++;
+}
+
 function loadConversationList() {
   conversationListEl.textContent = "";
   fetchJson("/api/dm")
     .then((conversations) => {
       for (const c of conversations) fingerprintByPeer.set(c.peerPublicKeyHex, c.peerFingerprint);
+      refreshContactStatus();
       if (conversations.length === 0) {
         const empty = document.createElement("li");
         setText(empty, "No conversations yet.");
@@ -421,6 +482,7 @@ function openForwardPicker(li, sourcePeerHex, message) {
 
 function renderForwardState() {
   const active = forwardDraft !== null;
+  updateRemoveButtonState();
   forwardBannerEl.hidden = !active;
   forwardNoteEl.hidden = !active;
   addAttachmentForwardNoteEl.hidden = !active;
@@ -505,6 +567,7 @@ function submitForward() {
     clearTimeout(timer);
     stopForward = null;
     setForwardSending(false);
+    updateRemoveButtonState();
   };
   stopForward = () => {
     aborted = true;
@@ -513,6 +576,7 @@ function submitForward() {
     finish();
   };
   setForwardSending(true);
+  updateRemoveButtonState();
   // window.__dmForwardTimeoutMs is read by tests only
   timer = setTimeout(
     () => {
@@ -560,8 +624,8 @@ function loadThread(peerHex) {
   messageListEl.textContent = "";
   fetchJson(`/api/dm/${encodeURIComponent(peerHex)}`)
     .then((messages) => {
-      const anyQuarantined = messages.some((m) => m.direction === "inbound" && m.quarantined);
-      acceptBanner.classList.toggle("visible", anyQuarantined);
+      threadQuarantined = messages.some((m) => m.direction === "inbound" && m.quarantined);
+      renderContactStatus();
       for (const message of messages) {
         messageListEl.appendChild(renderMessageItem(peerHex, message));
       }
@@ -574,11 +638,23 @@ function loadThread(peerHex) {
     });
 }
 
-function openConversation(peerHex) {
+function openConversation(rawPeerHex) {
+  // the server answers with lowercase hex, and the list/active comparisons rely on that
+  const peerHex = rawPeerHex.toLowerCase();
   // while a forward is in flight the page stays on its conversation ("Stop waiting" frees it)
   if (stopForward && peerHex !== currentPeerHex) return;
   // a forward belongs to its target conversation only
   if (forwardDraft && forwardDraft.targetPeerHex !== peerHex) cancelForward();
+  if (peerHex !== currentPeerHex) {
+    // a peer change closes an open confirmation and forgets the old peer's contact state
+    removeConfirmEl.hidden = true;
+    removeCancelButton.disabled = false;
+    removeConfirmButton.disabled = false;
+    peerAccepted = false;
+    threadQuarantined = false;
+    invalidateContactStatus();
+    renderContactStatus();
+  }
   currentPeerHex = peerHex;
   setText(threadPeerEl, shortFingerprint(peerHex));
   threadPanel.hidden = false;
@@ -607,13 +683,69 @@ acceptButton.addEventListener("click", () => {
     body: "{}",
   })
     .then(() => {
-      acceptBanner.classList.remove("visible");
+      invalidateContactStatus();
+      peerAccepted = true;
+      renderContactStatus();
+      removeButton.focus();
+      setText(composeStatusEl, "Contact accepted.");
       // reload: the messages of an accepted contact are no longer quarantined and can be forwarded
       loadThread(currentPeerHex);
       loadConversationList();
     })
     .catch((error) => {
       setText(composeStatusEl, `failed to accept: ${error.message}`);
+    });
+});
+
+removeButton.addEventListener("click", () => {
+  if (!currentPeerHex || removeButton.disabled) return;
+  removeConfirmEl.hidden = false;
+  removeCancelButton.focus();
+});
+
+removeCancelButton.addEventListener("click", () => {
+  if (removeInFlight) return;
+  closeRemoveConfirm(removeButton);
+});
+
+removeConfirmEl.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !removeInFlight) {
+    event.preventDefault();
+    closeRemoveConfirm(removeButton);
+  }
+});
+
+removeConfirmButton.addEventListener("click", () => {
+  if (!currentPeerHex || removeInFlight) return;
+  const peerHex = currentPeerHex;
+  removeInFlight = true;
+  removeCancelButton.disabled = true;
+  removeConfirmButton.disabled = true;
+  updateRemoveButtonState();
+  fetchJson(`/api/dm/${encodeURIComponent(peerHex)}/remove`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  })
+    .then(() => {
+      removeInFlight = false;
+      if (peerHex !== currentPeerHex) return;
+      invalidateContactStatus();
+      peerAccepted = false;
+      closeRemoveConfirm(null);
+      renderContactStatus();
+      acceptButton.focus();
+      setText(composeStatusEl, "Contact removed.");
+      loadThread(peerHex);
+      loadConversationList();
+    })
+    .catch((error) => {
+      removeInFlight = false;
+      removeCancelButton.disabled = false;
+      removeConfirmButton.disabled = false;
+      updateRemoveButtonState();
+      setText(composeStatusEl, `failed to remove contact: ${error.message}`);
+      removeCancelButton.focus();
     });
 });
 
@@ -660,6 +792,8 @@ composeForm.addEventListener("submit", (event) => {
     return;
   }
   setText(composeStatusEl, "sending…");
+  sendInFlight = true;
+  updateRemoveButtonState();
   collectAttachments()
     .then((attachments) =>
       fetchJson(`/api/dm/${encodeURIComponent(currentPeerHex)}`, {
@@ -669,6 +803,8 @@ composeForm.addEventListener("submit", (event) => {
       }),
     )
     .then(() => {
+      sendInFlight = false;
+      updateRemoveButtonState();
       setText(composeStatusEl, "sent");
       composeBodyEl.value = "";
       composeAttachmentRowsEl.textContent = "";
@@ -676,6 +812,8 @@ composeForm.addEventListener("submit", (event) => {
       loadConversationList();
     })
     .catch((error) => {
+      sendInFlight = false;
+      updateRemoveButtonState();
       setText(composeStatusEl, anonymousMode ? dmErrorText(error) : `failed: ${error.message}`);
     });
 });

@@ -169,6 +169,73 @@ class BrowserServerAcceptedContactsRestartTest :
             }
         }
 
+        test("a removal over the HTTP route survives a restart, keeps other contacts, and the gates apply again") {
+            val identity = DualKeyIdentity.generate()
+            val local = identity.secp256k1KeyPair.publicKey
+            val dataDirectory = Files.createTempDirectory("accepted-contacts-remove-route")
+            val removed = newKey()
+            val kept = newKey()
+
+            fun decisionFor(
+                server: BrowserServer,
+                peer: Secp256k1PublicKey,
+            ): Pair<DmAcceptanceDecision, Boolean> {
+                val dm = server.acceptanceForTesting.currentForTesting()!!
+                val mail = server.acceptanceForTesting.currentMailForTesting()!!
+                val decision =
+                    DmAcceptancePolicy.classifyDelivered(
+                        peer,
+                        local,
+                        dm.gates,
+                        dm.cachedVeritasPathCheck(local),
+                        dm.karmaScoreOf,
+                        dm.isAcceptedContact,
+                    )
+                return decision to mail.isAcceptedContact(peer)
+            }
+
+            val first = startWiredTestServer(identity, config = gated, dataDirectory = dataDirectory)
+            try {
+                quarantinedFrom(first, removed)
+                first.acceptedContactsForTesting().accept(removed)
+                first.acceptedContactsForTesting().accept(kept)
+                decisionFor(first, removed) shouldBe (DmAcceptanceDecision.Accept to true)
+                val headers =
+                    mapOf(
+                        "Host" to "127.0.0.1:${first.boundPort}",
+                        "Origin" to "http://127.0.0.1:${first.boundPort}",
+                        "Content-Type" to "application/json",
+                    )
+                val (status, body) =
+                    rawHttp(first.boundPort, "POST", "/api/dm/${hexOfKey(removed)}/remove", headers, "{}")
+                status shouldBe 200
+                json.decodeFromString<DmRemoveResponse>(body).removed shouldBe true
+                // live, without a restart: DM and mail gates classify the removed peer like a stranger at once
+                val (liveDecision, liveMail) = decisionFor(first, removed)
+                (liveDecision is DmAcceptanceDecision.Quarantine) shouldBe true
+                liveMail shouldBe false
+                conversations(first).single().accepted shouldBe false
+            } finally {
+                first.stop()
+            }
+
+            val second = startWiredTestServer(identity, config = gated, dataDirectory = dataDirectory)
+            try {
+                second.acceptedContactsForTesting().isAccepted(removed) shouldBe false
+                second.acceptedContactsForTesting().isAccepted(kept) shouldBe true
+                val (decision, mail) = decisionFor(second, removed)
+                (decision is DmAcceptanceDecision.Quarantine) shouldBe true
+                mail shouldBe false
+                decisionFor(second, kept) shouldBe (DmAcceptanceDecision.Accept to true)
+                // the history stays, and a new accept brings the contact back
+                conversations(second).single().accepted shouldBe false
+                second.acceptedContactsForTesting().accept(removed)
+                decisionFor(second, removed) shouldBe (DmAcceptanceDecision.Accept to true)
+            } finally {
+                second.stop()
+            }
+        }
+
         test("a contacts directory of another identity yields no contacts and stays untouched") {
             val origin = Files.createTempDirectory("accepted-contacts-origin")
             val first = startWiredTestServer(DualKeyIdentity.generate(), dataDirectory = origin)

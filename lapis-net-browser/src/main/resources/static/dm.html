@@ -32,8 +32,15 @@
   .dm-conversation-preview { white-space: pre-wrap; word-break: break-word; margin: 0; }
   .dm-quarantine-badge { color: var(--badge-low-text); font-style: italic; font-size: 0.8rem; }
   #dm-thread-peer { font-weight: 600; }
-  #dm-accept-banner { display: none; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
-  #dm-accept-banner.visible { display: flex; }
+  #dm-contact-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+  #dm-remove-confirm { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; margin-bottom: 0.5rem; }
+  #dm-remove-confirm p { margin: 0 0 0.5rem 0; }
+  #dm-remove-confirm-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  #dm-contact-status button, #dm-remove-confirm button { min-width: 24px; min-height: 24px; }
+  #dm-contact-status button:focus-visible, #dm-remove-confirm button:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  #dm-contact-status [hidden], #dm-remove-confirm[hidden] { display: none; }
   ul#dm-message-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; max-height: 24rem; overflow-y: auto; }
   .dm-message-item { border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem; }
   .dm-message-item.outbound { background: var(--bg); align-self: flex-end; }
@@ -96,9 +103,17 @@
 
   <section class="dm-panel" id="dm-thread-panel" hidden>
     <h2>Conversation with <span id="dm-thread-peer"></span></h2>
-    <div id="dm-accept-banner">
-      <span>This contact is not yet accepted - inbound messages are quarantined.</span>
-      <button type="button" id="dm-accept-button" class="btn-secondary">Accept</button>
+    <div id="dm-contact-status" role="group" aria-labelledby="dm-contact-status-text">
+      <span id="dm-contact-status-text"></span>
+      <button type="button" id="dm-accept-button" class="btn-secondary" hidden>Accept</button>
+      <button type="button" id="dm-remove-button" class="btn-secondary" hidden>Remove contact&hellip;</button>
+    </div>
+    <div id="dm-remove-confirm" role="group" aria-labelledby="dm-remove-confirm-text" hidden>
+      <p id="dm-remove-confirm-text">Remove this contact? Their direct messages and mail will go through the request check again. Your conversation history stays. They are not notified. Sending them a message, mail or call makes them a contact again.</p>
+      <div id="dm-remove-confirm-buttons">
+        <button type="button" id="dm-remove-cancel" class="btn-secondary">Cancel</button>
+        <button type="button" id="dm-remove-confirm-button" class="btn-secondary">Remove contact</button>
+      </div>
     </div>
     <ul id="dm-message-list"></ul>
     <form id="dm-compose-form">

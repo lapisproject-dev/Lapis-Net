@@ -15,13 +15,16 @@ interface DmAcceptedContactsSink {
 /**
  * Bounded set of peers this node considers a known contact for [DmAcceptancePolicy]
  * purposes - V0.8.6. A peer becomes "accepted" either because a caller explicitly calls [accept]
- * (the intended hook for a future UI's "Accept" action on a quarantined conversation, not yet built
- * this wave), OR because this node itself sent that peer a message - [DmSessionManager] calls
+ * (the hook of the DM view's "Accept" button, `POST /api/dm/{peerHex}/accept`), OR because this node itself sent that peer a message - [DmSessionManager] calls
  * [accept] on every outbound send when it is constructed with a non-null accepted-contacts instance
  * (see [DmSessionManager.attach]'s own `acceptedContacts` parameter) - in both cases, a deliberate
  * local decision, never inferred from protocol state alone (see [DmAcceptancePolicy]'s own doc
  * comment for why an existing ratchet session is deliberately NOT treated as evidence of
  * acceptance).
+ *
+ * [remove] is reached through `POST /api/dm/{peerHex}/remove` ("Remove contact" in the DM view). It only deletes the
+ * entry: history, sessions and replay buffers stay, and the next user-initiated send brings the peer back. An automatic
+ * re-send after a rejection ([DmSessionManager]'s `marksAcceptance = false`) never promotes a peer.
  *
  * Persisted by [EncryptedFileDmAcceptedContactsStore] when one is attached ([attachSink]); up to v0.15.0 this set
  * lived in memory only. A peer that is restored from disk bypasses the acceptance gates, so the only source of a

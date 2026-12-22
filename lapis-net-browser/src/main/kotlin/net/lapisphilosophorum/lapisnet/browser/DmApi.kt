@@ -43,7 +43,7 @@ private val logger = KotlinLogging.logger {}
 
 /**
  * V0.8.6b DM browser routes: `GET /api/dm`, `GET /api/dm/{peerHex}`, `POST /api/dm/{peerHex}`,
- * `POST /api/dm/{peerHex}/accept`, `POST /api/dm/{peerHex}/forward` (wave Q21-DF), `GET /api/dm/attachment/{peerHex}/{cid}`. Kept in this dedicated
+ * `POST /api/dm/{peerHex}/accept`, `POST /api/dm/{peerHex}/remove`, `POST /api/dm/{peerHex}/forward` (wave Q21-DF), `GET /api/dm/attachment/{peerHex}/{cid}`. Kept in this dedicated
  * file for the exact same readability reason `MailApi.kt` gives for its own routes - see that
  * file's class doc comment, which applies verbatim here.
  *
@@ -76,6 +76,11 @@ private val logger = KotlinLogging.logger {}
  *   - `POST /api/dm/{peerHex}/accept` marks the peer as an accepted contact, which makes the policy accept that peer
  *     regardless of the gates from then on. It is therefore guarded like a state-changing call route (loopback host and
  *     origin, see [requireLoopbackRequest]).
+ *   - `POST /api/dm/{peerHex}/remove` takes the peer out of the accepted contacts again (same guards as `/accept`,
+ *     idempotent: always 200 with `removed` = whether the peer was a contact). Only that entry goes: the conversation,
+ *     mail, ratchet session and replay buffer stay, the identity is not blocked and the peer is not notified. From then
+ *     on the gates classify the peer like a stranger again (a no-op without a configured gate). Sending, mailing or
+ *     placing a call to the peer makes it a contact again; an automatic re-send never does.
  *   - An outbound send still marks its recipient accepted (see [DmAcceptedContacts]).
  */
 
@@ -152,6 +157,12 @@ data class DmForwardResponse(
 )
 
 @Serializable
+data class DmContactStatusResponse(
+    val peerPublicKeyHex: String,
+    val accepted: Boolean,
+)
+
+@Serializable
 data class DmAcceptResponse(
     val peerPublicKeyHex: String,
     val accepted: Boolean,
@@ -174,6 +185,20 @@ data class DmAcceptResponse(
  */
 @Serializable
 class DmAcceptRequest
+
+@Serializable
+data class DmRemoveResponse(
+    val peerPublicKeyHex: String,
+    val removed: Boolean,
+)
+
+/**
+ * Empty-but-present request body for `POST /api/dm/{peerHex}/remove`; exists for the same reason as
+ * [DmAcceptRequest]: it forces a `Content-Type: application/json` request (CORS preflight, never satisfied by this
+ * loopback server) before the state-changing action can run.
+ */
+@Serializable
+class DmRemoveRequest
 
 /** **Deliberately NOT [MAX_MAIL_ATTACHMENT_UPLOAD_BYTES]'s value (25 MiB), unlike an earlier version
  * of this route.** Mail's 25 MiB route cap is STRICTER than mail's own wire-format ceiling
@@ -295,6 +320,21 @@ internal fun Route.installDmRoutes(
                 )
             }
         call.respond(conversations)
+    }
+
+    // contact state of one peer, also for peers without DM history (which GET /api/dm does not list)
+    get("/api/dm/{peerHex}/status") {
+        val peer = parseHexPublicKeyOrNull(call.parameters["peerHex"] ?: "")
+        if (peer == null) {
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("peerHex must be a valid secp256k1 public key hex"))
+            return@get
+        }
+        call.respond(
+            DmContactStatusResponse(
+                peerPublicKeyHex = peer.bytes.toHexString(),
+                accepted = deps.dmAcceptedContacts.isAccepted(peer),
+            ),
+        )
     }
 
     get("/api/dm/{peerHex}") {
@@ -480,6 +520,20 @@ internal fun Route.installDmRoutes(
         if (!call.requireLoopbackRequest()) return@post
         deps.dmAcceptedContacts.accept(peer)
         call.respond(DmAcceptResponse(peerPublicKeyHex = peer.bytes.toHexString(), accepted = true))
+    }
+
+    post("/api/dm/{peerHex}/remove") {
+        val peer = parseHexPublicKeyOrNull(call.parameters["peerHex"] ?: "")
+        if (peer == null) {
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("peerHex must be a valid secp256k1 public key hex"))
+            return@post
+        }
+        // Same order as /accept: JSON body first (415/400), then the loopback host/origin guard.
+        call.receive<DmRemoveRequest>()
+        if (!call.requireLoopbackRequest()) return@post
+        val removed = deps.dmAcceptedContacts.remove(peer)
+        logger.debug { "dm contact remove: removed=$removed" }
+        call.respond(DmRemoveResponse(peerPublicKeyHex = peer.bytes.toHexString(), removed = removed))
     }
 
     // O(known-history) linear scan across both directions of the given peer's conversation,

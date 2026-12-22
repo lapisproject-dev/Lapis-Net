@@ -4551,7 +4551,7 @@ deliberately the ONLY source of "known" here.
 === `DmAcceptedContacts`: the reachable escape from quarantine
 
 A bounded, in-memory-only set of peers a node considers a known contact. A peer becomes "accepted"
-either via an explicit future UI accept action (not yet built this wave), OR because THIS node
+either via the explicit accept action of the DM view (`POST /api/dm/{peerHex}/accept`), OR because THIS node
 itself sent that peer a message: `DmSessionManager.attach`'s `acceptedContacts` parameter wires the
 latter automatically — `prepareEnvelopeLocked` (the shared core `send`/`sendOffline`/`sendAuto` all
 funnel through) calls `DmAcceptedContacts.accept` on every outbound send once configured.
@@ -6247,7 +6247,7 @@ The inbox is restored inside `InboxGossip.attach` / `attachAnonymous`, *before* 
 
 == Accepted contacts at rest (since `v0.16.0`)
 
-`DmAcceptedContacts` stays the bounded in-memory LRU set (4096 peers) and does no I/O; it reports additions, removals and evictions to a sink and counts changes (`structural`: set changed, `order`: recency changed). `EncryptedFileDmAcceptedContactsStore` is that sink, in the browser node. The headless node (`lapis-net-cli`) persists nothing.
+`DmAcceptedContacts` stays the bounded in-memory LRU set (4096 peers) and does no I/O; it reports additions, removals and evictions to a sink and counts changes (`structural`: set changed, `order`: recency changed). `EncryptedFileDmAcceptedContactsStore` is that sink, in the browser node. Removing a contact (`DmAcceptedContacts.remove`, reached through `POST /api/dm/{peerHex}/remove` and the "Remove contact" button) deletes only that entry (the store rewrites the whole snapshot, so the key is gone from the file); the automatic re-send after a rejection passes `marksAcceptance = false` and never re-adds it. Removing a contact only deletes its entry in the accepted-contacts list: the conversation history, mail, ratchet session and pending messages stay, the identity is not blocked and the other side is not notified (there is no block list). Afterwards direct messages, mail and the DHT catch-up from that person go through the configured request check like those of a stranger; without a configured gate (the default) nothing changes for delivery. Sending a message, mail or call to them, or pressing "Accept", makes them a contact again; an automatic re-send after a rejected first message and automatic call signals do not. Messages that were quarantined before count as quarantined again. There is no forward secrecy for the stored history. The change is written to disk after about 200 ms: a crash in that window, or a directory that stays unwritable, brings the contact back, and a restored backup of the data directory does too (a rollback is not detected). The headless node (`lapis-net-cli`) persists nothing.
 
 === Format
 

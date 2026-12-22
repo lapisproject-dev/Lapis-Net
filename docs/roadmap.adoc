@@ -1102,8 +1102,8 @@ DELIBERATELY SEPARATE decision function — see docs/architecture.adoc's "two ac
 section for why DM's untrusted-until-AEAD-succeeds sender claim forces two structurally different
 checkpoints (`shouldFetch`, an offline pre-check that can only Accept/Reject, and
 `classifyDelivered`, a post-AEAD check that can only Accept/Quarantine). `DmAcceptedContacts` is the
-one non-gate escape from quarantine: a peer becomes "accepted" either via an explicit future UI
-accept action, or because THIS node itself sent them a message — `DmSessionManager.attach`'s
+one non-gate escape from quarantine: a peer becomes "accepted" either via the explicit accept action of the
+DM view, or because THIS node itself sent them a message — `DmSessionManager.attach`'s
 `acceptedContacts` parameter wires the latter automatically (see `DmSessionManagerTest`/
 `DmPolicyAuthorityTest` for the reachable end-to-end proof). In-memory only, same scope cut as
 `DmStore` below. _Historical note: persisted encrypted since `v0.16.0` (see the end of this document)._

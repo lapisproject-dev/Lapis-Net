@@ -373,6 +373,78 @@ class EncryptedFileDmAcceptedContactsStoreTest :
             last.close()
         }
 
+        test("a removal in the middle of many contacts: every other one stays, in order; the removed key is gone") {
+            val identity = DualKeyIdentity.generate()
+            val directory = newDirectory()
+            val peers = List(20) { newKey() }
+            val removed = peers[7]
+            val first = open(directory, identity)
+            peers.forEach(first.contacts::accept)
+            first.store.flushNow()
+            first.contacts.remove(removed) shouldBe true
+            first.close()
+
+            val second = open(directory, identity)
+            second.contacts.isAccepted(removed) shouldBe false
+            second.contacts.snapshot() shouldBe peers - removed
+            second.close()
+
+            // The key bytes are in neither the sealed nor the decrypted file: the whole snapshot was rewritten.
+            val raw = Files.readAllBytes(directory.resolve("contacts.bin"))
+
+            fun containsBytes(
+                haystack: ByteArray,
+                needle: ByteArray,
+            ) = (0..haystack.size - needle.size).any { i -> needle.indices.all { haystack[i + it] == needle[it] } }
+            containsBytes(raw, removed.bytes) shouldBe false
+            containsBytes(raw, peers[0].bytes) shouldBe false // sealed, not plain
+            val ownerHash = MessageDigest.getInstance("SHA-256").digest(identity.secp256k1KeyPair.publicKey.bytes)
+            val ikm = identity.secp256k1KeyPair.privateKey.bytes
+            val aead =
+                AtRestAead(AtRestKeys.hkdf(ikm, "LapisNet:dm-accepted-contacts:aead:v1".toByteArray()), SecureRandom())
+            ikm.fill(0)
+            val aad = "LNAC".toByteArray() + byteArrayOf(1) + ownerHash + "contacts".toByteArray()
+            val plain = aead.open(raw, 4 + 1 + AtRestAead.NONCE_LENGTH, aad)!!
+            aead.close()
+            plain.size shouldBe DmAcceptedContactsFileCodec.encodePlain(peers - removed).size
+            containsBytes(plain, removed.bytes) shouldBe false
+            containsBytes(plain, peers[0].bytes) shouldBe true
+        }
+
+        test(
+            "a removal that cannot be written leaves the old file readable; the retry writes it once the disk is back",
+        ) {
+            assumeTrue(posix)
+            val directory = newDirectory()
+            val identity = DualKeyIdentity.generate()
+            val peers = List(4) { newKey() }
+            val removed = peers[1]
+            try {
+                val session = open(directory, identity)
+                peers.forEach(session.contacts::accept)
+                session.store.flushNow()
+                Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("r-x------"))
+                assumeTrue(!Files.isWritable(directory))
+                session.contacts.remove(removed) shouldBe true
+                repeat(2) { session.store.flushNow() }
+                session.store.writeFailures.get() shouldBeGreaterThanOrEqual 1L
+                // The documented limit: until a write succeeds, a restart brings the removed contact back.
+                val stale = open(directory, identity)
+                stale.contacts.snapshot() shouldBe peers
+                stale.close()
+                Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"))
+                session.store.flushNow()
+                session.close()
+                val again = open(directory, identity)
+                again.contacts.snapshot() shouldBe peers - removed
+                again.close()
+            } finally {
+                runCatching {
+                    Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"))
+                }
+            }
+        }
+
         test("a removal reaches the disk after the urgent delay, without close") {
             val identity = DualKeyIdentity.generate()
             val directory = newDirectory()

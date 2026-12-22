@@ -6,6 +6,8 @@ Releases up to and including `v0.16.0` are described in `docs/release-notes/`.
 
 === Added
 
+* *Remove contact:* `POST /api/dm/{peerHex}/remove` (JSON body, loopback guard, idempotent) and a "Remove contact..."
+  button with a confirmation in the DM view (`/dm.html`). Removing a contact only deletes its entry in the accepted-contacts list: the conversation history, mail, ratchet session and pending messages stay, the identity is not blocked and the other side is not notified (there is no block list). Afterwards direct messages, mail and the DHT catch-up from that person go through the configured request check like those of a stranger; without a configured gate (the default) nothing changes for delivery. Sending a message, mail or call to them, or pressing "Accept", makes them a contact again; an automatic re-send after a rejected first message and automatic call signals do not. Messages that were quarantined before count as quarantined again. There is no forward secrecy for the stored history. The change is written to disk after about 200 ms: a crash in that window, or a directory that stays unwritable, brings the contact back, and a restored backup of the data directory does too (a rollback is not detected).
 * *Opt-in live test suite against real Electrum servers* (`./gradlew liveElectrumTest -Plapis.live.electrum=true`,
   `src/liveTest` of `lapis-net-chain`, `-karma` and `-virtus`; `check` only compiles it and never touches the network).
   Three public servers (electrs-esplora, ElectrumX 1.20.0, Fulcrum 2.1.3), at most one request per second and server,
@@ -23,6 +25,12 @@ Releases up to and including `v0.16.0` are described in `docs/release-notes/`.
   transaction and its tip are proven by block headers (proof of work, links, retargeting, median time past, Merkle proof
   with coinbase depth check, P2WPKH spend) and agreed by at least two distinct Electrum servers. Timeline entries show
   how many likes are verified, being checked, not checkable or rejected; the status panel shows the anchor queue.
+
+=== Fixed
+
+* The automatic re-send after a verified X3DH rejection no longer promotes the peer to an accepted contact (it went
+  through the same path as a user send), so a contact the user had just removed could be re-added by the other side.
+  Only user-initiated sends, mail, forwards and calls mark a contact now.
 
 === Changed
 

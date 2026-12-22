@@ -124,6 +124,43 @@ private val BODIES = listOf("m0", "m1", "m2")
  */
 class DmResendAfterRejectionFailureTest :
     FunSpec({
+        test("an automatic re-send after a rejection does not re-add a contact the user removed") {
+            val b = buildDmTestNode(oneTimePrekeyCount = 50)
+            val contacts = DmAcceptedContacts()
+            val c = buildDmTestNode(acceptedContacts = contacts)
+            try {
+                connectAndConverge(c, b)
+                val bKey = b.identity.secp256k1KeyPair.publicKey
+                val cKey = c.identity.secp256k1KeyPair.publicKey
+                val received = CopyOnWriteArrayList<DmInboundMessage>()
+                b.dmSessionManager.addInboundListener { received.add(it) }
+                val cm = c.dmSessionManager
+                val scheduled = CopyOnWriteArrayList<Pair<Long, () -> Unit>>()
+                cm.scheduleForTest = { delay, task -> scheduled += delay to task }
+                BODIES.forEach { cm.send(bKey, DmContent(body = it)) }
+                awaitCondition(Duration.ofSeconds(30)) { received.count { it.sender == cKey } == 3 } shouldBe true
+                contacts.isAccepted(bKey) shouldBe true
+
+                contacts.remove(bKey) shouldBe true
+                cm.handleX3dhRejectionForTest(rejectionOfCurrentInitiation(b, c))
+                scheduled.size shouldBe 1
+                scheduled[0].second()
+                // The replay still goes out (those are the user's own messages) ...
+                awaitCondition(Duration.ofSeconds(30)) {
+                    BODIES.all { body -> received.count { it.sender == cKey && it.content.body == body } == 2 }
+                } shouldBe true
+                // ... but it never promotes the removed peer again.
+                contacts.isAccepted(bKey) shouldBe false
+
+                // Control: a user-initiated send does.
+                cm.send(bKey, DmContent(body = "again"))
+                contacts.isAccepted(bKey) shouldBe true
+            } finally {
+                b.stop()
+                c.stop()
+            }
+        }
+
         test("prepare failure at item 1 (full lane): item 0 is dispatched once, only items 1 and 2 are retried") {
             val b = buildDmTestNode(oneTimePrekeyCount = 50)
             val c = buildDmTestNode()

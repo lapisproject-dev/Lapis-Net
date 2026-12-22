@@ -57,6 +57,25 @@ class DmAcceptedContactsTest :
             sink.events.toList() shouldBe listOf(false, true)
         }
 
+        test("a second remove is false and silent; an unknown peer changes no version; accept brings the peer back") {
+            val contacts = DmAcceptedContacts()
+            val sink = ContactsRecordingSink().also(contacts::attachSink)
+            val peer = newKey()
+            val other = newKey()
+            contacts.accept(peer)
+            contacts.accept(other)
+            contacts.remove(peer) shouldBe true
+            val versions = contacts.versions()
+            val events = sink.events.size
+            contacts.remove(peer) shouldBe false
+            contacts.remove(newKey()) shouldBe false
+            contacts.versions() shouldBe versions
+            sink.events.size shouldBe events
+            contacts.isAccepted(other) shouldBe true
+            contacts.accept(peer)
+            contacts.isAccepted(peer) shouldBe true
+        }
+
         test("accept of a known peer and isAccepted hits report nothing but advance the order version") {
             val contacts = DmAcceptedContacts()
             val sink = ContactsRecordingSink().also(contacts::attachSink)

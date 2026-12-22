@@ -811,4 +811,144 @@ class DmApiRoutingTest :
                 h.stop()
             }
         }
+        test("POST /api/dm/{peerHex}/remove removes a contact, keeps the history, and is idempotent") {
+            val h = DmTestHarness()
+            try {
+                val peer = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val other = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                val ref = h.putEncryptedAttachment("quarantined".toByteArray())
+                h.inbound(peer, 1_000, emptyList())
+                h.inbound(peer, 2_000, listOf(ref), quarantined = true)
+                h.dmAcceptedContacts.accept(peer)
+                h.dmAcceptedContacts.accept(other)
+                val target = h.forwardRecipient()
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+
+                    suspend fun history() = client.get("/api/dm/${hexOf(peer)}").bodyAsText()
+
+                    suspend fun conversations() =
+                        json.decodeFromString<List<DmConversationSummary>>(client.get("/api/dm").bodyAsText())
+
+                    val before = history()
+                    json.decodeFromString<List<DmMessageResponse>>(before).none { it.quarantined } shouldBe true
+                    conversations().single().accepted shouldBe true
+
+                    val first =
+                        client.post("/api/dm/${hexOf(peer)}/remove") {
+                            contentType(ContentType.Application.Json)
+                            setBody("{}")
+                        }
+                    first.status shouldBe HttpStatusCode.OK
+                    json.decodeFromString<DmRemoveResponse>(first.bodyAsText()) shouldBe
+                        DmRemoveResponse(hexOf(peer), true)
+                    h.dmAcceptedContacts.isAccepted(peer) shouldBe false
+                    h.dmAcceptedContacts.isAccepted(other) shouldBe true
+                    conversations().single().accepted shouldBe false
+
+                    // The history is untouched; the formerly quarantined entry is reported as quarantined again.
+                    val after = json.decodeFromString<List<DmMessageResponse>>(history())
+                    after.size shouldBe 2
+                    after.map { it.body } shouldBe
+                        json.decodeFromString<List<DmMessageResponse>>(before).map { it.body }
+                    after.count { it.quarantined } shouldBe 1
+                    client.forward(target, forwardBody(peer, 2_000, listOf(ref.cid.toString()))).status shouldBe
+                        HttpStatusCode.Conflict
+
+                    val second =
+                        client.post("/api/dm/${hexOf(peer)}/remove") {
+                            contentType(ContentType.Application.Json)
+                            setBody("{}")
+                        }
+                    second.status shouldBe HttpStatusCode.OK
+                    json.decodeFromString<DmRemoveResponse>(second.bodyAsText()).removed shouldBe false
+
+                    // Accepting again restores everything.
+                    client
+                        .post("/api/dm/${hexOf(peer)}/accept") {
+                            contentType(ContentType.Application.Json)
+                            setBody("{}")
+                        }.status shouldBe HttpStatusCode.OK
+                    conversations().single().accepted shouldBe true
+                    json.decodeFromString<List<DmMessageResponse>>(history()).none { it.quarantined } shouldBe true
+                }
+            } finally {
+                h.stop()
+            }
+        }
+
+        test("POST /api/dm/{peerHex}/remove of an unknown peer is 200 removed=false") {
+            val h = DmTestHarness()
+            try {
+                val peer = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val response =
+                        client.post("/api/dm/${hexOf(peer)}/remove") {
+                            contentType(ContentType.Application.Json)
+                            setBody("{}")
+                        }
+                    response.status shouldBe HttpStatusCode.OK
+                    json.decodeFromString<DmRemoveResponse>(response.bodyAsText()).removed shouldBe false
+                }
+            } finally {
+                h.stop()
+            }
+        }
+
+        test(
+            "POST /api/dm/{peerHex}/remove: invalid key 400, no JSON body is not 200, foreign origin/host/site refused",
+        ) {
+            val h = DmTestHarness()
+            try {
+                val peer = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                h.dmAcceptedContacts.accept(peer)
+                testApplication {
+                    application { installBrowserApi(h.deps) }
+                    val path = "/api/dm/${hexOf(peer)}/remove"
+                    client
+                        .post("/api/dm/not-hex/remove") {
+                            contentType(ContentType.Application.Json)
+                            setBody("{}")
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .post(path) {
+                            contentType(ContentType.Text.Plain)
+                            setBody("{}")
+                        }.status shouldNotBe HttpStatusCode.OK
+                    client
+                        .post(path) {
+                            contentType(ContentType.Application.FormUrlEncoded)
+                            setBody("a=b")
+                        }.status shouldNotBe HttpStatusCode.OK
+                    client.post(path).status shouldNotBe HttpStatusCode.OK
+                    client
+                        .post(path) {
+                            contentType(ContentType.Application.Json)
+                            setBody("")
+                        }.status shouldNotBe HttpStatusCode.OK
+                    h.dmAcceptedContacts.isAccepted(peer) shouldBe true
+                    val guards: List<io.ktor.client.request.HttpRequestBuilder.() -> Unit> =
+                        listOf(
+                            { header(HttpHeaders.Host, "evil.example:7878") },
+                            { header(HttpHeaders.Origin, "https://attacker.example") },
+                            { header("Sec-Fetch-Site", "cross-site") },
+                            { header("Sec-Fetch-Site", "same-site") },
+                        )
+                    for (guard in guards) {
+                        val response =
+                            client.post(path) {
+                                contentType(ContentType.Application.Json)
+                                setBody("{}")
+                                guard()
+                            }
+                        (response.status.value == 403 || response.status.value == 421) shouldBe true
+                        h.dmAcceptedContacts.isAccepted(peer) shouldBe true
+                    }
+                }
+                h.dmAcceptedContacts.isAccepted(peer) shouldBe true
+            } finally {
+                h.stop()
+            }
+        }
     })

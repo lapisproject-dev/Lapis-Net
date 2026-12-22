@@ -56,6 +56,7 @@ and Farcaster have millions of users and mature client ecosystems; Lapis Net doe
   (`--electrum-servers`, none by default). Verified with a fake server and synthetic data and, since 2026-12-22, by an opt-in suite against three real public
   Electrum servers (real headers, merkle proofs and a real P2WPKH spend; a payment in the project's own `LNV1` format has never
   been seen on a real chain). Karma counts only for votes whose time anchor was checked against Bitcoin block headers by at least two Electrum servers (unreleased, same test limits); without them foreign Karma is 0.
+* Removing a contact (button "Remove contact..." in the DM view, `POST /api/dm/{peerHex}/remove`) deletes only its entry; history, mail and sessions stay, the person is not blocked or notified, and sending, mailing, calling or "Accept" makes them a contact again. Without a configured acceptance gate it does not change delivery.
 * There is no embedded Lightning node (proof verification only), no group calls, no video and no
   multi-device messaging.
 

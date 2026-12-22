@@ -155,7 +155,11 @@ link:architecture.adoc[architecture.adoc].
 | ✅ (tests only)
 
 | v0.16.0 (accepted contacts)
-| Accepted contacts of the browser node survive a restart: one encrypted, authenticated file `contacts.bin` under `dm-accepted-contacts/`, restored before the first inbound mail or DM is classified; removals (class API only) and evictions persist; writes are budgeted. On by default in every mode, anonymity mode included (confirmed by the user on 2026-12-15). Restored contacts bypass the gates, so a file that is not ours yields no contacts. Rollback or deletion of the file is not detected. Verified by tests only, on loopback.
+| Accepted contacts of the browser node survive a restart: one encrypted, authenticated file `contacts.bin` under `dm-accepted-contacts/`, restored before the first inbound mail or DM is classified; removals (route `POST /api/dm/{peerHex}/remove`, button "Remove contact..." in the DM view) and evictions persist; writes are budgeted. On by default in every mode, anonymity mode included (confirmed by the user on 2026-12-15). Restored contacts bypass the gates, so a file that is not ours yields no contacts. Rollback or deletion of the file is not detected. Verified by tests only, on loopback.
+| ✅ (tests only)
+
+| Unreleased (remove contact)
+| "Remove contact" in the DM view and `POST /api/dm/{peerHex}/remove`: deletes only the accepted-contacts entry; history, mail and sessions stay, no block list, the peer is not notified, sending/mailing/calling or "Accept" makes them a contact again; an automatic re-send after a rejection no longer re-adds a contact. Without a configured acceptance gate it has no effect on delivery. A crash within about 200 ms, an unwritable directory or a restored backup brings the contact back. Verified by tests only, on loopback; screen-reader output, measured contrast and target size in a real browser are not checked.
 | ✅ (tests only)
 
 | v0.16.0 (mail folders)
