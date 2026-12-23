@@ -117,6 +117,11 @@ not by version number. Every row below is an annotated git tag on `master`.
 | 2026-12-15
 | the release commit
 
+| `v0.17.0`
+| Feature and fix release, claims checked against the Bitcoin chain: on-chain LTR proofs carry weight only after a check through operator-configured Electrum servers (new module `lapis-net-chain`, payment format `LNV1`, flood limits for unproven on-chain records), Karma time anchors are verified (foreign Karma is 0 unless verified), the Electrum client speaks TLS (`ssl://`, optional certificate pin) through an own SOCKS5 client, an accepted contact can be removed (button and `POST /api/dm/{peerHex}/remove`), the automatic re-send after a rejected first message no longer re-adds a removed contact, and an opt-in live test suite runs against three real public Electrum servers. No wire format change, no migration; new options `--electrum-servers`, `--electrum-socks-proxy`, `--electrum-allow-clearnet-in-anonymity`. Verified with fake servers, replayed real answers and the opt-in live suite; no payment in the `LNV1` format has been seen on a real chain, nothing was run through a real Tor; no external review
+| 2026-12-23
+| the release commit
+
 |===
 
 **From `v0.10.0` on, version numbers are chronological** (semantic versioning, `0.MINOR.PATCH`): each
@@ -2441,8 +2446,8 @@ _Status: released in `v0.15.0`. No wire format change, no migration. Verified on
 
 * *Status:* released in `v0.16.0`; no wire format change, no migration (new directory `dm-accepted-contacts/`, file format v1); verified by tests and on loopback only; no external review.
 * *Done:* `DmAcceptedContacts` reports changes to a `DmAcceptedContactsSink`, can be restored and has `remove`; `EncryptedFileDmAcceptedContactsStore` keeps one encrypted file; the browser node restores it before `BrowserAcceptance`, `InboxGossip` and `MailboxGossip` exist; removals are written after about 200 ms, additions after 5 seconds, writes are budgeted; a file that is damaged, foreign or of a newer format yields no contacts and is never overwritten with an empty set; `architecture.adoc`, `running.adoc`, `status.adoc`.
-* *Decisions (persistence in every mode, no operator switch, confirmed by the user on 2026-12-15; the other defaults of the wave plan are not yet confirmed):* persisted in every mode including anonymity mode, no operator switch; no HTTP route or button for `remove` (a UI task); the recency order is written with the next change or on stop only; the budget values (64 KiB/s, burst 1 MiB, 5 s, 200 ms) are provisional, not derived from pilot data; a file with more entries than the cap is set aside as a whole.
-* *Open:* rolling back or deleting the file is not detected; explicit and implicit acceptance share one LRU (no pinning); no route or button to revoke a contact; no operator switch; after a crash a removal can be lost within about 200 ms.
+* *Decisions (persistence in every mode, no operator switch, confirmed by the user on 2026-12-15; the other defaults of the wave plan are not yet confirmed):* persisted in every mode including anonymity mode, no operator switch; no HTTP route or button for `remove` (a UI task; done in `v0.17.0`); the recency order is written with the next change or on stop only; the budget values (64 KiB/s, burst 1 MiB, 5 s, 200 ms) are provisional, not derived from pilot data; a file with more entries than the cap is set aside as a whole.
+* *Open:* rolling back or deleting the file is not detected; explicit and implicit acceptance share one LRU (no pinning); no operator switch; after a crash a removal can be lost within about 200 ms. _(The route and the button to remove a contact followed in `v0.17.0`, see the wave below.)_
 
 == Fix — GossipSub outbound stream (interim workaround for jvm-libp2p 1.4.x)
 
@@ -2455,6 +2460,36 @@ Also in `v0.16.0`: `MultiNodeCallSignalsOverCircuitsTest` no longer fails when a
 
 == Wave — chain verification of on-chain LTR proofs
 
-* *Status:* unreleased; no wire format change, no migration (one new local file); verified with a fake Electrum server and synthetic transactions and headers, and (2026-12-22) by the opt-in live suite against three real servers: the inclusion path with real transactions and headers, not a payment in the `LNV1` format.
+* *Status:* released in `v0.17.0`; no wire format change, no migration (one new local file); verified with a fake Electrum server and synthetic transactions and headers, and (2026-12-22) by the opt-in live suite against three real servers: the inclusion path with real transactions and headers, not a payment in the `LNV1` format.
 * *Done:* module `lapis-net-chain` (bounded Electrum client, headers, proof of work, merkle paths, transport policy), `OnChainProofVerifier`, the `LNV1` commitment format, only verified records carry weight, Electrum options in the browser, proof status in the timeline. Details: `architecture.adoc`, "Chain verification of on-chain LTR proofs".
-* *Open:* a test of a real `LNV1` payment (the opt-in live suite against three real servers exists since 2026-12-22 and covers everything else on this list that a fixed mainnet transaction can show; TLS, SOCKS/Tor, reorganisations and the intake bounds against huge real histories are not covered); server quorum; TLS; verification of the time anchor of received Karma votes; an authoring endpoint for on-chain boosts; a re-check after a deep reorganisation; an external review.
+* *Open:* a test of a real `LNV1` payment (the opt-in live suite against three real servers exists since 2026-12-22 and covers everything else on this list that a fixed mainnet transaction can show; SOCKS/Tor, reorganisations and the intake bounds against huge real histories are not covered; TLS: see the Electrum TLS wave below); an authoring endpoint for on-chain boosts; a re-check after a deep reorganisation; an external review.
+
+_(Done in `v0.17.0` afterwards: the server quorum for Karma anchors, TLS, and the verification of the time anchor of received Karma votes, see the next waves.)_
+
+== Wave — verification of Karma time anchors
+
+* *Status:* released in `v0.17.0`; no wire format change, no migration (a local store kept by `KarmaAnchorStore`); verified with a fake chain, with a replay of recorded real mainnet answers (`KarmaAnchorMainnetReplayTest`, runs in `check`) and by the opt-in live suite on a real P2WPKH spend (2026-12-22).
+* *Done:* `KarmaAnchorVerifier` and `KarmaAnchorStore`: a vote counts only if its genesis transaction and its tip are proven by block headers (proof of work, links, retargeting, median time past, Merkle path with coinbase depth check, P2WPKH spend) and agreed by at least two distinct Electrum servers. Foreign Karma is 0 unless verified (fail closed): no server, one server, or anonymity mode without a SOCKS proxy means no foreign vote counts. `ElectrumTimeAnchorSource` asks every configured server. The own tip is the lowest server tip minus 5 blocks.
+* *Decisions (owner, 2026-12-22):* at least 6 headers from the block, own tip = lowest server tip minus 5, a rejected result is remembered for 24 hours, a pending result is retried after 10 minutes, doubling up to 6 hours, checkpoint height 950000.
+* *Open:* an external review; behaviour under a deep reorganisation; one operator behind two server entries counts as two.
+
+== Wave — Electrum over TLS and an own SOCKS5 client
+
+* *Status:* released in `v0.17.0`; no wire format change, no migration; verified offline against local loopback servers (generated certificates, a real RFC 1928 relay) and, on 2026-12-23, against real servers over TLS (below).
+* *Done:* `ssl://host:port` (TLS 1.3 or 1.2, forward-secret AEAD suites, JDK trust store, host name check), optional `/spki-sha256=<64 hex>` or `/cert-sha256=<64 hex>` leaf pin (only on `ssl://`; with a pin only the pin decides), no trust on first use, no skip switch, no fallback to plain text; `Socks5Connector` replaces the JDK's SOCKS support (names always resolved by the proxy, a proxy failure is an error of that server, never a direct connection); a `.onion` server without a proxy is refused; strict parsing in `ElectrumServerConfig.parse`.
+* *Decisions (owner, 2026-12-23):* a pin only on `ssl://`; `ssl://` without a pin must pass the system trust store and a self-signed certificate is refused; a proxy failure is a hard error, never a direct connection.
+* *Live results (2026-12-23):* TLS without a pin worked only against electrum.blockstream.info (valid certificate); bitcoin.lu.ke and electrum.bitaroo.net have self-signed certificates and are refused as designed. With pins that were read from those two servers over an unauthenticated channel, the right SPKI pin and the right certificate pin were accepted (header identical to plain TCP) and a wrong pin was rejected (`LiveElectrumTlsPinSpec`).
+* *Open:* real Tor or any real SOCKS proxy and TLS over SOCKS against a real proxy; a pin change (rotation); an external review; Windows and macOS.
+
+== Wave — remove an accepted contact
+
+* *Status:* released in `v0.17.0`; no wire format change, no migration; verified by tests only, on loopback.
+* *Done:* `POST /api/dm/{peerHex}/remove` (JSON body, loopback guard, idempotent) and a button "Remove contact..." with a confirmation in `/dm.html`. Only the accepted-contacts entry goes (written after about 200 ms); history, mail, ratchet session and pending messages stay, no block list, the other side is not told. Afterwards the person passes the configured request check like a stranger; sending, mailing, calling or "Accept" makes them a contact again. Fix in the same release: the automatic re-send after a verified X3DH rejection no longer promotes the peer to a contact.
+* *Decision (owner, 2026-12-22):* removal deletes only the contact entry.
+* *Open:* a block list; screen-reader output, contrast and target size in a real browser.
+
+== Opt-in live test suite
+
+* *Status:* released in `v0.17.0` (test code only; `check` only compiles it).
+* *Done:* `./gradlew liveElectrumTest -Plapis.live.electrum=true` against three public servers (one request per second and server at most, hard budgets, fixed public mainnet transactions); run on 2026-12-22 (all 35 passed in the first run) and, for TLS, on 2026-12-23. Details: `running.adoc`.
+* *Open:* it depends on three servers that are not ours; no `LNV1` payment exists on a real chain, so the accepting branch of the on-chain verifier was never seen on real data.

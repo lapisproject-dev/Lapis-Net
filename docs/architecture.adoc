@@ -1121,7 +1121,7 @@ user reads. In anonymity mode there is no contact without a SOCKS proxy or an ex
 follows the same setting. A reorganisation deeper than the checked headers is not noticed later.
 
 [[electrum-transport-security]]
-*Electrum transport security (unreleased).* `BoundedElectrumClient` speaks line-based JSON-RPC over plain TCP (`host:port`,
+*Electrum transport security (since `v0.17.0`).* `BoundedElectrumClient` speaks line-based JSON-RPC over plain TCP (`host:port`,
 `tcp://`) or TLS (`ssl://`), directly or through a SOCKS5 proxy; the framing, size and JSON-depth limits apply to the
 decrypted stream. TLS (`ElectrumTls`, only the JDK's `SSLContext`/`SSLSocket`, no new dependency): TLS 1.3 and 1.2 only,
 forward-secret AEAD suites only (TLS 1.3 suites, `TLS_ECDHE_*` with GCM or ChaCha20); SNI for DNS names; a fresh
@@ -1142,9 +1142,9 @@ a Tor exit can be read and altered by the exit (logged as a warning); the proxy 
 stream isolation (RFC 1929 credentials per server) is not used yet, so all servers may share one circuit. Tested offline
 against loopback servers with generated certificates and a real RFC 1928 relay: trusted and self-signed (pinned) certificates, wrong pin, host name mismatch, old protocol versions
 and garbage, hung and dripping handshakes, cancel during a handshake, TLS over SOCKS, SOCKS refusal and closed proxy with
-no direct connection. Not tested against real TLS servers or a real Tor.
+no direct connection. Real TLS servers: see "Tested against real servers" below. Not tested against a real Tor or any real SOCKS proxy.
 
-*Tested against real servers (opt-in):* On 2026-12-22 the opt-in live suite (`liveElectrumTest`, `running.adoc`) ran this code against three real public servers over plaintext TCP: electrum.blockstream.info (electrs-esplora 0.4.1), bitcoin.lu.ke (ElectrumX 1.20.0) and electrum.bitaroo.net (Fulcrum 2.1.3), at most one request per second and server, about 160 requests per run. Checked on real data: the checkpoint header (hash, `bits`, time, proof of work, the floor being exactly four times its target), merkle proofs of a real transaction with the coinbase depth rule, the txid of a SegWit transaction against the hash of its full serialization, the wording of "not found", real retarget windows at heights 945504 and 949536 (the `bits` change and the rule accepts them), the median-time-past rule at the checkpoint, a run of six headers at the real tip above the floor, and byte-identical answers from the three servers. The on-chain verifier was run on real transactions (an `OP_RETURN` transaction and a native P2WPKH spend): its whole inclusion path (history, merkle proof, six headers with proof of work above the floor, the coinbase depth check) succeeded and the record was settled with the real block time, then rejected as `WRONG_RECIPIENT`, because no mainnet transaction carries this project's `LNV1` commitment. *Not tested live:* `VERIFIED_ONCHAIN` (amount, recipient and binding of a correct payment), the 1 MiB line limit and the 1000-entry history limit against a really huge history (the suite deliberately never asks for one), TLS (a live spec exists, `LiveElectrumTlsSpec`, not run yet), SOCKS/Tor, reorganisations, timeouts of really slow servers, other server implementations or versions. The unit tests still use a fake server, synthetic transactions and an easy floor; a replay of recorded real answers (`MainnetFixturesTest`) puts real work and a real retarget into `check`. The live suite and its privacy cost are described in `running.adoc`.
+*Tested against real servers (opt-in):* On 2026-12-22 the opt-in live suite (`liveElectrumTest`, `running.adoc`) ran this code against three real public servers over plaintext TCP: electrum.blockstream.info (electrs-esplora 0.4.1), bitcoin.lu.ke (ElectrumX 1.20.0) and electrum.bitaroo.net (Fulcrum 2.1.3), at most one request per second and server, about 160 requests per run. Checked on real data: the checkpoint header (hash, `bits`, time, proof of work, the floor being exactly four times its target), merkle proofs of a real transaction with the coinbase depth rule, the txid of a SegWit transaction against the hash of its full serialization, the wording of "not found", real retarget windows at heights 945504 and 949536 (the `bits` change and the rule accepts them), the median-time-past rule at the checkpoint, a run of six headers at the real tip above the floor, and byte-identical answers from the three servers. The on-chain verifier was run on real transactions (an `OP_RETURN` transaction and a native P2WPKH spend): its whole inclusion path (history, merkle proof, six headers with proof of work above the floor, the coinbase depth check) succeeded and the record was settled with the real block time, then rejected as `WRONG_RECIPIENT`, because no mainnet transaction carries this project's `LNV1` commitment. *Not tested live:* `VERIFIED_ONCHAIN` (amount, recipient and binding of a correct payment), the 1 MiB line limit and the 1000-entry history limit against a really huge history (the suite deliberately never asks for one), SOCKS/Tor, TLS over SOCKS, a pin change, reorganisations, timeouts of really slow servers, other server implementations or versions. The unit tests still use a fake server, synthetic transactions and an easy floor; a replay of recorded real answers (`MainnetFixturesTest`) puts real work and a real retarget into `check`. *TLS, live (2026-12-23):* `LiveElectrumTlsSpec` (no pin, JDK trust store) worked only against electrum.blockstream.info, which has a valid certificate; bitcoin.lu.ke and electrum.bitaroo.net have self-signed certificates and were refused, as designed. `LiveElectrumTlsPinSpec`: with the SPKI pin and the certificate pin of those two servers (read from the servers over an unauthenticated channel, so this proves the code path and not the identity of the servers) the connection was accepted and the checkpoint header was identical to the one over plain TCP; a wrong pin was rejected on both. The live suite and its privacy cost are described in `running.adoc`. TLS results of 2026-12-23: see `running.adoc` and `roadmap.adoc` (wave Electrum over TLS).
 
 == Minimal-Browser MVP (V0.2.2)
 
@@ -1278,7 +1278,7 @@ flooding gossip messages that each trigger an outbound network call would be a p
 amplification primitive). Chain data is only ever consulted client-side, once, at local vote-cast
 time, via `KarmaAnchorCache` — never as part of judging someone else's vote.
 
-**Chain-data source: Electrum servers, checked against block headers (unreleased).** An own vote is cast from
+**Chain-data source: Electrum servers, checked against block headers (since `v0.17.0`).** An own vote is cast from
 `ElectrumTimeAnchorSource`, which asks every configured server (one client per distinct `host:port`) and takes the
 lowest genesis height; the anchor tip is the lowest tip of all servers minus 5 blocks, so the claim never runs ahead of
 what another node's servers have seen. The check of somebody else's claim is a separate, background job (see
@@ -1349,7 +1349,7 @@ regression test proving the leak no longer occurs.
   admission cost.
 * **No live chain verification anywhere** — see above; this is the wave's central, permanent design
   boundary for the gossip path, not a gap expected to close later the way V0.2.1's `OnChainProof`
-  gap might.
+  gap might. _(Historical note: since `v0.17.0` the time anchor of a received vote is checked in the background against block headers, see "Karma anchor verification"; gossip still never waits for it, and an unverified foreign vote is worth 0.)_
 * **Electrum transport:** since the chain verification wave the Karma time anchor uses the bounded client of
   `lapis-net-chain` (<<chain-verification>>); the browser closes it on stop, and it follows the same transport policy.
   Histories of more than 1000 entries are now refused (before: up to 2000 entries were scanned).
@@ -6310,7 +6310,7 @@ A restored contact bypasses the DM and mail acceptance gates. Therefore everythi
 
 *Limits:* deleting the file or restoring an old own copy is not detected (there is no trusted monotonic anchor), so removed contacts come back with a restored backup. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. Whoever holds the disk and the identity key can read and forge the file. Explicit and implicit (sent-to) acceptance share one LRU. No external review has taken place.
 
-== Karma anchor verification (unreleased)
+== Karma anchor verification (since `v0.17.0`)
 
 Karma `t/(n+1)` counts a vote only if its `ChainAnchorClaim` was checked against Bitcoin block headers and agreed by
 at least two distinct Electrum servers. Every other vote is worth 0 (fail closed). The wire format is unchanged.
