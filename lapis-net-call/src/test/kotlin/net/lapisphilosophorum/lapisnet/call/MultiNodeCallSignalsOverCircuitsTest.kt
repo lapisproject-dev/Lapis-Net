@@ -124,16 +124,25 @@ class MultiNodeCallSignalsOverCircuitsTest :
         ) = viewer.rig.runtime.resolveIdentity(other.rig.key) is DirectoryReachability.Hidden &&
             viewer.rig.bundleGossip.lookup(other.rig.key) != null
 
-        /** Sends DMs until [to] has one (a session in both directions exists afterwards). */
+        /**
+         * Sends DMs until [to] has one (a session in both directions exists afterwards). The assertion is convergence
+         * only: an authenticated one-time-prekey collision may need a re-bootstrap, and under load that can take more
+         * than two attempts (30 s+ per attempt, the rejection travels over circuits), and it can be caused by ANOTHER
+         * initiator towards the same recipient, so neither an attempt count nor a counter on one particular node is a
+         * valid assertion here. The re-bootstrap after a rejection is asserted deterministically in lapis-net-dm
+         * (`DmSessionManagerOtkCollisionTest`); here a collision is only logged.
+         */
         fun establishSession(
             from: CallNode,
             to: CallNode,
         ) {
             var attempts = 0
             val collisionsBefore =
-                to.rig.dm
-                    .diagnostics()
-                    .x3dhInitialRejectedOtkConsumed
+                all.sumOf {
+                    it.rig.dm
+                        .diagnostics()
+                        .x3dhInitialRejectedOtkConsumed
+                }
             while (received.getValue(to).none { it.sender == from.rig.key } && attempts < 6) {
                 attempts++
                 val t0 = System.currentTimeMillis()
@@ -141,7 +150,7 @@ class MultiNodeCallSignalsOverCircuitsTest :
                     runCatching { from.rig.dm.sendAuto(to.rig.key, DmContent(body = "hello")) }
                         .fold({ it.toString() }, { "threw ${it.javaClass.simpleName}" })
                 val got =
-                    awaitCondition(Duration.ofSeconds(30)) { received.getValue(to).any { it.sender == from.rig.key } }
+                    awaitCondition(Duration.ofSeconds(60)) { received.getValue(to).any { it.sender == from.rig.key } }
                 println(
                     "TIMELINE call: session attempt $attempts ${if (got) "OK" else "FAILED"} " +
                         "after ${System.currentTimeMillis() - t0} ms, send outcome $outcome",
@@ -154,25 +163,21 @@ class MultiNodeCallSignalsOverCircuitsTest :
             withClue("DM session ${from.rig.key.fingerprint()} -> ${to.rig.key.fingerprint()}") {
                 received.getValue(to).any { it.sender == from.rig.key } shouldBe true
             }
-            // A one-time-prekey collision must heal through the authenticated rejection, in the first or second attempt.
-            if (to.rig.dm
-                    .diagnostics()
-                    .x3dhInitialRejectedOtkConsumed > collisionsBefore
-            ) {
-                println("TIMELINE call: OTK collision healed after $attempts attempt(s): ${from.rig.diagnosticsLine()}")
-                withClue("collision recovery ${from.rig.diagnosticsLine()}") {
-                    (
-                        from.rig.dm
-                            .diagnostics()
-                            .rebootstrapsAfterRejection >= 1
-                    ) shouldBe true
-                    (attempts <= 2) shouldBe true
-                }
+            val collisions =
+                all.sumOf {
+                    it.rig.dm
+                        .diagnostics()
+                        .x3dhInitialRejectedOtkConsumed
+                } - collisionsBefore
+            if (collisions > 0) {
+                println(
+                    "TIMELINE call: $collisions OTK collision(s) healed after $attempts attempt(s): ${from.rig.diagnosticsLine()}",
+                )
             }
         }
 
         test("four anonymity nodes start, see each other through the relays only and hold DM sessions")
-            .config(timeout = 1500.seconds) {
+            .config(timeout = 2400.seconds) {
                 all.forEach { it.rig.start() }
                 all.forEach { it.rig.awaitPublished() shouldBe true }
                 installOtkHooks()

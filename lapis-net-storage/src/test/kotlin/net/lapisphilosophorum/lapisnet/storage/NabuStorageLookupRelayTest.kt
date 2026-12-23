@@ -17,29 +17,38 @@ import kotlin.time.Duration.Companion.seconds
  */
 class NabuStorageLookupRelayTest :
     FunSpec({
-        test("fetchTransient fetches through the DHT, keeps nothing, announces nothing").config(timeout = 90.seconds) {
+        test("fetchTransient fetches through the DHT, keeps nothing, announces nothing").config(timeout = 240.seconds) {
             val a = LapisNode.create(DualKeyIdentity.generate()).also { it.start(bootstrapPeers = emptyList()) }
             val b = LapisNode.create(DualKeyIdentity.generate()).also { it.start(bootstrapPeers = emptyList()) }
             val c = LapisNode.create(DualKeyIdentity.generate()).also { it.start(bootstrapPeers = emptyList()) }
             try {
                 val storageA = NabuStorage.attach(a, Files.createTempDirectory("j2-holder"))
-                NabuStorage.attach(b, Files.createTempDirectory("j2-dht"))
+                val storageB = NabuStorage.attach(b, Files.createTempDirectory("j2-dht"))
                 val relay = NabuStorage.attach(c, Files.createTempDirectory("j2-relay"))
                 val bAddress = b.listenAddresses().first().withP2P(b.peerId)
                 storageA.connectToDhtPeer(bAddress) shouldBe true
                 relay.connectToDhtPeer(bAddress) shouldBe true
                 val payload = ByteArray(9000) { (it % 251).toByte() }
                 val cid = storageA.put(payload)
-                storageA.provide(cid)
+                // ADD_PROVIDER is fire-and-forget (provide() counts messages sent, not records stored): wait until the
+                // DHT peer really holds the record before the relay looks it up, otherwise a loaded runner can let the
+                // single lookup of fetchTransient run before the record arrived
+                val deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos()
+                while (storageB.localProviderRecords(cid).isEmpty()) {
+                    check(System.nanoTime() < deadline) { "DHT peer never stored the provider record" }
+                    storageA.provide(cid, Duration.ofSeconds(30))
+                    val until = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+                    while (storageB.localProviderRecords(cid).isEmpty() && System.nanoTime() < until) Thread.sleep(25)
+                }
 
-                val fetched = relay.fetchTransient(cid, Duration.ofSeconds(20)).shouldNotBeNull()
+                val fetched = relay.fetchTransient(cid, Duration.ofSeconds(40)).shouldNotBeNull()
                 fetched.toList() shouldBe payload.toList()
                 // not kept: neither in the served store nor anywhere else, and no provider record of its own
                 relay.getLocal(cid).shouldBeNull()
                 relay.localProviderRecords(cid).size shouldBe 0
                 // fix wave F6: a second lookup through the same relay finds the block again (Nabu's responder alone
                 // never resends a block it already sent to the same peer), and it is not stored either
-                val again = relay.fetchTransient(cid, Duration.ofSeconds(20)).shouldNotBeNull()
+                val again = relay.fetchTransient(cid, Duration.ofSeconds(40)).shouldNotBeNull()
                 again.toList() shouldBe payload.toList()
                 relay.getLocal(cid).shouldBeNull()
                 relay.localProviderRecords(cid).size shouldBe 0

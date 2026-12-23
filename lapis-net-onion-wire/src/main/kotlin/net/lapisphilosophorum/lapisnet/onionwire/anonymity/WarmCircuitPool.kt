@@ -58,6 +58,9 @@ internal class WarmCircuitPool(
 
     fun size(): Int = synchronized(lock) { idle.count { !it.circuit.isClosed } }
 
+    /** `true` while a started build has not completed yet (test seam: lets a test wait for quiescence). */
+    internal fun buildInFlight(): Boolean = building.get()
+
     /** Builds started so far (tests, rate checks). */
     fun buildsStarted(): Long = synchronized(lock) { buildsStarted }
 

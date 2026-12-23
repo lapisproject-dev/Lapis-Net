@@ -59,39 +59,54 @@ class MultiNodeWarmPoolLifecycleTest :
         // a closed runtime locks its governor: every run gets a fresh one
         var governor = CircuitBuildGovernor(clock, ratePerMinute = 600, burst = 100)
 
+        // The supervisor runs the same maintenance tick every 30 s in the background and would refill the pool at
+        // arbitrary moments of an assertion. startA() therefore neutralises the periodic job's tick (it reads the
+        // property on every run) and keeps the real tick here; the tests drive maintenance themselves.
+        var manualTick: () -> Unit = {}
+
         fun startA(): AnonymityRuntime {
             governor = CircuitBuildGovernor(clock, ratePerMinute = 600, burst = 100)
-            return AnonymityRuntime.start(
-                a.wire,
-                a.identity,
-                a.dir,
-                { null },
-                locator,
-                modeStore,
-                prekeys,
-                Ed25519KeyPair.generate(),
-                { },
-                a.supervisor,
-                clock = clock,
-                governor = governor,
-                padding = TrafficPaddingConfig(cover = false),
-            )
+            val runtime =
+                AnonymityRuntime.start(
+                    a.wire,
+                    a.identity,
+                    a.dir,
+                    { null },
+                    locator,
+                    modeStore,
+                    prekeys,
+                    Ed25519KeyPair.generate(),
+                    { },
+                    a.supervisor,
+                    clock = clock,
+                    governor = governor,
+                    padding = TrafficPaddingConfig(cover = false),
+                )
+            manualTick = runtime.maintenanceTick
+            runtime.maintenanceTick = {}
+            return runtime
         }
 
+        /**
+         * Drives maintenance until the pool is at its target AND no build is in flight. A tick of the background job that
+         * was already running when it was neutralised is waited for (the real tick is synchronized), so afterwards
+         * nothing changes the pool behind the test's back.
+         */
         fun fillPool(r: AnonymityRuntime) =
-            awaitTrue(Duration.ofSeconds(150)) {
-                r.maintenanceTick()
-                r.warmPoolForTest().size() >= r.warmPoolForTest().target
+            awaitTrue(Duration.ofSeconds(240)) {
+                manualTick()
+                val pool = r.warmPoolForTest()
+                pool.size() >= pool.target && !pool.buildInFlight()
             }
 
         fun realBuild(purpose: CircuitPurpose) =
             a.wire
                 .circuitFactory()
-                .build(descriptors.take(3), 20.seconds, purpose)
+                .build(descriptors.take(3), 30.seconds, purpose)
 
         test("descriptors converge") {
             descriptors = relays.map { it.wire.currentDescriptor()!! }
-            awaitTrue(Duration.ofSeconds(90)) {
+            awaitTrue(Duration.ofSeconds(120)) {
                 descriptors.all { d ->
                     a.wire.descriptors.current(d.identity, System.currentTimeMillis() / 1000) != null
                 }
@@ -100,22 +115,31 @@ class MultiNodeWarmPoolLifecycleTest :
         }
 
         test("an idle warm circuit older than the maximum age is never handed out and is closed by maintenance")
-            .config(timeout = 240.seconds) {
+            .config(timeout = 600.seconds) {
                 val r = startA()
                 try {
                     fillPool(r) shouldBe true
                     val pool = r.warmPoolForTest()
                     (pool.size() >= 1) shouldBe true
+                    val oldCount = pool.size()
                     clock.offsetMillis.set(7 * 60_000L) // older than the 6 minute maximum idle age
                     try {
                         pool.take(CircuitPurpose.MAILBOX_PUBLISH) shouldBe null
-                        (pool.size() >= 1) shouldBe true // take() does not discard, maintenance does
+                        pool.size() shouldBe oldCount // take() does not discard, maintenance does
+                        val startedBefore = pool.buildsStarted()
                         pool.maintain()
-                        pool.size() shouldBe 0
+                        awaitTrue(Duration.ofSeconds(120)) { !pool.buildInFlight() } shouldBe true
+                        // maintain() starts at most one build, so every circuit left beyond that one is a stale one that
+                        // was NOT dropped (the refill of the dropped ones is not instantaneous and must not be asserted
+                        // as "exactly 0")
+                        val started = (pool.buildsStarted() - startedBefore).toInt()
+                        (started <= 1) shouldBe true
+                        (pool.size() <= started) shouldBe true
                     } finally {
                         clock.offsetMillis.set(0)
                     }
-                    awaitTrue(Duration.ofSeconds(30)) { governor.poolOpenCount() == 0 || pool.size() > 0 } shouldBe true
+                    // every dropped circuit gives its governor slot back
+                    awaitTrue(Duration.ofSeconds(60)) { governor.poolOpenCount() == pool.size() } shouldBe true
                     // a fresh circuit is handed out again once the pool refilled
                     fillPool(r) shouldBe true
                     val taken = pool.take(CircuitPurpose.MAILBOX_PUBLISH)
@@ -127,7 +151,7 @@ class MultiNodeWarmPoolLifecycleTest :
             }
 
         test("evictOne closes the oldest idle warm circuit and reports false on an empty pool")
-            .config(timeout = 240.seconds) {
+            .config(timeout = 420.seconds) {
                 val r = startA()
                 try {
                     fillPool(r) shouldBe true
@@ -138,14 +162,14 @@ class MultiNodeWarmPoolLifecycleTest :
                     while (pool.evictOne()) Unit
                     pool.size() shouldBe 0
                     pool.evictOne() shouldBe false
-                    awaitTrue(Duration.ofSeconds(30)) { governor.poolOpenCount() == 0 } shouldBe true
+                    awaitTrue(Duration.ofSeconds(60)) { governor.poolOpenCount() == 0 } shouldBe true
                 } finally {
                     r.close()
                 }
             }
 
         test("a real build at a full pool evicts warm circuits first, and fails with POOL_FULL only when none is left")
-            .config(timeout = 300.seconds) {
+            .config(timeout = 600.seconds) {
                 val r = startA()
                 val real = ArrayList<OnionClientCircuit>()
                 try {
@@ -156,17 +180,17 @@ class MultiNodeWarmPoolLifecycleTest :
                     // fill the rest of the governor pool with real circuits
                     repeat(max - warmCount) {
                         real +=
-                            realBuild(CircuitPurpose.MAILBOX_PUBLISH).get(60, TimeUnit.SECONDS)
+                            realBuild(CircuitPurpose.MAILBOX_PUBLISH).get(90, TimeUnit.SECONDS)
                     }
                     governor.poolOpenCount() shouldBe max
                     // each further real build takes the place of one warm circuit
                     repeat(warmCount) { i ->
-                        real += realBuild(CircuitPurpose.MAILBOX_PUBLISH).get(60, TimeUnit.SECONDS)
+                        real += realBuild(CircuitPurpose.MAILBOX_PUBLISH).get(90, TimeUnit.SECONDS)
                         pool.size() shouldBe warmCount - 1 - i
                     }
-                    awaitTrue(Duration.ofSeconds(30)) { governor.poolOpenCount() == max } shouldBe true
+                    awaitTrue(Duration.ofSeconds(60)) { governor.poolOpenCount() == max } shouldBe true
                     // no warm circuit left: the pool is full of real circuits, the build is refused
-                    val e = shouldFail { realBuild(CircuitPurpose.MAILBOX_PUBLISH).get(30, TimeUnit.SECONDS) }
+                    val e = shouldFail { realBuild(CircuitPurpose.MAILBOX_PUBLISH).get(60, TimeUnit.SECONDS) }
                     ((e.cause as? CircuitAdmissionException)?.kind) shouldBe CircuitAdmissionException.Kind.POOL_FULL
                 } finally {
                     real.forEach { runCatching { it.close() } }

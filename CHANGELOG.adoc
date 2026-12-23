@@ -3,3 +3,20 @@
 Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 == Unreleased
+
+=== Fixed
+
+* Test only, `NabuStorageLookupRelayTest`: `provide()` announces with fire-and-forget `ADD_PROVIDER` messages, so on a
+  loaded runner the relay's single provider lookup could run before the DHT peer stored the record. The test now waits
+  (bounded, with re-announcing) until the DHT peer holds the record and uses a 40 s fetch budget. Not reproduced locally
+  (0 failures in 25 runs alone and 15 under CPU load, before and after); the fix follows from reading the code.
+* Test only, `MultiNodeWarmPoolLifecycleTest`: the supervisor's background maintenance tick (every 30 s) refilled the
+  warm pool while the tests asserted exact pool sizes. The test now neutralises the periodic tick and drives maintenance
+  itself, waits for quiescence (no build in flight), asserts the stale-drop with an upper bound instead of an exact
+  zero, and uses larger time bounds. Not reproduced locally (0 of 8 under load before, 0 of 8 after).
+* Test only, `MultiNodeCallSignalsOverCircuitsTest`: the one-time-prekey collision check asserted a counter on one node
+  and at most two attempts, both timing-dependent. The test now asserts convergence of the DM session only (60 s per
+  attempt, up to six attempts) and merely logs a collision; the re-bootstrap after a rejection is covered
+  deterministically by `DmSessionManagerOtkCollisionTest`.
+* Production, visibility only: `WarmCircuitPool.buildInFlight()` (`internal`) so a test can wait for quiescence; no
+  behavioural change.
