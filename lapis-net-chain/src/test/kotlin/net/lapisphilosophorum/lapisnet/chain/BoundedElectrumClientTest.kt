@@ -33,19 +33,7 @@ private class FakeServer(
         }
     }
 
-    private fun serve(client: Socket) {
-        val reader = client.getInputStream().bufferedReader()
-        while (true) {
-            val line = reader.readLine() ?: return
-            val id = Regex("\"id\":(\\d+)").find(line)!!.groupValues[1].toInt()
-            val method = Regex("\"method\":\"([^\"]+)\"").find(line)!!.groupValues[1]
-            methods.add(method)
-            val answer =
-                if (method == "server.version") result(id, "[\"fake\",\"1.4\"]") else respond(id, method) ?: continue
-            client.getOutputStream().write((answer + "\n").toByteArray())
-            client.getOutputStream().flush()
-        }
-    }
+    private fun serve(client: Socket) = serveElectrumLines(client, methods, respond)
 
     override fun close() {
         socket.close()
@@ -56,7 +44,7 @@ private class FakeServer(
 private fun result(
     id: Int,
     json: String,
-) = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$json}"
+) = electrumResult(id, json)
 
 private fun client(
     vararg servers: ElectrumServerConfig,

@@ -29,7 +29,7 @@ object LiveElectrum {
     /** More than one second per server, whatever a caller does. */
     const val MIN_INTERVAL_MILLIS = 1_100L
 
-    /** `host:port` pairs, plaintext TCP only, at most [MAX_SERVERS]. */
+    /** Plain TCP servers, at most [MAX_SERVERS]; the TLS endpoints of the same operators are [DEFAULT_TLS_SERVERS]. */
     private val DEFAULT_SERVERS =
         listOf(
             LiveServer(
@@ -40,23 +40,29 @@ object LiveElectrum {
             LiveServer("Fulcrum 2.1.3 (electrum.bitaroo.net)", ElectrumServerConfig("electrum.bitaroo.net", 50001)),
         )
 
+    /** The same operators over TLS (system trust store, no pins); used by `LiveElectrumTlsSpec`. */
+    val DEFAULT_TLS_SERVERS =
+        listOf(
+            LiveServer(
+                "TLS electrum.blockstream.info",
+                ElectrumServerConfig.parse("ssl://electrum.blockstream.info:50002"),
+            ),
+            LiveServer("TLS bitcoin.lu.ke", ElectrumServerConfig.parse("ssl://bitcoin.lu.ke:50002")),
+            LiveServer("TLS electrum.bitaroo.net", ElectrumServerConfig.parse("ssl://electrum.bitaroo.net:50002")),
+        )
+
     const val MAX_SERVERS = 3
-    private val HOST = Regex("[A-Za-z0-9.-]{1,253}")
 
     /** The servers of this run: the defaults, or `-Plapis.live.electrum.servers=host:port,host:port` (strictly parsed). */
     fun servers(): List<LiveServer> = parseServers(System.getProperty("lapis.live.electrum.servers")) ?: DEFAULT_SERVERS
 
-    /** @throws IllegalArgumentException on anything but one to [MAX_SERVERS] well-formed `host:port` entries. */
+    /** @throws IllegalArgumentException on anything but one to [MAX_SERVERS] well-formed server entries (`ssl://` too). */
     fun parseServers(spec: String?): List<LiveServer>? {
         if (spec.isNullOrBlank()) return null
         val entries = spec.split(',').map { it.trim() }
         require(entries.size in 1..MAX_SERVERS) { "1..$MAX_SERVERS servers expected" }
         return entries.map { entry ->
-            val parts = entry.split(':')
-            require(parts.size == 2 && HOST.matches(parts[0])) { "malformed server entry" }
-            val port = parts[1].toIntOrNull()
-            require(port != null && port in 1..65_535) { "malformed server port" }
-            LiveServer(entry, ElectrumServerConfig(parts[0], port))
+            LiveServer(entry, ElectrumServerConfig.parse(entry))
         }
     }
 

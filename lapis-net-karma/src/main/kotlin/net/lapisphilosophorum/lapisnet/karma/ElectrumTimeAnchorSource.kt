@@ -165,7 +165,7 @@ class ElectrumTimeAnchorSource(
             socks: SocksProxyConfig?,
             maxHistoryEntriesScanned: Int,
         ): List<ElectrumRpc> {
-            val distinct = servers.distinctBy { it.host.lowercase() to it.port }
+            val distinct = servers.distinctBy { it.identityKey }
             val limits = ElectrumLimits(maxHistoryEntries = maxHistoryEntriesScanned)
             if (distinct.isEmpty()) return listOf(BoundedElectrumClient(emptyList(), socks, limits = limits))
             return distinct.map { BoundedElectrumClient(listOf(it), socks, limits = limits) }

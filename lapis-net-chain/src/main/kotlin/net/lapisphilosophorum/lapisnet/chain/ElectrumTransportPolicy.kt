@@ -17,4 +17,14 @@ object ElectrumTransportPolicy {
             anonymityActive && !allowClearnetInAnonymity -> ElectrumMode.BLOCKED_BY_ANONYMITY
             else -> ElectrumMode.CLEARNET
         }
+
+    /** `.onion` is reachable only through SOCKS; resolving it locally would leak it to the DNS resolver. */
+    fun requireNoOnionWithoutSocks(
+        servers: List<ElectrumServerConfig>,
+        socks: SocksProxyConfig?,
+    ) {
+        require(socks != null || servers.none { it.isOnion }) {
+            ".onion Electrum servers need a SOCKS proxy; resolving them locally would leak the name to DNS"
+        }
+    }
 }

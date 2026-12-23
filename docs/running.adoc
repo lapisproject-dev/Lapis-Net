@@ -42,13 +42,32 @@ No server is configured by default; on-chain LTR boosts then do not count, and K
 |===
 | Option | File key / environment | Meaning
 
-| `--electrum-servers=host:port,[ipv6]:port` | `electrumServers` / `LAPISNET_ELECTRUM_SERVERS` | At most 8 servers, plaintext TCP (no TLS). Private and loopback addresses are allowed.
-| `--electrum-socks-proxy=host:port` | `electrumSocksProxy` / `LAPISNET_ELECTRUM_SOCKS_PROXY` | Reach the servers through SOCKS; names are resolved by the proxy, `.onion` works.
+| `--electrum-servers=<list>` | `electrumServers` / `LAPISNET_ELECTRUM_SERVERS` | At most 8 servers, each `host:port` or `[ipv6]:port` (plain TCP, as before), `tcp://host:port`, `ssl://host:port` (TLS 1.3/1.2, JDK trust store and host name check) or `ssl://host:port/spki-sha256=<64 hex>` / `/cert-sha256=<64 hex>` (TLS pinned to the server's leaf certificate). An explicit port is required. Private and loopback addresses are allowed.
+| `--electrum-socks-proxy=host:port` | `electrumSocksProxy` / `LAPISNET_ELECTRUM_SOCKS_PROXY` | Reach the servers through a SOCKS5 proxy (`host:port` or `socks5://host:port`, no authentication); names are resolved by the proxy, `.onion` works. If the proxy fails, the connection fails: there is never a direct connection instead.
 | `--electrum-allow-clearnet-in-anonymity=true` | `electrumAllowClearnetInAnonymity` / `LAPISNET_ELECTRUM_ALLOW_CLEARNET_IN_ANONYMITY` | Allows a direct connection in anonymity mode. Default `false`; it shows your address to the server.
 |===
 
-A local electrs: `--electrum-servers=127.0.0.1:50001`. Through Tor:
-`--electrum-servers=<onion address>:50001 --electrum-socks-proxy=127.0.0.1:9050`.
+A local electrs: `--electrum-servers=127.0.0.1:50001`. A public server over TLS:
+`--electrum-servers=ssl://electrum.example.org:50002`. Through Tor, with TLS:
+`--electrum-servers=ssl://electrum.example.org:50002 --electrum-socks-proxy=127.0.0.1:9050`, or to an onion service
+(the Tor circuit already is end to end): `--electrum-servers=tcp://<56-character v3 onion address>.onion:50001
+--electrum-socks-proxy=127.0.0.1:9050`. A `.onion` server without a proxy is refused at start (a local lookup would
+leak the name to DNS).
+
+*Pinning a self-signed server.* Without a pin the certificate must chain to the JDK's trust store (`cacerts`, not the
+operating system's) and match the host name. Many Electrum servers use self-signed certificates; for them pin the
+leaf. With a pin only the pin decides: neither a CA chain nor the host name nor the validity dates are required. There
+is no switch that turns the check off and no trust on first use: get the pin yourself, over a channel you trust
+(ideally from a second network, or from the operator), for example
+
+----
+openssl s_client -connect electrum.example.org:50002 </dev/null 2>/dev/null | openssl x509 -pubkey -noout \
+  | openssl pkey -pubin -outform der | openssl dgst -sha256 -hex
+----
+
+and use the digest as `/spki-sha256=<hex>` (this survives a renewal with the same key; `/cert-sha256=` pins the
+certificate itself). One pin per server. `tcp://` to a clear-net host through a SOCKS proxy is allowed but logged as a
+warning: the exit node can read and alter the traffic (the proof-of-work checks limit what an alteration can achieve).
 
 == Live Electrum test suite (opt-in)
 
@@ -68,7 +87,7 @@ Without the switch the task is skipped (and a live spec started from an IDE repo
 | Option | Meaning
 
 | `-Plapis.live.electrum=true` | Switches the suite on (also `LAPIS_LIVE_ELECTRUM=true`).
-| `-Plapis.live.electrum.servers=host:port,host:port` | Other servers instead of the default three (electrum.blockstream.info, bitcoin.lu.ke, electrum.bitaroo.net, all port 50001). One to three entries, plaintext TCP, strictly parsed.
+| `-Plapis.live.electrum.servers=host:port,host:port` | Other servers instead of the default three (electrum.blockstream.info, bitcoin.lu.ke, electrum.bitaroo.net, all port 50001). One to three entries in the syntax of `--electrum-servers` (plain TCP or `ssl://`), strictly parsed. `LiveElectrumTlsSpec` additionally asks the same three operators over TLS (port 50002, JDK trust store, no pins; a server whose certificate is not trusted is reported as such, nothing is weakened). It has not been run yet.
 | `-Plapis.live.electrum.capture=true` | Writes every answer to `<module>/build/live-electrum/captured/`, the source of the offline fixtures.
 | `-Plapis.live.electrum.discover=true` | Also runs the vector search (`LiveVectorDiscoverySpec`, about 100 requests to one server) that finds the transactions in `LiveVectors.kt`; `-Plapis.live.electrum.discoverHeight=N` picks another block.
 |===
@@ -84,12 +103,12 @@ and reported as skipped (neither passed nor failed) when too few servers answer 
 needs at least two answers. Public servers are flaky: on 2026-12-22 one of the three timed out in some runs.
 
 Privacy: the servers see the IP address of this machine and the heights, txids and script hashes asked for, in clear
-text and coupled to that address, because the client has no TLS and the suite has no SOCKS option. All of it is *public data of fixed, unrelated third-party transactions*; never replace a vector by
+text (the main suite) and coupled to that address, because the suite has no SOCKS option. All of it is *public data of fixed, unrelated third-party transactions*; never replace a vector by
 your own address or key, and never run the suite from a connection you do not want to show to those three operators.
 
 What it can show: the checks of `lapis-net-chain` on real headers and proofs, the Karma anchor verifier on a real P2WPKH
 spend, and the on-chain verifier up to the rejecting branch. What it can not show: that a correct payment in this
-project's `LNV1` format is accepted (no such payment exists on mainnet), TLS, SOCKS/Tor, reorganisations, other servers.
+project's `LNV1` format is accepted (no such payment exists on mainnet), SOCKS/Tor, reorganisations, other servers; TLS only through `LiveElectrumTlsSpec`, which has not been run yet.
 The transactions in `LiveVectors.kt` are fixed mainnet data and stay valid; the only moving part is the tip. If a vector
 ever has to be renewed, run the vector search.
 

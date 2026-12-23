@@ -23,7 +23,7 @@ Back to the link:../README.adoc[README].
 | libp2p node bootstrap, peer identity derivation, mDNS discovery, GossipSub, the Genesis-bootstrap/QR-code connection flow, and relay-based NAT traversal over Circuit Relay v2 (V0.9.9: reservation client, opt-in relay server, `/p2p-circuit` transport with backpressure and admission limits). Since `v0.16.0` GossipSub runs with an interim workaround for the outbound-stream defect of jvm-libp2p 1.4.x (`GossipOutboundStreams`, until libp2p/jvm-libp2p#572 is released).
 
 | `lapis-net-chain`
-| Read-only Bitcoin chain access: a bounded Electrum client (TCP or SOCKS), block header, proof-of-work and merkle path checks. Used by Virtus and Karma.
+| Read-only Bitcoin chain access: a bounded Electrum client (TCP, TLS, SOCKS5), block header, proof-of-work and merkle path checks. Used by Virtus and Karma.
 
 | `lapis-net-virtus`
 | Virtus (the LTR micropayment economy): on-chain (OP_RETURN) and Lightning (BOLT-11) payment proofs, chain verification of the on-chain ones, 10%/24h decay, view-specific accumulation.

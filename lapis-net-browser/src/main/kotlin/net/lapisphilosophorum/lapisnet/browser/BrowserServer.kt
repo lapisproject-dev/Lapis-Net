@@ -15,6 +15,7 @@ import net.lapisphilosophorum.lapisnet.call.CallMediaEngine
 import net.lapisphilosophorum.lapisnet.call.CallMediaPolicy
 import net.lapisphilosophorum.lapisnet.call.WebRtcCallMediaEngine
 import net.lapisphilosophorum.lapisnet.chain.ElectrumMode
+import net.lapisphilosophorum.lapisnet.chain.ElectrumTransport
 import net.lapisphilosophorum.lapisnet.chain.ElectrumTransportPolicy
 import net.lapisphilosophorum.lapisnet.directory.AnonymousCapability
 import net.lapisphilosophorum.lapisnet.directory.AnonymousPeerRecordGossip
@@ -693,6 +694,18 @@ class BrowserServer private constructor(
                     logger.info {
                         "anonymity mode: no direct Electrum connection, on-chain LTR boosts are not checked " +
                             "(use --electrum-socks-proxy)"
+                    }
+                }
+                if (electrum.servers.isNotEmpty()) {
+                    val tls = electrum.servers.count { it.transport == ElectrumTransport.SSL }
+                    logger.info { "Electrum servers: $tls over TLS, ${electrum.servers.size - tls} over plain TCP" }
+                    if (electrum.socksProxy != null &&
+                        electrum.servers.any { it.transport == ElectrumTransport.TCP && !it.isOnion }
+                    ) {
+                        logger.warn {
+                            "plain TCP Electrum server(s) through SOCKS: the proxy exit can read and alter " +
+                                "the traffic (use ssl:// or a .onion address)"
+                        }
                     }
                 }
                 val chainVerifier =

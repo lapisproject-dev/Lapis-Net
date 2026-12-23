@@ -1029,7 +1029,7 @@ c4Model(name = "LtrChainVerification") {
         container(name = "BoundedElectrumClient") { technology = "lapis-net-chain" }
         container(name = "Verification state file") { technology = "local file" }
     }
-    relationship(source = node, target = server) { technology = "TCP or SOCKS" }
+    relationship(source = node, target = server) { technology = "TCP, TLS, SOCKS5" }
     containerDiagram(name = "Chain verification of on-chain LTR proofs") {
         system = node
     }
@@ -1112,15 +1112,39 @@ difficulty floor. That cost is paid once, not per forgery: the six headers are o
 and for being chained to each other, not against the real best chain (no checkpoint, no second server confirming the
 header hash). Six forged headers at the floor difficulty (about a quarter of the mainnet difficulty) can commit through
 their merkle root to very many fabricated transactions, so one effort can forge unlimited weight for every node that
-uses that server. Anybody on the way can act as that server, because there is no TLS. A record expires only when every
+uses that server. Anybody on the way can act as a plain-TCP (`tcp://`) server; over `ssl://` the certificate is checked (JDK trust store and host name, or an operator-set pin of the leaf), see "Electrum transport security" below. A record expires only when every
 configured server has said no (counted as distinct servers, not as consecutive answers). There is no server quorum for
 block headers yet; this is a known limit, to be closed by a header cross-check between two servers or a pinned
-checkpoint list. There is no TLS. The server, and anybody on the way in clear text, sees txids,
+checkpoint list. The server, and anybody on the way if the connection is plain TCP, sees txids,
 script hashes and heights. Every received record is checked, so this reveals the node's gossip stock, not what the
 user reads. In anonymity mode there is no contact without a SOCKS proxy or an explicit opt-in; the Karma time anchor
 follows the same setting. A reorganisation deeper than the checked headers is not noticed later.
 
-*Tested against real servers (opt-in):* On 2026-12-22 the opt-in live suite (`liveElectrumTest`, `running.adoc`) ran this code against three real public servers over plaintext TCP: electrum.blockstream.info (electrs-esplora 0.4.1), bitcoin.lu.ke (ElectrumX 1.20.0) and electrum.bitaroo.net (Fulcrum 2.1.3), at most one request per second and server, about 160 requests per run. Checked on real data: the checkpoint header (hash, `bits`, time, proof of work, the floor being exactly four times its target), merkle proofs of a real transaction with the coinbase depth rule, the txid of a SegWit transaction against the hash of its full serialization, the wording of "not found", real retarget windows at heights 945504 and 949536 (the `bits` change and the rule accepts them), the median-time-past rule at the checkpoint, a run of six headers at the real tip above the floor, and byte-identical answers from the three servers. The on-chain verifier was run on real transactions (an `OP_RETURN` transaction and a native P2WPKH spend): its whole inclusion path (history, merkle proof, six headers with proof of work above the floor, the coinbase depth check) succeeded and the record was settled with the real block time, then rejected as `WRONG_RECIPIENT`, because no mainnet transaction carries this project's `LNV1` commitment. *Not tested live:* `VERIFIED_ONCHAIN` (amount, recipient and binding of a correct payment), the 1 MiB line limit and the 1000-entry history limit against a really huge history (the suite deliberately never asks for one), TLS, SOCKS/Tor, reorganisations, timeouts of really slow servers, other server implementations or versions. The unit tests still use a fake server, synthetic transactions and an easy floor; a replay of recorded real answers (`MainnetFixturesTest`) puts real work and a real retarget into `check`. The live suite and its privacy cost are described in `running.adoc`.
+[[electrum-transport-security]]
+*Electrum transport security (unreleased).* `BoundedElectrumClient` speaks line-based JSON-RPC over plain TCP (`host:port`,
+`tcp://`) or TLS (`ssl://`), directly or through a SOCKS5 proxy; the framing, size and JSON-depth limits apply to the
+decrypted stream. TLS (`ElectrumTls`, only the JDK's `SSLContext`/`SSLSocket`, no new dependency): TLS 1.3 and 1.2 only,
+forward-secret AEAD suites only (TLS 1.3 suites, `TLS_ECDHE_*` with GCM or ChaCha20); SNI for DNS names; a fresh
+`SSLContext` per connection (no session resumption that could link servers or Tor circuits); the TCP connect, the SOCKS
+negotiation and the handshake share one deadline, and a watchdog closes the raw socket if a server drips the handshake.
+Without a pin the JDK trust store (`cacerts`, not the operating system's) and the host name check (including IP SANs)
+decide. With a pin (`/spki-sha256=<hex>` or `/cert-sha256=<hex>`, SHA-256, compared in constant time) *only* the pin decides: no CA chain,
+host name or validity date is required, so self-signed servers work. There is no switch that disables the check and no
+trust on first use. A handshake error is an error of that server (next server, or "none reachable"): there is no fallback to
+plain text, and no certificate content reaches an exception or a log (only the configured pin's fingerprint may). One pin per server;
+a rotation means editing the configuration. SOCKS (`Socks5Connector`, RFC 1928, "no authentication" only): host names
+(including `.onion`) go to the proxy unresolved, IP literals as addresses; a proxy that wants authentication, refuses, or
+answers malformed is an error of that server, never a direct connection (the JDK's own SOCKS support is not used because it
+may fall back to SOCKS4). A `.onion` server without a proxy is refused before any lookup (the old code would have resolved it
+locally and leaked it to DNS); the configuration refuses it at start. The quorum identity of a server stays `(host, port)`:
+`ssl://a:50002` and `tcp://a:50001` count as two servers although one operator may run both. Residual risks: plain TCP over
+a Tor exit can be read and altered by the exit (logged as a warning); the proxy host itself is resolved locally; Tor
+stream isolation (RFC 1929 credentials per server) is not used yet, so all servers may share one circuit. Tested offline
+against loopback servers with generated certificates and a real RFC 1928 relay: trusted and self-signed (pinned) certificates, wrong pin, host name mismatch, old protocol versions
+and garbage, hung and dripping handshakes, cancel during a handshake, TLS over SOCKS, SOCKS refusal and closed proxy with
+no direct connection. Not tested against real TLS servers or a real Tor.
+
+*Tested against real servers (opt-in):* On 2026-12-22 the opt-in live suite (`liveElectrumTest`, `running.adoc`) ran this code against three real public servers over plaintext TCP: electrum.blockstream.info (electrs-esplora 0.4.1), bitcoin.lu.ke (ElectrumX 1.20.0) and electrum.bitaroo.net (Fulcrum 2.1.3), at most one request per second and server, about 160 requests per run. Checked on real data: the checkpoint header (hash, `bits`, time, proof of work, the floor being exactly four times its target), merkle proofs of a real transaction with the coinbase depth rule, the txid of a SegWit transaction against the hash of its full serialization, the wording of "not found", real retarget windows at heights 945504 and 949536 (the `bits` change and the rule accepts them), the median-time-past rule at the checkpoint, a run of six headers at the real tip above the floor, and byte-identical answers from the three servers. The on-chain verifier was run on real transactions (an `OP_RETURN` transaction and a native P2WPKH spend): its whole inclusion path (history, merkle proof, six headers with proof of work above the floor, the coinbase depth check) succeeded and the record was settled with the real block time, then rejected as `WRONG_RECIPIENT`, because no mainnet transaction carries this project's `LNV1` commitment. *Not tested live:* `VERIFIED_ONCHAIN` (amount, recipient and binding of a correct payment), the 1 MiB line limit and the 1000-entry history limit against a really huge history (the suite deliberately never asks for one), TLS (a live spec exists, `LiveElectrumTlsSpec`, not run yet), SOCKS/Tor, reorganisations, timeouts of really slow servers, other server implementations or versions. The unit tests still use a fake server, synthetic transactions and an easy floor; a replay of recorded real answers (`MainnetFixturesTest`) puts real work and a real retarget into `check`. The live suite and its privacy cost are described in `running.adoc`.
 
 == Minimal-Browser MVP (V0.2.2)
 
@@ -1258,8 +1282,8 @@ time, via `KarmaAnchorCache` — never as part of judging someone else's vote.
 `ElectrumTimeAnchorSource`, which asks every configured server (one client per distinct `host:port`) and takes the
 lowest genesis height; the anchor tip is the lowest tip of all servers minus 5 blocks, so the claim never runs ahead of
 what another node's servers have seen. The check of somebody else's claim is a separate, background job (see
-"Karma anchor verification" below); gossip never waits for it. The Electrum transport is plaintext TCP unless a SOCKS
-proxy is used, a caveat of the same kind as for the on-chain LTR verifier.
+"Karma anchor verification" below); gossip never waits for it. The Electrum transport is TLS (`ssl://`) or plain TCP, optionally through a SOCKS5 proxy;
+see "Electrum transport security".
 
 **Bitcoin address derivation: P2WPKH only, a deliberate protocol-defined scope narrowing.** An
 identity's Bitcoin presence is looked up via `HASH160(compressed secp256k1 pubkey)` —

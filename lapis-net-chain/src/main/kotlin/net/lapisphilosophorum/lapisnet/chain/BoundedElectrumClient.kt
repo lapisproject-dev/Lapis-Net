@@ -15,9 +15,9 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.Socket
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 private val logger = KotlinLogging.logger {}
 
@@ -38,23 +38,45 @@ data class ElectrumLimits(
 )
 
 /**
- * The one network transport for Electrum: line-based JSON-RPC over plain TCP or SOCKS, one call at a time.
+ * The one network transport for Electrum: line-based JSON-RPC over plain TCP or TLS, directly or through SOCKS5,
+ * one call at a time.
  * The connection is opened on the first call (never by the constructor). Any I/O error, timeout or malformed
  * answer closes the connection, and the next call starts with the next server of [servers].
  *
- * With [socksProxy], host names are handed to the proxy unresolved: no local DNS query, and `.onion` works.
+ * With [socksProxy], host names are handed to the proxy unresolved: no local DNS query, and `.onion` works. Every
+ * SOCKS failure is an error of that server: there is never a direct connection instead. A `.onion` server without a
+ * proxy is refused before any name resolution. For `ssl://` servers see [ElectrumTls] (pin, host name check, no
+ * fallback to plain text).
  */
-class BoundedElectrumClient(
+class BoundedElectrumClient internal constructor(
     private val servers: List<ElectrumServerConfig>,
     private val socksProxy: SocksProxyConfig?,
-    private val connectTimeout: Duration = Duration.ofSeconds(10),
-    private val readTimeout: Duration = Duration.ofSeconds(15),
-    private val limits: ElectrumLimits = ElectrumLimits(),
+    private val connectTimeout: Duration,
+    private val readTimeout: Duration,
+    private val limits: ElectrumLimits,
+    private val tls: ElectrumTls,
 ) : ElectrumRpc {
+    constructor(
+        servers: List<ElectrumServerConfig>,
+        socksProxy: SocksProxyConfig?,
+        connectTimeout: Duration = Duration.ofSeconds(10),
+        readTimeout: Duration = Duration.ofSeconds(15),
+        limits: ElectrumLimits = ElectrumLimits(),
+    ) : this(servers, socksProxy, connectTimeout, readTimeout, limits, ElectrumTls())
+
     private class Connection(
-        val socket: Socket,
+        val raw: Socket,
     ) {
+        /** The socket the JSON lines go over: [raw], or the TLS socket layered on it. Replaced under `socketLock`. */
+        @Volatile
+        var socket: Socket = raw
         lateinit var input: InputStream
+
+        /** The raw socket first: closing a TLS socket from another thread can block on its close_notify. */
+        fun close() {
+            runCatching { raw.close() }
+            if (socket !== raw) runCatching { socket.close() }
+        }
     }
 
     private val socketLock = Any()
@@ -176,7 +198,7 @@ class BoundedElectrumClient(
             val current = connection ?: return
             connection = null
             advance()
-            runCatching { current.socket.close() }
+            current.close()
         }
     }
 
@@ -202,7 +224,7 @@ class BoundedElectrumClient(
     override fun close() {
         synchronized(socketLock) {
             closed = true
-            connection?.let { runCatching { it.socket.close() } }
+            connection?.close()
             connection = null
         }
     }
@@ -224,7 +246,7 @@ class BoundedElectrumClient(
         val deadline = System.nanoTime() + readTimeout.toNanos()
         try {
             val current = connected()
-            val response = exchange(current, method, params, deadline)
+            val response = withDeadlineWatchdog(current, deadline) { exchange(current, method, params, deadline) }
             val error = response["error"]
             if (error != null && error !is JsonNull) {
                 if (notFoundMeansTxNotFound && looksLikeNotFound(error)) {
@@ -259,7 +281,7 @@ class BoundedElectrumClient(
             val fresh =
                 synchronized(socketLock) {
                     if (closed) throw ElectrumRpcException("Electrum client is closed")
-                    Connection(newSocket()).also { connection = it }
+                    Connection(Socket()).also { connection = it }
                 }
             val server = servers[currentServerIndex]
             try {
@@ -277,39 +299,73 @@ class BoundedElectrumClient(
         throw ElectrumRpcException("none of the ${servers.size} configured Electrum server(s) is reachable")
     }
 
-    private fun newSocket(): Socket =
-        if (socksProxy == null) {
-            Socket()
-        } else {
-            Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(socksProxy.host, socksProxy.port)))
-        }
-
     private fun open(
         fresh: Connection,
         server: ElectrumServerConfig,
     ) {
-        val address =
-            if (socksProxy == null) {
-                InetSocketAddress(server.host, server.port)
-            } else {
-                InetSocketAddress.createUnresolved(server.host, server.port)
+        // TCP connect, SOCKS negotiation and TLS handshake share one deadline
+        val connectDeadline = System.nanoTime() + connectTimeout.toNanos()
+        if (socksProxy == null) {
+            // never resolve a .onion name locally: it would leak to the DNS resolver
+            if (server.isOnion) throw ElectrumRpcException(".onion Electrum server without a SOCKS proxy")
+            val remaining = (connectDeadline - System.nanoTime()) / 1_000_000
+            fresh.raw.connect(InetSocketAddress(server.host, server.port), remaining.toInt().coerceAtLeast(1))
+        } else {
+            Socks5Connector.connect(fresh.raw, socksProxy, server.host, server.port, connectDeadline)
+        }
+        if (server.transport == ElectrumTransport.SSL) {
+            val secured = tls.wrap(fresh.raw, server, connectDeadline)
+            synchronized(socketLock) {
+                // closed or cancelled while the handshake ran: dropConnection() closed only the raw socket
+                if (closed || connection !== fresh) {
+                    runCatching { secured.close() }
+                    throw IOException("connection was closed during the TLS handshake")
+                }
+                fresh.socket = secured
             }
-        fresh.socket.connect(address, connectTimeout.toMillis().toInt())
+        }
         fresh.input = BufferedInputStream(fresh.socket.getInputStream())
         val deadline = System.nanoTime() + readTimeout.toNanos()
         val version =
-            exchange(
-                fresh,
-                "server.version",
-                buildJsonArray {
-                    add(JsonPrimitive("lapis-net"))
-                    add(JsonPrimitive("1.4"))
-                },
-                deadline,
-            )
+            withDeadlineWatchdog(fresh, deadline) {
+                exchange(
+                    fresh,
+                    "server.version",
+                    buildJsonArray {
+                        add(JsonPrimitive("lapis-net"))
+                        add(JsonPrimitive("1.4"))
+                    },
+                    deadline,
+                )
+            }
         val error = version["error"]
         if (error != null && error !is JsonNull) {
             throw ElectrumRpcException("Electrum server refused the protocol version")
+        }
+    }
+
+    /**
+     * `soTimeout` alone does not bound a call over TLS: one `read()` loops over the socket reads of a whole record and
+     * each of them gets the full timeout, so a server dripping a record byte by byte would stall us. The watchdog
+     * closes the raw socket at the deadline.
+     */
+    private fun <T> withDeadlineWatchdog(
+        conn: Connection,
+        deadline: Long,
+        block: () -> T,
+    ): T {
+        val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+        if (remaining <= 0) throw java.net.SocketTimeoutException("Electrum call deadline exceeded")
+        val watchdog =
+            ElectrumTls.WATCHDOG.schedule(
+                { runCatching { conn.raw.close() } },
+                remaining,
+                TimeUnit.MILLISECONDS,
+            )
+        try {
+            return block()
+        } finally {
+            watchdog.cancel(false)
         }
     }
 

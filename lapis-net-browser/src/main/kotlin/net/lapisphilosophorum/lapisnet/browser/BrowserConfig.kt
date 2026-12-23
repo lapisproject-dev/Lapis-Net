@@ -1,6 +1,7 @@
 package net.lapisphilosophorum.lapisnet.browser
 
 import net.lapisphilosophorum.lapisnet.chain.ElectrumServerConfig
+import net.lapisphilosophorum.lapisnet.chain.ElectrumTransportPolicy
 import net.lapisphilosophorum.lapisnet.chain.SocksProxyConfig
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptancePolicy
 import net.lapisphilosophorum.lapisnet.mail.MailAcceptanceGate
@@ -73,7 +74,7 @@ data class MailAcceptanceSettings(
 /**
  * Electrum access for the on-chain proof check and the Karma time anchor. **No server by default.** Server
  * addresses come only from the operator, so private and loopback addresses (a local electrs) are deliberately
- * allowed. Plaintext TCP or SOCKS, no TLS.
+ * allowed. Plain TCP or TLS (`ssl://`, optionally pinned), directly or through a SOCKS5 proxy.
  */
 data class ElectrumSettings(
     val servers: List<ElectrumServerConfig> = emptyList(),
@@ -109,7 +110,6 @@ data class BrowserConfig(
         private const val KEY_ELECTRUM_CLEARNET = "electrum-allow-clearnet-in-anonymity"
         private val ELECTRUM_KEYS = setOf(KEY_ELECTRUM_SERVERS, KEY_ELECTRUM_SOCKS, KEY_ELECTRUM_CLEARNET)
         private const val MAX_ELECTRUM_SERVERS = 8
-        private const val MAX_HOST_LENGTH = 253
 
         private val ACCEPTANCE_KEYS =
             setOf(
@@ -193,10 +193,22 @@ data class BrowserConfig(
             val servers = raw[KEY_ELECTRUM_SERVERS]?.let { parseServers(it) } ?: emptyList()
             val socks =
                 raw[KEY_ELECTRUM_SOCKS]?.let {
-                    val proxy = parseHostPort(KEY_ELECTRUM_SOCKS, it.trim())
-                    SocksProxyConfig(proxy.host, proxy.port)
+                    try {
+                        SocksProxyConfig.parse(it)
+                    } catch (e: IllegalArgumentException) {
+                        throw InvalidWiringOptionException(
+                            "--$KEY_ELECTRUM_SOCKS must be host:port or socks5://host:port",
+                        )
+                    }
                 }
             val clearnet = raw[KEY_ELECTRUM_CLEARNET]?.let { parseBoolean(KEY_ELECTRUM_CLEARNET, it) } ?: false
+            try {
+                ElectrumTransportPolicy.requireNoOnionWithoutSocks(servers, socks)
+            } catch (e: IllegalArgumentException) {
+                throw InvalidWiringOptionException(
+                    "--$KEY_ELECTRUM_SERVERS has a .onion server but --$KEY_ELECTRUM_SOCKS is not set",
+                )
+            }
             return ElectrumSettings(servers, socks, clearnet)
         }
 
@@ -209,36 +221,20 @@ data class BrowserConfig(
                     "--$KEY_ELECTRUM_SERVERS takes at most $MAX_ELECTRUM_SERVERS entries",
                 )
             }
-            val servers = entries.map { parseHostPort(KEY_ELECTRUM_SERVERS, it) }
-            if (servers.map { it.host.lowercase() to it.port }.toSet().size != servers.size) {
+            val servers =
+                entries.map {
+                    try {
+                        ElectrumServerConfig.parse(it)
+                    } catch (e: IllegalArgumentException) {
+                        throw InvalidWiringOptionException(
+                            "--$KEY_ELECTRUM_SERVERS must be [tcp://|ssl://]host:port[/spki-sha256=<hex>]",
+                        )
+                    }
+                }
+            if (servers.map { it.identityKey }.toSet().size != servers.size) {
                 throw InvalidWiringOptionException("--$KEY_ELECTRUM_SERVERS has a duplicate entry")
             }
             return servers
-        }
-
-        /** `host:port` or `[ipv6]:port`. The message names the key only, never the value. */
-        private fun parseHostPort(
-            key: String,
-            entry: String,
-        ): ElectrumServerConfig {
-            fun invalid(): Nothing = throw InvalidWiringOptionException("--$key must be host:port or [ipv6]:port")
-            val colon = entry.lastIndexOf(':')
-            if (colon <= 0) invalid()
-            var host = entry.substring(0, colon)
-            val portText = entry.substring(colon + 1)
-            if (host.startsWith('[')) {
-                if (!host.endsWith(']')) invalid()
-                host = host.substring(1, host.length - 1)
-                if (':' !in host) invalid()
-            } else if (':' in host) {
-                invalid()
-            }
-            if (host.length !in 1..MAX_HOST_LENGTH) invalid()
-            if (host.any { it.isWhitespace() || it.isISOControl() || it in "[]/@" }) invalid()
-            if (portText.isEmpty() || portText.length > 5 || portText.any { it !in '0'..'9' }) invalid()
-            val port = portText.toInt()
-            if (port !in 1..65535) invalid()
-            return ElectrumServerConfig(host, port)
         }
 
         private fun resolveDmAcceptance(raw: Map<String, String>): DmAcceptanceSettings {
@@ -339,10 +335,13 @@ data class BrowserConfig(
             |  --mail-veritas-gate=true|false    [false]   file key mailAcceptance.veritasGate
             |  --mail-karma-min-score=<number>   [off]     file key mailAcceptance.karmaMinScore (finite, >= 0)
             |  --mail-min-deposit-msat=<integer> [1000000] file key mailAcceptance.minDepositMsat (>= 1; no effect yet)
-            |  --electrum-servers=<list>         [none]    file key electrumServers (host:port,[ipv6]:port; max 8)
-            |  --electrum-socks-proxy=<host:port> [off]    file key electrumSocksProxy
+            |  --electrum-servers=<list>         [none]    file key electrumServers (max 8; see below)
+            |  --electrum-socks-proxy=<host:port> [off]    file key electrumSocksProxy (SOCKS5)
             |  --electrum-allow-clearnet-in-anonymity=true|false [false] file key electrumAllowClearnetInAnonymity
-            |Electrum servers verify on-chain LTR boosts (plaintext TCP, no TLS) and serve the Karma time anchor.
+            |Electrum servers verify on-chain LTR boosts and serve the Karma time anchor. Entry syntax:
+            |host:port or tcp://host:port (plain TCP), ssl://host:port (TLS, JDK trust store and host name check),
+            |ssl://host:port/spki-sha256=<64 hex> or /cert-sha256=<64 hex> (TLS pinned to the leaf, for self-signed
+            |servers; the pin alone decides). A .onion server needs --electrum-socks-proxy.
             |Without a server, on-chain boosts do not count. Examples: a local electrs
             |--electrum-servers=127.0.0.1:50001, or through Tor --electrum-socks-proxy=127.0.0.1:9050.
             |With a mail gate on, mail from a sender who passes none of them is discarded; the sender is not told.

@@ -915,7 +915,7 @@ class KarmaAnchorVerifier internal constructor(
             allowClearnetInAnonymity: Boolean,
             stateFile: Path?,
         ): KarmaAnchorVerifier {
-            val distinct = servers.distinctBy { it.host.lowercase() to it.port }
+            val distinct = servers.distinctBy { it.identityKey }
             val mode = ElectrumTransportPolicy.resolveMode(distinct, socks, anonymityActive, allowClearnetInAnonymity)
             val usable = mode == ElectrumMode.CLEARNET || mode == ElectrumMode.SOCKS
             val clients: List<ElectrumRpc> =
