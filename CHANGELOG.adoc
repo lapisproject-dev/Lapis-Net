@@ -4,6 +4,18 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 == Unreleased
 
+=== Security
+
+* On-chain LTR gossip intake: the node-wide budget (3 per minute, burst 20) is now split into an open share (2 per
+  minute, burst 14) and a reserved share (1 per minute, burst 6) that only records signed by a payer with positive
+  verified Karma at this node can use, at most 0.25 per minute (burst 4) per such payer, so one identity with standing cannot keep the reserve empty after its burst and at least four are needed; a new or unknown identity has no
+  Karma and never draws from it. Attackers without standing, with any number of connections or fresh keys, can no
+  longer keep such records out. Not covered: Karma above 0 is a low bar, so several identities with standing can still drain the reserve together; a genuine record from a payer without Karma is still ignored while the
+  open share is empty; without checkable Karma (no Electrum, anonymity mode) nobody has standing and the effective open
+  intake is 2 per minute. Docs: the per-peer bucket is keyed by the GossipSub publisher, not the forwarding peer. Bucket
+  keys stay in memory and are never logged; refusals are counted per class only. New: `OnChainIntakeStanding`,
+  `LtrGossip.bindIntakeStanding`, `LtrIntakeStanding`; tests `OnChainReservedIntakeFloodTest`, `LtrIntakeStandingTest`.
+
 === Fixed
 
 * Test only, `NabuStorageLookupRelayTest`: `provide()` announces with fire-and-forget `ADD_PROVIDER` messages, so on a

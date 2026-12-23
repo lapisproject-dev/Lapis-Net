@@ -1076,11 +1076,25 @@ Creating an on-chain record costs nothing until its payment is checked, so a pee
 verifier's queue with free records and keep real ones waiting. Three limits work together:
 
 . *Gossip intake* (`OnChainIntakeLimiter`, in `LtrGossip.onGossipMessage` after the duplicate check): a record that is
-  neither Lightning, nor verified, nor known to be finally negative needs a token from two buckets, 3 per minute for the
-  node (burst 20) and 1 per minute for the forwarding peer (burst 4, at most 1024 peers, least recently used dropped).
-  Both buckets must have a token, and none is charged otherwise. A refused record is ignored: not stored, not indexed,
-  not forwarded; the peer is not punished. The bucket keys exist in memory only and are never logged; only the number
-  of refusals is counted.
+  neither Lightning, nor verified, nor known to be finally negative needs a token. The node-wide budget stays 3 per
+  minute (burst 20) and is split in two shares:
+  an *open* share of 2 per minute (burst 14) that every arrival may use, and a *reserved* share of 1 per minute
+  (burst 6) that only a record whose *signing payer* (`LtrRecord.payer`) is in good standing at this node may use, at
+  most 0.25 per minute (one per four minutes, burst 4) per such payer, so that after its burst one payer takes at most
+  every fourth refill of the reserve and at least four payers are needed to keep it empty. Good standing means a finite, strictly positive verified Karma for that
+  identity (`LtrIntakeStanding`, built on `PostKarmaScoreLookup`: only votes with a verified chain anchor count,
+  weighted over this node's Veritas paths), so a new or unknown identity has none and fresh identities do not help.
+  Every arrival is also limited per publisher key, 1 per minute (burst 4, at most 1024 keys, least recently used
+  dropped). That key is the `from` field of the signed GossipSub message, that is the publisher, not the mesh
+  neighbour that forwarded it (the validator does not see the neighbour), and a fresh publisher key costs nothing:
+  this bucket limits one key, not an attacker. An arrival is admitted from the open share if it has a token there;
+  otherwise the standing of its payer is looked up (outside the limiter's lock, only then) and a payer in good
+  standing may take a token from the reserved share. Per-payer buckets exist only for payers in good standing, so
+  fresh identities cannot flush them. Nothing is charged for a refusal. A refused record is ignored: not stored, not
+  indexed, not forwarded; the peer is not punished. The bucket keys exist in memory only and are never logged; the
+  refusals are counted per class (publisher, open, reserved) only. Until the node has bound its standing source nobody
+  has standing; without checkable Karma (no Electrum, anonymity mode, fewer than two servers, no Veritas grants)
+  nobody has it either, the reserved share stays unused and the effective intake is 2 per minute.
 . *Index quota* (`LtrRecordIndex`): at most 8000 of the 64000 places hold unproven on-chain records. The oldest unproven
   record makes room for a new one; a proven or Lightning record is never evicted for an unproven newcomer. The same
   holds in `OnChainProofVerifier` (verified results are kept apart from the other results) and in the state file (over
@@ -1093,17 +1107,28 @@ The bound, with `U` = 8000 unproven places, `S` = 1024 places of the sweep share
 calls at one per second): fewer than `U + S` records stand before a real one, the sweep share is reached every `3c`, so
 `W <= (U + S) * 3c + sweep interval`, about 38 hours at the very worst. An unproven record lives at least
 `(U - burst) / intake rate`, about 44 hours, so it is still in the index when its turn comes. The bound needs
-`intake rate * 3c * (1 + S / U) < 1`, here about 0.85. `OnChainSpamFloodTest` checks it on a simulated clock with the
+`intake rate * 3c * (1 + S / U) < 1`, here about 0.85; the split does not change the total of 3 per minute, so the
+product is unchanged. Under an attack by identities without standing only the open 2 per minute are admitted, so the
+index fills more slowly and the lifetime is longer, never shorter; `(U - burst) / rate` with burst 20 stays the
+conservative figure. `OnChainSpamFloodTest` checks it on a simulated clock with the
 real classes: a real record that arrives before a flood, into a saturated index, by gossip or only through the sweep,
 against a single attacking peer and against ten, with the sizes scaled down by the same ratio. In those runs it was
 verified within the first minute; the typical case is minutes, the 38 hours is a proven upper bound only under the
-conditions below.
+conditions below. `OnChainReservedIntakeFloodTest` does the same for the reserved share, with three and with ten
+attackers that use a fresh publisher key and a fresh identity for every arrival, also with an attacker that holds a
+good identity itself, and when standing is lost in the middle of an attack.
 
 Conditions and remaining risks: the servers must answer within the rate limit (a slow server stretches `c` up to the job
-timeout of 45 s); records added by `announce()` or restore do not pass the intake; with at least three attacking
-connections the node-wide bucket is empty most of the time and a real record that arrives then is ignored here and not
-forwarded (resending it later works, GossipSub's own seen cache does not); admitted unproven records still use the
-persistence quota (64000) and manifest for good. Never measured against a real Electrum server.
+timeout of 45 s); records added by `announce()` or restore do not pass the intake; attackers without standing can take only the open share, however many connections,
+publisher keys or fresh identities they use, so a record of a payer in good standing still gets in through the
+reserved share (at least 1 per minute, burst 6, if its publisher key and its payer have a token). Not guaranteed: a
+genuine record of a payer *without* standing is still ignored here, and not forwarded, while the open share is empty
+(resending it later works, GossipSub's own seen cache does not); at least four different identities with standing, or
+compromised ones, can together empty the reserved share (one payer alone takes its burst of 4 once and then at most
+every fourth refill, but each of them only needs a verified Karma above 0, a low bar); the
+standing lags by up to about two minutes (60 s Karma cache plus 60 s trust graph refresh); an old record that was
+pushed out by the quota can be replayed by anyone and then takes a reserved token again, bounded by the per-payer
+bucket; admitted unproven records still use the persistence quota (64000) and manifest for good. Never measured against a real Electrum server.
 
 === Trust in the server, and privacy
 

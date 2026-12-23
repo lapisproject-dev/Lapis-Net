@@ -50,6 +50,7 @@ import net.lapisphilosophorum.lapisnet.dmonion.attachment.OnionAttachmentServer
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.Ed25519KeyPair
 import net.lapisphilosophorum.lapisnet.identity.PassphraseProvider
+import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.identity.resolveKeystorePassphrase
 import net.lapisphilosophorum.lapisnet.karma.BitcoinTimeAnchorSource
 import net.lapisphilosophorum.lapisnet.karma.ElectrumTimeAnchorSource
@@ -104,6 +105,7 @@ import net.lapisphilosophorum.lapisnet.storage.EncryptedFileIpnsHighWaterStore
 import net.lapisphilosophorum.lapisnet.storage.IPNS_HIGH_WATER_FILE
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
+import net.lapisphilosophorum.lapisnet.trust.TrustGraph
 import net.lapisphilosophorum.lapisnet.trust.VERITAS_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
 import net.lapisphilosophorum.lapisnet.virtus.LTR_CHAIN_VERIFICATION_FILE
@@ -358,6 +360,9 @@ class BrowserServer private constructor(
     internal fun identityForTesting() = identity
 
     internal fun veritasForTesting() = veritas
+
+    /** Test seam: whether the intake standing bound at start-up holds [payer] in good standing. */
+    internal fun intakeStandingForTesting(payer: Secp256k1PublicKey): Boolean = virtus.intakeStandingOfForTesting(payer)
 
     /** Test seam only - exposes the underlying [LapisNode] so tests can read its [LapisNode.peerId]/
      * [LapisNode.listenAddresses] to build a direct-dial multiaddr (e.g. for
@@ -810,6 +815,20 @@ class BrowserServer private constructor(
                         null
                     }
                 cleanupOnFailure += { runCatching { acceptedContactsStore?.close() } }
+                val karmaLookupFactory: (TrustGraph) -> KarmaScoreLookup = { graph ->
+                    karmaLookupOverride
+                        ?: PostKarmaScoreLookup(
+                            posts,
+                            karma,
+                            graph,
+                            identity.secp256k1KeyPair.publicKey,
+                            karmaStatus,
+                        )
+                }
+                // Reserved share of the on-chain LTR gossip intake: only payers with positive verified Karma at this
+                // node may use it. Bound here because it needs the Karma and post gossip, which come after the LTR
+                // gossip subscribes; until now nobody has standing (fail closed).
+                virtus.bindIntakeStanding(LtrIntakeStanding(veritas, karmaLookupFactory))
                 // The ONE acceptance instance: handed to MailboxGossip (offline pre-check, gossip AND DHT path)
                 // and to DmSessionManager (post-decrypt classification, also what makes calls "blocked").
                 val acceptance =
@@ -818,16 +837,7 @@ class BrowserServer private constructor(
                         mailSettings = config.mailAcceptance,
                         localIdentity = identity.secp256k1KeyPair.publicKey,
                         veritas = veritas,
-                        karmaLookupFactory = { graph ->
-                            karmaLookupOverride
-                                ?: PostKarmaScoreLookup(
-                                    posts,
-                                    karma,
-                                    graph,
-                                    identity.secp256k1KeyPair.publicKey,
-                                    karmaStatus,
-                                )
-                        },
+                        karmaLookupFactory = karmaLookupFactory,
                         acceptedContacts = dmAcceptedContacts,
                     )
                 val acceptanceChecks = acceptance.buildChecks()

@@ -84,7 +84,27 @@ class LtrGossip private constructor(
     private val manifest: BlockDigestManifest?,
     /** Decides which records carry weight; see [LtrProofStatusProvider.WITHOUT_VERIFIER]. */
     val statusProvider: LtrProofStatusProvider,
+    private val intake: OnChainIntakeLimiter? = null,
 ) {
+    /**
+     * Binds the source that decides which on-chain record payers are in good standing at this node, which entitles
+     * their records to the reserved share of the gossip intake budget (see [OnChainIntakeLimiter]). Until it is
+     * called nobody has standing. Idempotent; the last binding wins.
+     */
+    fun bindIntakeStanding(standing: OnChainIntakeStanding) {
+        intake?.standing = standing
+    }
+
+    /**
+     * Test seam (public because the wiring is tested from another module): whether the currently bound intake
+     * standing source holds [payer] in good standing; `false` without a limiter or while nothing is bound.
+     */
+    fun intakeStandingOfForTesting(payer: Secp256k1PublicKey): Boolean =
+        runCatching { intake?.standing?.hasGoodStanding(payer) }.getOrNull() ?: false
+
+    /** Test seam: the intake refusal counters per class, or `null` without a limiter. */
+    internal fun intakeRefusalsForTesting(): IntakeRefusals? = intake?.refusals()
+
     /**
      * Persists, indexes, then publishes an already-locally-verified (self-signed) [record].
      * Returns `true` iff [record] was accepted; `false` iff it was declined BEFORE any
@@ -293,14 +313,15 @@ class LtrGossip private constructor(
                 pubsub.subscribe(LTR_RECORD_GOSSIP_TOPIC) { bytes, from ->
                     onGossipMessage(bytes, from, storage, index, manifest, intake, statusProvider)
                 }
-            return LtrGossip(pubsub, storage, index, subscription, manifest, statusProvider)
+            return LtrGossip(pubsub, storage, index, subscription, manifest, statusProvider, intake)
         }
 
         /**
          * Decides whether a gossip arrival may enter at all. Lightning records are never throttled (their proof was
          * verified on receipt), a record whose payment is already proven passes without a token, one with a known
          * final negative result is dropped without cost, and everything else must win a token from [intake]
-         * (`null` means no limit). A status provider that throws counts as "not verified".
+         * (`null` means no limit): from the open share, or, for a record whose payer is in good standing, from the
+         * reserved share ([IntakeDecision.ADMITTED_RESERVED]). A status provider that throws counts as "not verified".
          */
         internal fun intakeDecision(
             record: LtrRecord,
@@ -313,8 +334,15 @@ class LtrGossip private constructor(
             if (status?.check == ProofCheck.VERIFIED) return IntakeDecision.BYPASS_VERIFIED
             if (status != null && status.reason in FINAL_REASONS) return IntakeDecision.KNOWN_FINAL
             if (intake == null) return IntakeDecision.ADMITTED
-            if (intake.tryAdmit(from)) return IntakeDecision.ADMITTED
-            logger.debug { "on-chain LTR intake over budget (refused=${intake.refusedCount()})" }
+            when (intake.tryAdmit(from, record.payer)) {
+                IntakeAdmission.ADMITTED_OPEN -> return IntakeDecision.ADMITTED
+                IntakeAdmission.ADMITTED_RESERVED -> return IntakeDecision.ADMITTED_RESERVED
+                else -> Unit
+            }
+            logger.debug {
+                val r = intake.refusals()
+                "on-chain LTR intake over budget (refused open=${r.open}, reserved=${r.reserved}, peer=${r.peer})"
+            }
             return IntakeDecision.OVER_BUDGET
         }
 
@@ -418,7 +446,7 @@ class LtrGossip private constructor(
             }
             // An on-chain record whose payment nobody has proven costs its creator nothing, so only a trickle of
             // them is admitted (see OnChainIntakeLimiter). Ignore, not Invalid: the record is well formed, and the
-            // forwarding peer must not be punished for relaying it.
+            // peer that relayed it must not be punished.
             when (intakeDecision(record, from, intake, statusProvider)) {
                 IntakeDecision.KNOWN_FINAL, IntakeDecision.OVER_BUDGET -> return ValidationResult.Ignore
                 else -> Unit
@@ -466,4 +494,11 @@ class LtrGossip private constructor(
 }
 
 /** What [LtrGossip.intakeDecision] decided for one gossip arrival. */
-internal enum class IntakeDecision { NOT_ONCHAIN, BYPASS_VERIFIED, KNOWN_FINAL, ADMITTED, OVER_BUDGET }
+internal enum class IntakeDecision {
+    NOT_ONCHAIN,
+    BYPASS_VERIFIED,
+    KNOWN_FINAL,
+    ADMITTED,
+    ADMITTED_RESERVED,
+    OVER_BUDGET,
+}

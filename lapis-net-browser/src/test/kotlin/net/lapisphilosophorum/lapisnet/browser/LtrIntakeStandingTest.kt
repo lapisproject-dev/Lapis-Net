@@ -1,0 +1,92 @@
+package net.lapisphilosophorum.lapisnet.browser
+
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
+import net.lapisphilosophorum.lapisnet.policy.KarmaScoreLookup
+import net.lapisphilosophorum.lapisnet.trust.TrustGraph
+
+private fun key() = Secp256k1KeyPair.generate().publicKey
+
+class LtrIntakeStandingTest :
+    FunSpec({
+        fun standing(
+            score: (Int) -> Double,
+            version: () -> Long = { 1L },
+            now: () -> Long = { 0L },
+            factoryCalls: MutableList<TrustGraph>? = null,
+        ) = LtrIntakeStanding(
+            grantsVersion = version,
+            currentGrants = { emptyList() },
+            lookupFactory = { graph ->
+                factoryCalls?.add(graph)
+                KarmaScoreLookup { _ -> score(factoryCalls?.size ?: 0) }
+            },
+            clock = now,
+        )
+
+        test("a new identity with no Karma has no standing") {
+            standing({ 0.0 }).hasGoodStanding(key()) shouldBe false
+        }
+
+        test("positive Karma is standing; zero, negative, NaN and infinity are not") {
+            standing({ 0.5 }).hasGoodStanding(key()) shouldBe true
+            standing({ Double.MIN_VALUE }).hasGoodStanding(key()) shouldBe true
+            standing({ 0.0 }).hasGoodStanding(key()) shouldBe false
+            standing({ -3.0 }).hasGoodStanding(key()) shouldBe false
+            standing({ Double.NaN }).hasGoodStanding(key()) shouldBe false
+            standing({ Double.POSITIVE_INFINITY }).hasGoodStanding(key()) shouldBe false
+            standing({ Double.NEGATIVE_INFINITY }).hasGoodStanding(key()) shouldBe false
+        }
+
+        test("a lookup that throws means no standing") {
+            val s =
+                LtrIntakeStanding(
+                    grantsVersion = { 1L },
+                    currentGrants = { emptyList() },
+                    lookupFactory = { KarmaScoreLookup { error("boom") } },
+                )
+            s.hasGoodStanding(key()) shouldBe false
+        }
+
+        test("a failing graph source means no standing and is not retried within the interval") {
+            var now = 0L
+            var calls = 0
+            val s =
+                LtrIntakeStanding(
+                    grantsVersion = { 1L },
+                    currentGrants = {
+                        calls++
+                        error("no grants")
+                    },
+                    lookupFactory = { KarmaScoreLookup { 1.0 } },
+                    clock = { now },
+                )
+            repeat(20) { s.hasGoodStanding(key()) shouldBe false }
+            calls shouldBe 1
+            now += 60_000_000_000L
+            s.hasGoodStanding(key()) shouldBe false
+            calls shouldBe 2
+        }
+
+        test("the trust graph is rebuilt only when the grants changed, and at most once per interval") {
+            var now = 0L
+            var version = 1L
+            val built = mutableListOf<TrustGraph>()
+            val s = standing({ 1.0 }, version = { version }, now = { now }, factoryCalls = built)
+            s.hasGoodStanding(key()) shouldBe true
+            built.size shouldBe 1
+            // the grants change, but the interval has not passed: no rebuild
+            version = 2L
+            repeat(10) { s.hasGoodStanding(key()) shouldBe true }
+            built.size shouldBe 1
+            // interval passed: rebuilt once, however many arrivals follow
+            now += 60_000_000_000L
+            repeat(10) { s.hasGoodStanding(key()) shouldBe true }
+            built.size shouldBe 2
+            // interval passed again, grants unchanged: the lookup (and its cache) is kept
+            now += 60_000_000_000L
+            repeat(10) { s.hasGoodStanding(key()) shouldBe true }
+            built.size shouldBe 2
+        }
+    })

@@ -18,6 +18,7 @@ import io.kotest.matchers.shouldBe
 import io.libp2p.core.pubsub.ValidationResult
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
+import net.lapisphilosophorum.lapisnet.networking.GossipPubSub
 import net.lapisphilosophorum.lapisnet.networking.LapisNode
 import net.lapisphilosophorum.lapisnet.networking.deriveLibp2pPeerId
 import net.lapisphilosophorum.lapisnet.storage.BlockDigestManifest
@@ -600,7 +601,7 @@ class LtrGossipOnGossipMessageTest :
                 val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-ongossip-intake-ln"))
                 val from = DualKeyIdentity.generate().deriveLibp2pPeerId()
                 val index = LtrRecordIndex()
-                val intake = OnChainIntakeLimiter(perPeerBurst = 1, globalBurst = 1) { 0L }
+                val intake = OnChainIntakeLimiter(perPeerBurst = 1, openBurst = 1) { 0L }
                 // the budget is used up by one on-chain record
                 val onChain =
                     LtrRecord.create(
@@ -634,12 +635,144 @@ class LtrGossipOnGossipMessageTest :
             }
         }
 
+        test("a payer in good standing gets in through the reserve when the open share is used up") {
+            val identity = DualKeyIdentity.generate()
+            val node = LapisNode.create(identity)
+            node.start(bootstrapPeers = emptyList())
+            try {
+                val storage = NabuStorage.attach(node, Files.createTempDirectory("ltr-ongossip-reserve"))
+                val viewId = Secp256k1KeyPair.generate().publicKey
+                val index = LtrRecordIndex()
+                val intake = OnChainIntakeLimiter(openBurst = 1) { 0L }
+                val good = Secp256k1KeyPair.generate()
+                intake.standing = OnChainIntakeStanding { it == good.publicKey }
+
+                fun from() = DualKeyIdentity.generate().deriveLibp2pPeerId()
+
+                val unknown1 =
+                    LtrRecord.create(
+                        Secp256k1KeyPair.generate(),
+                        testCid(1),
+                        viewId,
+                        1000,
+                        proof = testProof(1),
+                    )
+                val unknown2 =
+                    LtrRecord.create(
+                        Secp256k1KeyPair.generate(),
+                        testCid(2),
+                        viewId,
+                        1000,
+                        proof = testProof(2),
+                    )
+                val goodRecord = LtrRecord.create(good, testCid(3), viewId, 1000, proof = testProof(3))
+
+                // the single open token goes to the first unknown payer
+                LtrGossip.onGossipMessage(
+                    LtrRecordCodec.encode(unknown1),
+                    from(),
+                    storage,
+                    index,
+                    null,
+                    intake,
+                ) shouldBe
+                    ValidationResult.Valid
+                // an unknown payer is now refused: ignored, nothing stored or indexed
+                LtrGossip.onGossipMessage(
+                    LtrRecordCodec.encode(unknown2),
+                    from(),
+                    storage,
+                    index,
+                    null,
+                    intake,
+                ) shouldBe
+                    ValidationResult.Ignore
+                index.isTrackedByContentId(unknown2) shouldBe false
+                // the payer in good standing still gets in
+                LtrGossip.onGossipMessage(
+                    LtrRecordCodec.encode(goodRecord),
+                    from(),
+                    storage,
+                    index,
+                    null,
+                    intake,
+                ) shouldBe
+                    ValidationResult.Valid
+                index.isTrackedByContentId(goodRecord) shouldBe true
+                intake.refusals() shouldBe IntakeRefusals(peer = 0, open = 1, reserved = 0)
+            } finally {
+                node.stop()
+            }
+        }
+
+        test("intakeDecision: reserved admission is reported, and standing lost means over budget again") {
+            val from = DualKeyIdentity.generate().deriveLibp2pPeerId()
+            val payer = Secp256k1KeyPair.generate()
+            val viewId = Secp256k1KeyPair.generate().publicKey
+            val intake = OnChainIntakeLimiter(openBurst = 1) { 0L }
+            var good = true
+            intake.standing = OnChainIntakeStanding { good }
+            val pending = LtrProofStatusProvider { ProofStatus(ProofCheckReason.PENDING) }
+
+            fun record(n: Byte) = LtrRecord.create(payer, testCid(n), viewId, 1000, proof = testProof(n))
+
+            LtrGossip.intakeDecision(
+                record(1),
+                DualKeyIdentity.generate().deriveLibp2pPeerId(),
+                intake,
+                pending,
+            ) shouldBe
+                IntakeDecision.ADMITTED
+            LtrGossip.intakeDecision(record(2), from, intake, pending) shouldBe IntakeDecision.ADMITTED_RESERVED
+            good = false
+            LtrGossip.intakeDecision(record(3), from, intake, pending) shouldBe IntakeDecision.OVER_BUDGET
+        }
+
+        test("bindIntakeStanding switches an attached gossip from nobody to a real standing source") {
+            val identity = DualKeyIdentity.generate()
+            val node = LapisNode.create(identity)
+            node.start(bootstrapPeers = emptyList())
+            try {
+                val dir = Files.createTempDirectory("ltr-bind-standing")
+                val storage = NabuStorage.attach(node, dir)
+                val pubsub = GossipPubSub.attach(node)
+                val intake = OnChainIntakeLimiter(openBurst = 1) { 0L }
+                val gossip =
+                    LtrGossip.attach(
+                        pubsub,
+                        storage,
+                        null,
+                        LtrRecordIndex.MAX_PERSISTED_RECORDS,
+                        LtrRecordIndex(),
+                        intake = intake,
+                    )
+                try {
+                    val payer = Secp256k1KeyPair.generate().publicKey
+                    val from = DualKeyIdentity.generate().deriveLibp2pPeerId()
+                    // the single open token is used by someone else, then nobody has standing yet
+                    intake.tryAdmit(
+                        DualKeyIdentity.generate().deriveLibp2pPeerId(),
+                        Secp256k1KeyPair.generate().publicKey,
+                    ) shouldBe
+                        IntakeAdmission.ADMITTED_OPEN
+                    intake.tryAdmit(from, payer) shouldBe IntakeAdmission.REFUSED_OPEN
+                    gossip.bindIntakeStanding { it == payer }
+                    intake.tryAdmit(from, payer) shouldBe IntakeAdmission.ADMITTED_RESERVED
+                    gossip.intakeRefusalsForTesting() shouldBe IntakeRefusals(peer = 0, open = 1, reserved = 0)
+                } finally {
+                    gossip.stop()
+                }
+            } finally {
+                node.stop()
+            }
+        }
+
         test("intakeDecision: verified records bypass the budget, known final results cost nothing") {
             val from = DualKeyIdentity.generate().deriveLibp2pPeerId()
             val payer = Secp256k1KeyPair.generate()
             val viewId = Secp256k1KeyPair.generate().publicKey
             val record = LtrRecord.create(payer, testCid(1), viewId, 1000, proof = testProof(1))
-            val intake = OnChainIntakeLimiter(globalBurst = 1, perPeerBurst = 1) { 0L }
+            val intake = OnChainIntakeLimiter(openBurst = 1, perPeerBurst = 1) { 0L }
 
             fun provider(reason: ProofCheckReason) = LtrProofStatusProvider { ProofStatus(reason) }
 
