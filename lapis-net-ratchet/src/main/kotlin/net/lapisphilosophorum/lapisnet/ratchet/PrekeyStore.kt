@@ -1,6 +1,7 @@
 package net.lapisphilosophorum.lapisnet.ratchet
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.identity.EncryptionKeyBinding
 import net.lapisphilosophorum.lapisnet.identity.IdentityRepository
@@ -733,7 +734,7 @@ class PrekeyStore private constructor(
             passphraseProvider: PassphraseProvider = PassphraseProvider { null },
             random: SecureRandom = SecureRandom(),
         ): PrekeyStore {
-            Files.createDirectories(baseDirectory)
+            OwnerOnlyFiles.createDirectories(baseDirectory)
             if ("posix" in baseDirectory.fileSystem.supportedFileAttributeViews()) {
                 Files.setPosixFilePermissions(baseDirectory, DIRECTORY_PERMISSIONS)
             }

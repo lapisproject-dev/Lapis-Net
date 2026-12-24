@@ -6,6 +6,38 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 === Security
 
+* Local API access control: every `/api` route (identity, timeline, posts, votes, trust, mail, direct messages, peers,
+  connect, LTR, node status) now needs the per-start token in the header `X-Lapis-Token`; only the static UI shell is
+  public. Before, only `/api/call` had a token and a local process (`curl`) could read decrypted DMs and mail and send
+  as the node. The token is the existing `CallSessionToken` (compared in constant time, `MessageDigest.isEqual`), a
+  header and not a cookie (a cookie would be sent to every server on 127.0.0.1), handed over in the URL fragment
+  (`http://127.0.0.1:P/#t=<hex>`, printed with `println` only), stored per tab by the new `auth.js` and removed from the
+  address bar. A state-changing request also passes the `Origin`/`Sec-Fetch-Site` check (`Origin` is not mandatory).
+  Paths are compared raw against an exact allow-list, so `/%61pi/...` and `//api/...` are refused. Security headers on
+  every response, refusals included: `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, a CSP; `/api` and refusals are
+  `no-store`. Attachments (mail and DM) are always `application/octet-stream` + `attachment` + a sandbox CSP, so a
+  hostile `text/html` or SVG attachment is never rendered same-origin (the MIME stays in the JSON metadata). *Breaking:*
+  the UI needs the link from the console, `curl` scripts need `X-Lapis-Token`, attachments are downloaded and never
+  shown inline, the QR image and attachment links are fetched with the token. *Not covered:* malware as the same OS
+  user (reads files, the console, the browser profile, memory); the token URL is on stdout, which a service manager
+  (journald, a container log) may keep; no rate limit for wrong tokens (256 bits); the CSP is proven only by header
+  tests and static inspection of the pages (HtmlUnit enforces no CSP), not in a real Chrome or Firefox unless checked
+  manually. New: `ApiAccessGuard` (`installApiAccessGuard`, `installSecurityHeaders`, `respondAttachmentBytes`),
+  `static/auth.js`, `BrowserServer.uiUrl`, required `BrowserApiDependencies.apiToken`; tests `ApiAccessGuardTest`,
+  `ApiOriginCheckTest`, `SecurityHeadersTest`, `ConstantTimeTokenEqualsTest`, `StaticAssetsCspCompatTest`,
+  `AuthFragmentUiTest`. Existing route tests now obtain the token (header or fragment); no assertion was removed. The
+  exact-CSP assertion of the call page now expects the full CSP and the attachment Content-Type is octet-stream.
+* Data directory permissions: `~/.lapisnet`, `browser-storage`, `blocks` and the shard directories were created with the
+  umask (typically `0775`, files `0664`); only some leaves were `0700`. Every directory is now created `0700` including
+  parents (`OwnerOnlyFiles.createDirectories`), and `BrowserServer.start` and `HeadlessNode.start` pull an existing tree
+  down to `0700`/`0600` (group/other bits only; symlinks never followed; idempotent; at most 2,000,000 entries; failures
+  counted, not thrown). The Lapis home root is tightened non-recursively and never when `LAPISNET_HOME` is the account
+  home. Logs carry counters, never paths. No format change, no migration. *Not covered:* the same OS user and root; files
+  that third-party libraries create at run time with the umask are fixed only at the next start; Windows (non-POSIX) is
+  skipped; the `dm-sessions` file names still contain the full peer public key (`<66 hex>.lndm`), so the DM contact list
+  is visible to whoever can list that directory, now only the same OS user - an HMAC-based rename was judged too risky
+  (rename migration, no downgrade) and is not done. New: `OwnerOnlyFiles`; tests `OwnerOnlyFilesTest`,
+  `BrowserServerDataDirPermissionsTest`, `HeadlessNodeDataDirPermissionsTest`, `FileIdentityRepositoryTest`.
 * Blockstore at rest: both blockstores of a node (served and unserved) are now AES-256-GCM-encrypted on disk
   (`EncryptedFileBlockstore`; key = HKDF of the identity key per store; AAD binds store kind, own public key and the
   CID's multihash; owner marker `blocks-owner.bin`). Mail bodies and envelopes, attachment and DM blobs (and the

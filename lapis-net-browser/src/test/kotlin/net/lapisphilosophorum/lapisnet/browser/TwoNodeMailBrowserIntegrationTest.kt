@@ -3,8 +3,6 @@ package net.lapisphilosophorum.lapisnet.browser
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -96,7 +94,7 @@ class TwoNodeMailBrowserIntegrationTest :
                     dataDirectory = Files.createTempDirectory("browser-mail-demo-b"),
                     karmaAnchorSource = MailDemoNoAnchorSource,
                 )
-            val httpClient = HttpClient(CIO)
+            val httpClient = apiHttpClient(serverA, serverB)
 
             try {
                 val bListenAddress = serverB.nodeForTesting.listenAddresses().first()
@@ -211,7 +209,7 @@ class TwoNodeMailBrowserIntegrationTest :
                     karmaAnchorSource = MailDemoNoAnchorSource,
                     config = BrowserConfig(mailAcceptance = MailAcceptanceSettings(veritasGate = true)),
                 )
-            val httpClient = HttpClient(CIO)
+            val httpClient = apiHttpClient(serverA, serverB)
             try {
                 val bAddr =
                     serverB.nodeForTesting

@@ -122,6 +122,7 @@ private class DmTestHarness(
 
         deps =
             BrowserApiDependencies(
+                TEST_API_TOKEN,
                 identity,
                 node,
                 storage,
@@ -137,10 +138,13 @@ private class DmTestHarness(
             )
     }
 
-    fun putEncryptedAttachment(bytes: ByteArray): DmAttachmentRef {
+    fun putEncryptedAttachment(
+        bytes: ByteArray,
+        mime: String = "text/plain",
+    ): DmAttachmentRef {
         val encrypted = DmAttachmentCipher.encrypt(bytes, SecureRandom())
         val cid = storage.put(EncryptedDmAttachmentBlobCodec.encode(encrypted.blob))
-        return DmAttachmentRef(cid, "note.txt", "text/plain", bytes.size.toLong(), encrypted.key)
+        return DmAttachmentRef(cid, "note.txt", mime, bytes.size.toLong(), encrypted.key)
     }
 
     /** A recipient whose prekey bundle this node knows; it is offline, so a send is queued. */
@@ -216,7 +220,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     for (path in listOf("/%61pi/dm", "/%61pi/identity", "/%61pi/mail", "/")) {
-                        val response = client.get(path) { header(HttpHeaders.Host, "evil.example:7878") }
+                        val response = apiClient.get(path) { header(HttpHeaders.Host, "evil.example:7878") }
                         response.status.value shouldBe 421
                     }
                 }
@@ -232,7 +236,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     for (path in listOf("/api/dm", "/api/dm/${hexOf(peer)}", "/api/dm/attachment/${hexOf(peer)}/x")) {
-                        val response = client.get(path) { header(HttpHeaders.Host, "evil.example:7878") }
+                        val response = apiClient.get(path) { header(HttpHeaders.Host, "evil.example:7878") }
                         response.status.value shouldBe 421
                     }
                 }
@@ -258,7 +262,7 @@ class DmApiRoutingTest :
 
                 testApplication {
                     application { installBrowserApi(harness.deps) }
-                    val response = client.get("/api/dm")
+                    val response = apiClient.get("/api/dm")
                     response.status shouldBe HttpStatusCode.OK
                     val conversations = json.decodeFromString<List<DmConversationSummary>>(response.bodyAsText())
                     conversations.size shouldBe 1
@@ -291,7 +295,7 @@ class DmApiRoutingTest :
 
                 testApplication {
                     application { installBrowserApi(harness.deps) }
-                    val response = client.get("/api/dm/${hexOf(peer)}")
+                    val response = apiClient.get("/api/dm/${hexOf(peer)}")
                     response.status shouldBe HttpStatusCode.OK
                     val history = json.decodeFromString<List<DmMessageResponse>>(response.bodyAsText())
                     history.size shouldBe 2
@@ -313,7 +317,7 @@ class DmApiRoutingTest :
             try {
                 testApplication {
                     application { installBrowserApi(harness.deps) }
-                    val response = client.get("/api/dm/not-hex")
+                    val response = apiClient.get("/api/dm/not-hex")
                     response.status shouldBe HttpStatusCode.BadRequest
                 }
             } finally {
@@ -332,7 +336,7 @@ class DmApiRoutingTest :
                     // it carries no information itself, so this route is not a CSRF-exploitable
                     // "no body" POST like a plain cross-origin <form> could otherwise reach.
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}/accept") {
+                        apiClient.post("/api/dm/${hexOf(peer)}/accept") {
                             contentType(ContentType.Application.Json)
                             setBody("{}")
                         }
@@ -358,11 +362,36 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.get("/api/dm/attachment/${hexOf(peer)}/${attachment.cid}") {
+                        apiClient.get("/api/dm/attachment/${hexOf(peer)}/${attachment.cid}") {
                             header("Sec-Fetch-Site", "same-origin")
                         }
                     response.status shouldBe HttpStatusCode.OK
                     response.bodyAsText() shouldBe "secret bytes"
+                }
+            } finally {
+                harness.stop()
+            }
+        }
+
+        test("GET /api/dm/attachment never echoes a hostile sender MIME type: octet-stream, attachment, sandbox CSP") {
+            val harness = DmTestHarness()
+            val peer = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+            try {
+                val html = "<html><script>alert(1)</script></html>"
+                val attachment = harness.putEncryptedAttachment(html.toByteArray(), mime = "text/html")
+                harness.dmStore.recordOutbound(peer, DmContent("hostile", listOf(attachment)), DmDeliveryState.SENT)
+                testApplication {
+                    application { installBrowserApi(harness.deps) }
+                    val response =
+                        apiClient.get("/api/dm/attachment/${hexOf(peer)}/${attachment.cid}") {
+                            header("Sec-Fetch-Site", "same-origin")
+                        }
+                    response.status shouldBe HttpStatusCode.OK
+                    response.headers[HttpHeaders.ContentType] shouldBe "application/octet-stream"
+                    response.headers[HttpHeaders.ContentDisposition]!!.startsWith("attachment") shouldBe true
+                    response.headers["X-Content-Type-Options"] shouldBe "nosniff"
+                    response.headers.getAll("Content-Security-Policy")!!.any { it.contains("sandbox") } shouldBe true
+                    response.bodyAsText() shouldBe html
                 }
             } finally {
                 harness.stop()
@@ -376,7 +405,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewDmRequest(body = "hi")))
                         }
@@ -402,7 +431,7 @@ class DmApiRoutingTest :
             try {
                 testApplication {
                     application { installBrowserApi(harness.deps) }
-                    val response = client.post("/api/dm/${hexOf(peer)}/accept")
+                    val response = apiClient.post("/api/dm/${hexOf(peer)}/accept")
                     response.status shouldNotBe HttpStatusCode.OK
                 }
                 harness.dmAcceptedContacts.isAccepted(peer) shouldBe false
@@ -418,7 +447,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             val oversizedBody = "x".repeat(DmContentCodec.MAX_DM_BODY_BYTES + 1)
                             setBody(json.encodeToString(NewDmRequest(body = oversizedBody)))
@@ -442,7 +471,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewDmRequest(body = "hi", attachments = tooMany)))
                         }
@@ -461,7 +490,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -494,7 +523,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -527,7 +556,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -562,7 +591,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -606,7 +635,7 @@ class DmApiRoutingTest :
                             ),
                         )
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -646,6 +675,7 @@ class DmApiRoutingTest :
             val sentFolder = SentFolder()
             val deps =
                 BrowserApiDependencies(
+                    TEST_API_TOKEN,
                     identity,
                     node,
                     storage,
@@ -661,7 +691,7 @@ class DmApiRoutingTest :
             try {
                 testApplication {
                     application { installBrowserApi(deps) }
-                    val response = client.get("/api/dm")
+                    val response = apiClient.get("/api/dm")
                     response.status shouldBe HttpStatusCode.NotFound
                 }
             } finally {
@@ -686,7 +716,11 @@ class DmApiRoutingTest :
                 h.inbound(source, 1_000, listOf(original))
                 testApplication {
                     application { installBrowserApi(h.deps) }
-                    val response = client.forward(target, forwardBody(source, 1_000, listOf(original.cid.toString())))
+                    val response =
+                        apiClient.forward(
+                            target,
+                            forwardBody(source, 1_000, listOf(original.cid.toString())),
+                        )
                     response.status shouldBe HttpStatusCode.OK
                     val parsed = json.decodeFromString<DmForwardResponse>(response.bodyAsText())
                     parsed.attachments shouldBe 1
@@ -695,7 +729,7 @@ class DmApiRoutingTest :
                     val fresh = sent.content.attachments.single()
                     (fresh.cid == original.cid) shouldBe false
                     fresh.encryptionKey.contentEquals(original.encryptionKey) shouldBe false
-                    client
+                    apiClient
                         .get(
                             "/api/dm/attachment/${hexOf(target)}/${fresh.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
@@ -722,25 +756,26 @@ class DmApiRoutingTest :
                 val valid = forwardBody(source, 1_000, listOf(cid))
                 testApplication {
                     application { installBrowserApi(h.deps) }
-                    client
+                    apiClient
                         .forward(
                             target,
                             valid,
                         ) { header(HttpHeaders.Origin, "https://attacker.example") }
                         .status shouldBe
                         HttpStatusCode.Forbidden
-                    client.forward(target, valid) { header("Sec-Fetch-Site", "cross-site") }.status shouldBe
+                    apiClient.forward(target, valid) { header("Sec-Fetch-Site", "cross-site") }.status shouldBe
                         HttpStatusCode.Forbidden
-                    client.forward(target, valid) { header(HttpHeaders.Host, "evil.example") }.status.value shouldBe 421
+                    apiClient.forward(target, valid) { header(HttpHeaders.Host, "evil.example") }.status.value shouldBe
+                        421
                     // not JSON: never accepted
                     val form =
-                        client.post("/api/dm/${hexOf(target)}/forward") {
+                        apiClient.post("/api/dm/${hexOf(target)}/forward") {
                             contentType(ContentType.Text.Plain)
                             setBody(valid)
                         }
                     form.status shouldBe HttpStatusCode.BadRequest
                     for (extra in listOf("key", "name")) {
-                        client.forward(target, valid.dropLast(1) + ",\"$extra\":\"x\"}").status shouldBe
+                        apiClient.forward(target, valid.dropLast(1) + ",\"$extra\":\"x\"}").status shouldBe
                             HttpStatusCode.BadRequest
                     }
 
@@ -749,7 +784,7 @@ class DmApiRoutingTest :
                         status: HttpStatusCode,
                         code: String,
                     ) {
-                        val response = client.forward(target, body)
+                        val response = apiClient.forward(target, body)
                         response.status shouldBe status
                         response.bodyAsText() shouldBe """{"error":"$code"}"""
                     }
@@ -773,18 +808,26 @@ class DmApiRoutingTest :
                         HttpStatusCode.PayloadTooLarge,
                         "too-many-attachments",
                     )
-                    client.forward(target, forwardBody(source, 1_000, listOf(cid, cid))).status shouldBe
+                    apiClient.forward(target, forwardBody(source, 1_000, listOf(cid, cid))).status shouldBe
                         HttpStatusCode.BadRequest
-                    client.forward(target, forwardBody(source, 1_000, listOf(cid), "x".repeat(40_000))).status shouldBe
+                    apiClient
+                        .forward(
+                            target,
+                            forwardBody(source, 1_000, listOf(cid), "x".repeat(40_000)),
+                        ).status shouldBe
                         HttpStatusCode.BadRequest
                     h.dmStore.historyFor(target).size shouldBe 0
 
                     // "Accept" lifts the quarantine although the entry keeps its flag
                     h.dmAcceptedContacts.accept(source)
                     // ... and the history no longer reports it, so the page offers "Forward" again
-                    val history = client.get("/api/dm/${hexOf(source)}").bodyAsText()
+                    val history = apiClient.get("/api/dm/${hexOf(source)}").bodyAsText()
                     json.decodeFromString<List<DmMessageResponse>>(history).none { it.quarantined } shouldBe true
-                    client.forward(target, forwardBody(source, 3_000, listOf(foreign.cid.toString()))).status shouldBe
+                    apiClient
+                        .forward(
+                            target,
+                            forwardBody(source, 3_000, listOf(foreign.cid.toString())),
+                        ).status shouldBe
                         HttpStatusCode.OK
                 }
             } finally {
@@ -802,7 +845,7 @@ class DmApiRoutingTest :
                 h.inbound(source, 1_000, listOf(ref))
                 testApplication {
                     application { installBrowserApi(h.deps) }
-                    val response = client.forward(unknown, forwardBody(source, 1_000, listOf(ref.cid.toString())))
+                    val response = apiClient.forward(unknown, forwardBody(source, 1_000, listOf(ref.cid.toString())))
                     response.status shouldBe HttpStatusCode.BadGateway
                     response.bodyAsText() shouldBe """{"error":"dm-send-failed"}"""
                 }
@@ -825,17 +868,17 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
 
-                    suspend fun history() = client.get("/api/dm/${hexOf(peer)}").bodyAsText()
+                    suspend fun history() = apiClient.get("/api/dm/${hexOf(peer)}").bodyAsText()
 
                     suspend fun conversations() =
-                        json.decodeFromString<List<DmConversationSummary>>(client.get("/api/dm").bodyAsText())
+                        json.decodeFromString<List<DmConversationSummary>>(apiClient.get("/api/dm").bodyAsText())
 
                     val before = history()
                     json.decodeFromString<List<DmMessageResponse>>(before).none { it.quarantined } shouldBe true
                     conversations().single().accepted shouldBe true
 
                     val first =
-                        client.post("/api/dm/${hexOf(peer)}/remove") {
+                        apiClient.post("/api/dm/${hexOf(peer)}/remove") {
                             contentType(ContentType.Application.Json)
                             setBody("{}")
                         }
@@ -852,11 +895,11 @@ class DmApiRoutingTest :
                     after.map { it.body } shouldBe
                         json.decodeFromString<List<DmMessageResponse>>(before).map { it.body }
                     after.count { it.quarantined } shouldBe 1
-                    client.forward(target, forwardBody(peer, 2_000, listOf(ref.cid.toString()))).status shouldBe
+                    apiClient.forward(target, forwardBody(peer, 2_000, listOf(ref.cid.toString()))).status shouldBe
                         HttpStatusCode.Conflict
 
                     val second =
-                        client.post("/api/dm/${hexOf(peer)}/remove") {
+                        apiClient.post("/api/dm/${hexOf(peer)}/remove") {
                             contentType(ContentType.Application.Json)
                             setBody("{}")
                         }
@@ -864,7 +907,7 @@ class DmApiRoutingTest :
                     json.decodeFromString<DmRemoveResponse>(second.bodyAsText()).removed shouldBe false
 
                     // Accepting again restores everything.
-                    client
+                    apiClient
                         .post("/api/dm/${hexOf(peer)}/accept") {
                             contentType(ContentType.Application.Json)
                             setBody("{}")
@@ -884,7 +927,7 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val response =
-                        client.post("/api/dm/${hexOf(peer)}/remove") {
+                        apiClient.post("/api/dm/${hexOf(peer)}/remove") {
                             contentType(ContentType.Application.Json)
                             setBody("{}")
                         }
@@ -906,23 +949,23 @@ class DmApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val path = "/api/dm/${hexOf(peer)}/remove"
-                    client
+                    apiClient
                         .post("/api/dm/not-hex/remove") {
                             contentType(ContentType.Application.Json)
                             setBody("{}")
                         }.status shouldBe HttpStatusCode.BadRequest
-                    client
+                    apiClient
                         .post(path) {
                             contentType(ContentType.Text.Plain)
                             setBody("{}")
                         }.status shouldNotBe HttpStatusCode.OK
-                    client
+                    apiClient
                         .post(path) {
                             contentType(ContentType.Application.FormUrlEncoded)
                             setBody("a=b")
                         }.status shouldNotBe HttpStatusCode.OK
-                    client.post(path).status shouldNotBe HttpStatusCode.OK
-                    client
+                    apiClient.post(path).status shouldNotBe HttpStatusCode.OK
+                    apiClient
                         .post(path) {
                             contentType(ContentType.Application.Json)
                             setBody("")
@@ -937,7 +980,7 @@ class DmApiRoutingTest :
                         )
                     for (guard in guards) {
                         val response =
-                            client.post(path) {
+                            apiClient.post(path) {
                                 contentType(ContentType.Application.Json)
                                 setBody("{}")
                                 guard()

@@ -76,6 +76,7 @@ private class RecordsHarness(
         sentFolder = SentFolder()
         deps =
             BrowserApiDependencies(
+                TEST_API_TOKEN,
                 identity,
                 node,
                 storage,
@@ -126,7 +127,7 @@ class LtrRecordsEndpointTest :
                     application { installBrowserApi(harness.deps) }
 
                     val posted =
-                        client.post("/api/posts") {
+                        apiClient.post("/api/posts") {
                             contentType(ContentType.Application.Json)
                             setBody("""{"text":"a post"}""")
                         }
@@ -138,7 +139,10 @@ class LtrRecordsEndpointTest :
                             .cid
                     harness.virtus.announce(onChain(harness.identity.secp256k1KeyPair, cid, 1))
 
-                    val response = client.get("/api/ltr/records?cid=$cid") { header("Sec-Fetch-Site", "same-origin") }
+                    val response =
+                        apiClient.get(
+                            "/api/ltr/records?cid=$cid",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     response.status shouldBe HttpStatusCode.OK
                     val text = response.bodyAsText()
                     text shouldNotContain "01".repeat(32)
@@ -158,7 +162,7 @@ class LtrRecordsEndpointTest :
                         .toDouble() shouldBe 0.0
 
                     val timeline =
-                        json.parseToJsonElement(client.get("/api/timeline").bodyAsText()).toString()
+                        json.parseToJsonElement(apiClient.get("/api/timeline").bodyAsText()).toString()
                     val entry =
                         Regex("\\{[^{}]*\"ltrRecordCount\"[^{}]*}").find(timeline)!!.value
                     val fields = json.parseToJsonElement(entry).jsonObject
@@ -183,15 +187,18 @@ class LtrRecordsEndpointTest :
                     val cid = testCid(5)
                     repeat(205) { harness.virtus.announce(onChain(harness.identity.secp256k1KeyPair, cid, it)) }
 
-                    val response = client.get("/api/ltr/records?cid=$cid") { header("Sec-Fetch-Site", "same-origin") }
+                    val response =
+                        apiClient.get(
+                            "/api/ltr/records?cid=$cid",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
                     json.parseToJsonElement(response.bodyAsText()).jsonArray.size shouldBe 200
-                    client
+                    apiClient
                         .get(
                             "/api/ltr/records?cid=nonsense",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                         .status shouldBe
                         HttpStatusCode.BadRequest
-                    client.get("/api/ltr/records") { header("Sec-Fetch-Site", "same-origin") }.status shouldBe
+                    apiClient.get("/api/ltr/records") { header("Sec-Fetch-Site", "same-origin") }.status shouldBe
                         HttpStatusCode.BadRequest
                 }
             } finally {

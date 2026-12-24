@@ -1,6 +1,7 @@
 package net.lapisphilosophorum.lapisnet.browser
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import net.lapisphilosophorum.lapisnet.identity.FileIdentityRepository
 import net.lapisphilosophorum.lapisnet.identity.PassphraseProvider
 import net.lapisphilosophorum.lapisnet.identity.defaultIdentityDirectory
@@ -9,7 +10,6 @@ import net.lapisphilosophorum.lapisnet.networking.BootstrapConfig
 import net.lapisphilosophorum.lapisnet.networking.config.InvalidWiringOptionException
 import net.lapisphilosophorum.lapisnet.networking.config.NodeWiringOptions
 import java.io.PrintStream
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import kotlin.system.exitProcess
@@ -82,6 +82,26 @@ internal fun runBrowserMain(
     return 0
 }
 
+/**
+ * Pulls the Lapis home root (`~/.lapisnet` or `$LAPISNET_HOME`) down to owner-only - NOT recursive (the data directory is
+ * tightened by [BrowserServer.start]). Refused when [home] is the user's own home directory (`LAPISNET_HOME=$HOME`
+ * would otherwise change the permissions of the whole account home). Returns whether it ran.
+ */
+internal fun hardenHomeRoot(
+    home: Path,
+    userHome: Path,
+): Boolean {
+    val sameAsUserHome =
+        try {
+            home.toRealPath() == userHome.toRealPath()
+        } catch (e: java.io.IOException) {
+            true
+        }
+    if (sameAsUserHome) return false
+    OwnerOnlyFiles.tighten(home, recursive = false)
+    return true
+}
+
 private fun runBrowserServer(config: BrowserConfig) {
     logger.info { "Starting Lapis Net Browser (V0.9.15 wiring)" }
 
@@ -94,7 +114,8 @@ private fun runBrowserServer(config: BrowserConfig) {
     val identity = repository.loadDefault() ?: repository.generateAndSave()
 
     val dataDirectory = defaultBrowserDataDirectory()
-    Files.createDirectories(dataDirectory)
+    OwnerOnlyFiles.createDirectories(dataDirectory)
+    dataDirectory.parent?.let { hardenHomeRoot(it, Path.of(System.getProperty("user.home"))) }
 
     val bootstrapPeers = BootstrapConfig.resolve()
     val listenAddress = BootstrapConfig.resolveListenAddress()
@@ -118,7 +139,11 @@ private fun runBrowserServer(config: BrowserConfig) {
         )
 
     println("Lapis Net Browser is running.")
-    println("Open http://127.0.0.1:${server.boundPort} in your browser.")
+    // Console only, deliberately NOT logger.info: the fragment carries the API token, which authorizes the whole local
+    // API, and a log appender (journald, a file) could persist it for the whole process lifetime.
+    println("Open ${server.uiUrl} in your browser.")
+    println("  (same device only - the link contains a one-time-per-start secret that unlocks the local API)")
+    logger.info { "API access token issued" }
     if (server.callsAvailable) {
         // Console only, deliberately NOT logger.info: the fragment carries the call session token and
         // a log appender could persist it to disk for the whole process lifetime.

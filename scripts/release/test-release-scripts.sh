@@ -300,6 +300,7 @@ FAKE="$T/fake"
 mkdir -p "$FAKE"
 cat >"$FAKE/fake_server.py" <<'PYEOF'
 import http.server, os
+TOKEN = "0123456789abcdef0123456789abcdef"
 home = os.environ["LAPISNET_HOME"]
 pp = os.environ.get("LAPISNET_KEYSTORE_PASSPHRASE", "")
 d = os.path.join(home, "identity")
@@ -310,10 +311,16 @@ os.fchmod(fd, mode)
 os.close(fd)
 if os.environ.get("FAKE_LEAK") == "1":
     print("passphrase is " + pp, flush=True)
+print("Open http://127.0.0.1:7878/#t=" + TOKEN + " in your browser.", flush=True)
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
     def do_GET(self):
+        if self.path.startswith("/api/") and self.headers.get("X-Lapis-Token") != TOKEN:
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/":
             body, ct = b"<html><head><title>Lapis Net - Minimal Browser</title></head></html>", "text/html"
         elif self.path == "/api/identity":

@@ -44,7 +44,7 @@ internal class CallHttpClient(
             } else {
                 path.replaceFirst("/api/call/", "/api/call/${server.callTokenForTesting.scope}/")
             }
-        val b = HttpRequest.newBuilder(URI("$base$scoped"))
+        val b = HttpRequest.newBuilder(URI("$base$scoped")).header(API_TOKEN_HEADER, server.callTokenForTesting.hex)
         cookie?.let { b.header("Cookie", it) }
         return b
     }

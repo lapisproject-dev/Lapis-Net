@@ -1,14 +1,9 @@
 package net.lapisphilosophorum.lapisnet.browser
 
 import io.ipfs.cid.Cid
-import io.ktor.http.ContentDisposition
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receive
-import io.ktor.server.response.header
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -619,17 +614,7 @@ internal fun Route.installMailRoutes(deps: BrowserApiDependencies) {
                 blobBytes
             }
 
-        call.response.header(
-            HttpHeaders.ContentDisposition,
-            ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, found.name).toString(),
-        )
-        val contentType =
-            runCatching {
-                ContentType.parse(
-                    found.mime,
-                )
-            }.getOrDefault(ContentType.Application.OctetStream)
-        call.respondBytes(plaintext, contentType)
+        call.respondAttachmentBytes(found.name, plaintext)
     }
 }
 

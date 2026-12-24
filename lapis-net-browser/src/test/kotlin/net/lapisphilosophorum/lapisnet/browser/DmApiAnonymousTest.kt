@@ -205,6 +205,7 @@ private class AnonHarness(
         dmSessionManager.installAnonymousTransport(transport)
         deps =
             BrowserApiDependencies(
+                TEST_API_TOKEN,
                 identity,
                 node,
                 storage,
@@ -310,7 +311,7 @@ class DmApiAnonymousTest :
                     val bodies =
                         recipients.map { r ->
                             val response =
-                                client.post("/api/dm/${hexOf(r)}") {
+                                apiClient.post("/api/dm/${hexOf(r)}") {
                                     contentType(ContentType.Application.Json)
                                     setBody(anonJson.encodeToString(NewDmRequest(body = "hi")))
                                 }
@@ -331,7 +332,7 @@ class DmApiAnonymousTest :
                     ) {
                         h.transport.failure = failure
                         val response =
-                            client.post("/api/dm/${hexOf(peer)}") {
+                            apiClient.post("/api/dm/${hexOf(peer)}") {
                                 contentType(ContentType.Application.Json)
                                 setBody(anonJson.encodeToString(NewDmRequest(body = "hi")))
                             }
@@ -340,7 +341,7 @@ class DmApiAnonymousTest :
                     }
                     h.transport.failure = null
                     val tooLarge =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(anonJson.encodeToString(NewDmRequest(body = "x".repeat(6_000))))
                         }
@@ -382,7 +383,7 @@ class DmApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val small =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(request(1_000))
                         }
@@ -399,7 +400,7 @@ class DmApiAnonymousTest :
                     h.storage.isServed(sentRef.cid) shouldBe false
 
                     val atLimit =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(request(MAX_ANONYMOUS_DM_ATTACHMENT_BYTES))
                         }
@@ -410,7 +411,7 @@ class DmApiAnonymousTest :
                     val filesBefore = h.storedFiles()
                     val sessionsBefore = h.sessionFiles()
                     val tooLarge =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(request(MAX_ANONYMOUS_DM_ATTACHMENT_BYTES + 1))
                         }
@@ -434,7 +435,7 @@ class DmApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val sent =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(anonJson.encodeToString(NewDmRequest(body = "hello")))
                         }
@@ -444,14 +445,14 @@ class DmApiAnonymousTest :
                     parsed.route shouldBe "circuit"
                     val history =
                         anonJson.decodeFromString<List<DmMessageResponse>>(
-                            client.get("/api/dm/${hexOf(peer)}").bodyAsText(),
+                            apiClient.get("/api/dm/${hexOf(peer)}").bodyAsText(),
                         )
                     history.single().route shouldBe "circuit"
 
                     // queued for pickup when the online attempt is not possible
                     h.transport.online = false
                     val queued =
-                        client.post("/api/dm/${hexOf(peer)}") {
+                        apiClient.post("/api/dm/${hexOf(peer)}") {
                             contentType(ContentType.Application.Json)
                             setBody(anonJson.encodeToString(NewDmRequest(body = "later")))
                         }
@@ -509,14 +510,14 @@ class DmApiAnonymousTest :
                     // Security (Q21): a cross-site subresource (<img src>) or a foreign Origin must not trigger the
                     // onion fetch (deanonymization oracle). 403 before any lookup; the fetch client is never asked.
                     c.next = AttachmentFetchResult.Found(remoteBlob)
-                    val crossSite = client.get(url) { header("Sec-Fetch-Site", "cross-site") }
+                    val crossSite = apiClient.get(url) { header("Sec-Fetch-Site", "cross-site") }
                     crossSite.status shouldBe HttpStatusCode.Forbidden
-                    val sameSite = client.get(url) { header("Sec-Fetch-Site", "same-site") }
+                    val sameSite = apiClient.get(url) { header("Sec-Fetch-Site", "same-site") }
                     sameSite.status shouldBe HttpStatusCode.Forbidden
-                    val foreignOrigin = client.get(url) { header(HttpHeaders.Origin, "https://attacker.example") }
+                    val foreignOrigin = apiClient.get(url) { header(HttpHeaders.Origin, "https://attacker.example") }
                     foreignOrigin.status shouldBe HttpStatusCode.Forbidden
                     // fix wave F7: no Sec-Fetch-Site, Origin or Referer at all (old Safari, cross-site <img>)
-                    client.get(url).status shouldBe HttpStatusCode.Forbidden
+                    apiClient.get(url).status shouldBe HttpStatusCode.Forbidden
                     c.calls.get() shouldBe 0
                     for ((result, expected) in listOf(
                         AttachmentFetchResult.NotFound to
@@ -533,30 +534,30 @@ class DmApiAnonymousTest :
                             (HttpStatusCode.PayloadTooLarge to "attachment-too-large-anonymous"),
                     )) {
                         c.next = result
-                        val response = client.get(url) { header("Sec-Fetch-Site", "same-origin") }
+                        val response = apiClient.get(url) { header("Sec-Fetch-Site", "same-origin") }
                         response.status shouldBe expected.first
                         response.bodyAsText() shouldBe """{"error":"${expected.second}"}"""
                     }
                     // bytes that do not decrypt under the ref's key: 404, no plaintext
                     c.next = AttachmentFetchResult.Found(EncryptedDmAttachmentBlobCodec.encode(own.blob))
-                    val wrong = client.get(url) { header("Sec-Fetch-Site", "same-origin") }
+                    val wrong = apiClient.get(url) { header("Sec-Fetch-Site", "same-origin") }
                     wrong.status shouldBe HttpStatusCode.NotFound
                     wrong.bodyAsText() shouldBe """{"error":"attachments-unavailable-anonymous"}"""
                     // the genuine blob: the plaintext; the request named the inbound peer as the sender
                     c.next = AttachmentFetchResult.Found(remoteBlob)
-                    val ok = client.get(url) { header("Sec-Fetch-Site", "same-origin") }
+                    val ok = apiClient.get(url) { header("Sec-Fetch-Site", "same-origin") }
                     ok.status shouldBe HttpStatusCode.OK
                     ok.bodyAsText() shouldBe "remote attachment"
                     c.senders.all { it == peer } shouldBe true
                     c.maxBytes.last() shouldBe plaintext.size + EncryptedDmAttachmentBlobCodec.OVERHEAD_BYTES
                     // stored unserved: the second download is local and asks nobody
                     val calls = c.calls.get()
-                    client.get(url) { header("Sec-Fetch-Site", "same-origin") }.bodyAsText() shouldBe
+                    apiClient.get(url) { header("Sec-Fetch-Site", "same-origin") }.bodyAsText() shouldBe
                         "remote attachment"
                     c.calls.get() shouldBe calls
                     h.storage.isServed(remote.cid) shouldBe false
                     // the outbound (own) blob is local
-                    client
+                    apiClient
                         .get(
                             "/api/dm/attachment/${hexOf(peer)}/${local.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
@@ -590,13 +591,13 @@ class DmApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val response =
-                        client.get(
+                        apiClient.get(
                             "/api/dm/attachment/${hexOf(peer)}/${remote.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     response.status shouldBe HttpStatusCode.ServiceUnavailable
                     response.bodyAsText() shouldBe """{"error":"anonymity-not-ready"}"""
                     h.storage.putUnserved(blob)
-                    client
+                    apiClient
                         .get("/api/dm/attachment/${hexOf(peer)}/${remote.cid}") {
                             header("Sec-Fetch-Site", "same-origin")
                         }.bodyAsText() shouldBe
@@ -619,7 +620,7 @@ class DmApiAnonymousTest :
                 c.next = AttachmentFetchResult.Found(blob)
                 testApplication {
                     application { installBrowserApi(h.deps) }
-                    val response = client.forwardAnon(target, source, 1_000, listOf(ref))
+                    val response = apiClient.forwardAnon(target, source, 1_000, listOf(ref))
                     response.status shouldBe HttpStatusCode.OK
                     response.bodyAsText() shouldBe """{"deliveryState":"SENT","route":"circuit","attachments":1}"""
                 }
@@ -673,18 +674,18 @@ class DmApiAnonymousTest :
                         response.bodyAsText() shouldBe """{"error":"$code"}"""
                     }
                     expect(
-                        client.forwardAnon(target, source, 2_000, listOf(big)),
+                        apiClient.forwardAnon(target, source, 2_000, listOf(big)),
                         HttpStatusCode.PayloadTooLarge,
                         "attachment-too-large-anonymous",
                     )
                     expect(
-                        client.forwardAnon(target, source, 1_000, listOf(ref), "y".repeat(6_000)),
+                        apiClient.forwardAnon(target, source, 1_000, listOf(ref), "y".repeat(6_000)),
                         HttpStatusCode.PayloadTooLarge,
                         "message-too-large-anonymous",
                     )
                     h.transport.failure = DmAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY
                     expect(
-                        client.forwardAnon(target, source, 1_000, listOf(ref)),
+                        apiClient.forwardAnon(target, source, 1_000, listOf(ref)),
                         HttpStatusCode.ServiceUnavailable,
                         "recipient-not-reachable-anonymously",
                     )
@@ -719,7 +720,7 @@ class DmApiAnonymousTest :
                     )
                     ) {
                         c.next = result
-                        client.forwardAnon(target, source, 1_000, listOf(ref)).bodyAsText() shouldBe
+                        apiClient.forwardAnon(target, source, 1_000, listOf(ref)).bodyAsText() shouldBe
                             """{"error":"$expected"}"""
                     }
                 }
@@ -744,7 +745,7 @@ class DmApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
 
-                    suspend fun forward() = client.forwardAnon(target, source, 1_000, listOf(ref))
+                    suspend fun forward() = apiClient.forwardAnon(target, source, 1_000, listOf(ref))
 
                     // two forwards hang in their fetch, a third is refused; afterwards both slots are free again
                     suspend fun expectTwoSlots() {
@@ -811,11 +812,11 @@ class DmApiAnonymousTest :
                     application { installBrowserApi(h.deps) }
                     // the preflight resolve passes, the one of the send fails
                     h.transport.failAfter = h.transport.resolves.get() + 1
-                    val lost = client.forwardAnon(target, source, 1_000, listOf(ref))
+                    val lost = apiClient.forwardAnon(target, source, 1_000, listOf(ref))
                     lost.status shouldBe HttpStatusCode.ServiceUnavailable
                     lost.bodyAsText() shouldBe """{"error":"forward-recipient-lost"}"""
                     h.transport.failAfter = h.transport.resolves.get() + 1
-                    client.forwardAnon(target, source, 2_000, emptyList()).bodyAsText() shouldBe
+                    apiClient.forwardAnon(target, source, 2_000, emptyList()).bodyAsText() shouldBe
                         """{"error":"recipient-not-reachable-anonymously"}"""
                 }
                 c.calls.get() shouldBe 1

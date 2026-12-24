@@ -144,7 +144,7 @@ class CallApiAnonymityTest :
                 testApplication {
                     application { installCallOnly(testCallDeps(null, hub = null, token = token, callMedia = policy)) }
                     val response =
-                        client.get("/api/call/${token.scope}/status") {
+                        apiClient.get("/api/call/${token.scope}/status") {
                             header(HttpHeaders.Host, "127.0.0.1:$TEST_PORT")
                             header("Cookie", "$CALL_COOKIE_NAME=${token.hex}")
                         }

@@ -3,8 +3,6 @@ package net.lapisphilosophorum.lapisnet.browser
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
@@ -69,7 +67,7 @@ class MailXssRenderingTest :
                     dataDirectory = Files.createTempDirectory("mail-xss-rendering-test"),
                     karmaAnchorSource = XssTestNoAnchorSource,
                 )
-            val httpClient = HttpClient(CIO)
+            val httpClient = apiHttpClient(server)
             val webClient = WebClient(BrowserVersion.CHROME)
 
             try {
@@ -107,7 +105,10 @@ class MailXssRenderingTest :
                 // natively and needs its bundled polyfill turned on explicitly.
                 webClient.options.isFetchPolyfillEnabled = true
 
-                val page = webClient.getPage<HtmlPage>("http://127.0.0.1:${server.boundPort}/mail.html")
+                val page =
+                    webClient.getPage<HtmlPage>(
+                        "http://127.0.0.1:${server.boundPort}/mail.html#t=${server.apiTokenForTesting.hex}",
+                    )
                 webClient.waitForBackgroundJavaScript(5_000)
 
                 // Switch to the Sent folder (populated synchronously, no gossip needed - see this
@@ -146,8 +147,9 @@ class MailXssRenderingTest :
                 // <script src> tag - if the payload had been innerHTML'd instead of textContent'd,
                 // the browser would have parsed and inserted a real <script> element here.
                 val scriptTags = page.getElementsByTagName("script")
-                scriptTags.size shouldBe 1
-                scriptTags.single().getAttribute("src") shouldContain "/mail.js"
+                // (auth.js, which carries the API token, and mail.js - nothing else)
+                scriptTags.size shouldBe 2
+                scriptTags.map { it.getAttribute("src") } shouldBe listOf("/auth.js", "/mail.js")
 
                 // 4. The serialized DOM shows the payload HTML-entity-escaped, not raw markup -
                 // confirms escaping happened at the DOM layer, not just "the browser engine
@@ -178,7 +180,7 @@ class MailXssRenderingTest :
                     dataDirectory = Files.createTempDirectory("mail-xss-rendering-attachment-test"),
                     karmaAnchorSource = XssTestNoAnchorSource,
                 )
-            val httpClient = HttpClient(CIO)
+            val httpClient = apiHttpClient(server)
             val webClient = WebClient(BrowserVersion.CHROME)
 
             try {
@@ -222,7 +224,10 @@ class MailXssRenderingTest :
                 webClient.options.isCssEnabled = false
                 webClient.options.isFetchPolyfillEnabled = true
 
-                val page = webClient.getPage<HtmlPage>("http://127.0.0.1:${server.boundPort}/mail.html")
+                val page =
+                    webClient.getPage<HtmlPage>(
+                        "http://127.0.0.1:${server.boundPort}/mail.html#t=${server.apiTokenForTesting.hex}",
+                    )
                 webClient.waitForBackgroundJavaScript(5_000)
 
                 val sentButton = page.getElementById("folder-sent-button")

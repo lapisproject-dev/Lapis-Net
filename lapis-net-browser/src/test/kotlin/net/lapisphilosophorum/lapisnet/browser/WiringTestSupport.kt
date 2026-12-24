@@ -55,47 +55,96 @@ internal fun startWiredTestServer(
     persistMailFolders: Boolean = true,
     persistAcceptedContacts: Boolean = true,
 ): BrowserServer =
-    BrowserServer.start(
-        identity = identity,
-        httpPort = httpPort,
-        listenAddress = listenAddress,
-        dataDirectory = dataDirectory,
-        karmaAnchorSource = WiringNoAnchor,
-        dmKeystorePassphraseSource = ::testPassphrase,
-        callMediaEngineFactory = callMediaEngineFactory,
-        callRemoteOverride = callRemoteOverride,
-        config = config,
-        directoryDhtLimits = directoryDhtLimits,
-        dhtMaintenanceInterval = dhtMaintenanceInterval,
-        dhtMaintenanceInitialDelay = dhtMaintenanceInitialDelay,
-        dhtMaintenanceHook = dhtMaintenanceHook,
-        selfRecordCheckInterval = selfRecordCheckInterval,
-        mailboxRedeliverIntervalSeconds = mailboxRedeliverIntervalSeconds,
-        mailboxPollIntervalSeconds = mailboxPollIntervalSeconds,
-        acceptanceRefreshInterval = acceptanceRefreshInterval,
-        autoRelayConfig = autoRelayConfig,
-        karmaLookupOverride = karmaLookupOverride,
-        anonymityLocator = anonymityLocator,
-        postBodyProvideConfig = postBodyProvideConfig,
-        persistMailFolders = persistMailFolders,
-        persistAcceptedContacts = persistAcceptedContacts,
+    registerForRawHttp(
+        BrowserServer.start(
+            identity = identity,
+            httpPort = httpPort,
+            listenAddress = listenAddress,
+            dataDirectory = dataDirectory,
+            karmaAnchorSource = WiringNoAnchor,
+            dmKeystorePassphraseSource = ::testPassphrase,
+            callMediaEngineFactory = callMediaEngineFactory,
+            callRemoteOverride = callRemoteOverride,
+            config = config,
+            directoryDhtLimits = directoryDhtLimits,
+            dhtMaintenanceInterval = dhtMaintenanceInterval,
+            dhtMaintenanceInitialDelay = dhtMaintenanceInitialDelay,
+            dhtMaintenanceHook = dhtMaintenanceHook,
+            selfRecordCheckInterval = selfRecordCheckInterval,
+            mailboxRedeliverIntervalSeconds = mailboxRedeliverIntervalSeconds,
+            mailboxPollIntervalSeconds = mailboxPollIntervalSeconds,
+            acceptanceRefreshInterval = acceptanceRefreshInterval,
+            autoRelayConfig = autoRelayConfig,
+            karmaLookupOverride = karmaLookupOverride,
+            anonymityLocator = anonymityLocator,
+            postBodyProvideConfig = postBodyProvideConfig,
+            persistMailFolders = persistMailFolders,
+            persistAcceptedContacts = persistAcceptedContacts,
+        ),
     )
 
-/** A raw HTTP/1.1 exchange, because the JDK client forbids setting `Host`. Returns `(status, body)`. */
+private val rawHttpTokens = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+/** Makes [rawHttp] send the API token of [server] to its port by default (an existing route test is not about the token). */
+internal fun registerForRawHttp(server: BrowserServer): BrowserServer {
+    rawHttpTokens[server.boundPort] = server.apiTokenForTesting.hex
+    return server
+}
+
+/** A raw response: status, header values by lower-case name, body text. */
+internal class RawResponse(
+    val status: Int,
+    val headers: Map<String, List<String>>,
+    val body: String,
+) {
+    fun header(name: String): String? = headers[name.lowercase()]?.firstOrNull()
+
+    fun headerValues(name: String): List<String> = headers[name.lowercase()].orEmpty()
+}
+
+/** The API token of the wired test server on [port], if one is registered. */
+internal fun tokenForPort(port: Int): String? = rawHttpTokens[port]
+
+/**
+ * A raw HTTP/1.1 exchange, because the JDK client forbids setting `Host`. Returns `(status, body)`. With
+ * [authenticate] (the default) the `X-Lapis-Token` of the server registered for [port] is added; the denial tests of the
+ * access guard pass `false`.
+ */
 internal fun rawHttp(
     port: Int,
     method: String,
     path: String,
     headers: Map<String, String> = emptyMap(),
     body: String? = null,
+    authenticate: Boolean = true,
 ): Pair<Int, String> {
+    val response = rawHttpResponse(port, method, path, headers, body, authenticate)
+    return response.status to response.body
+}
+
+/** Like [rawHttp] but with the response headers. */
+internal fun rawHttpResponse(
+    port: Int,
+    method: String,
+    path: String,
+    headers: Map<String, String> = emptyMap(),
+    body: String? = null,
+    authenticate: Boolean = true,
+): RawResponse {
+    val token = if (authenticate) rawHttpTokens[port] else null
+    val sentHeaders =
+        if (token != null && !headers.keys.any { it.equals(API_TOKEN_HEADER, true) }) {
+            headers + (API_TOKEN_HEADER to token)
+        } else {
+            headers
+        }
     Socket("127.0.0.1", port).use { socket ->
         socket.soTimeout = 15_000
         val bytes = body?.toByteArray(Charsets.UTF_8)
         val request =
             buildString {
                 append("$method $path HTTP/1.1\r\n")
-                headers.forEach { (k, v) -> append("$k: $v\r\n") }
+                sentHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
                 if (bytes != null) append("Content-Length: ${bytes.size}\r\n")
                 append("Connection: close\r\n\r\n")
             }
@@ -103,13 +152,20 @@ internal fun rawHttp(
         if (bytes != null) socket.getOutputStream().write(bytes)
         socket.getOutputStream().flush()
         val response = socket.getInputStream().readBytes().toString(Charsets.UTF_8)
-        val status =
-            response
-                .lineSequence()
-                .first()
-                .split(' ')[1]
-                .toInt()
-        return status to response.substringAfter("\r\n\r\n", "")
+        val head = response.substringBefore("\r\n\r\n")
+        val lines = head.split("\r\n")
+        val status = lines.first().split(' ')[1].toInt()
+        val parsed = linkedMapOf<String, MutableList<String>>()
+        for (line in lines.drop(1)) {
+            val idx = line.indexOf(':')
+            if (idx <= 0) continue
+            parsed
+                .getOrPut(
+                    line.substring(0, idx).trim().lowercase(),
+                ) { mutableListOf() }
+                .add(line.substring(idx + 1).trim())
+        }
+        return RawResponse(status, parsed, response.substringAfter("\r\n\r\n", ""))
     }
 }
 

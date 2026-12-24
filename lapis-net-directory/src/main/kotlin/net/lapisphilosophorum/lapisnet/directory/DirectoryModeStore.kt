@@ -1,6 +1,7 @@
 package net.lapisphilosophorum.lapisnet.directory
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.AtomicMoveNotSupportedException
@@ -83,7 +84,7 @@ class FileDirectoryModeStore(
                 .putLong(state.lastSequence)
                 .array()
         val parent = file.toAbsolutePath().parent
-        Files.createDirectories(parent)
+        OwnerOnlyFiles.createDirectories(parent)
         val tmp = Files.createTempFile(parent, file.fileName.toString(), ".tmp")
         try {
             Files.write(tmp, bytes)

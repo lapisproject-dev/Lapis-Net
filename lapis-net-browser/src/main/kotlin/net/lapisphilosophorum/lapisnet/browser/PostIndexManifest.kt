@@ -2,6 +2,7 @@ package net.lapisphilosophorum.lapisnet.browser
 
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ipfs.cid.Cid
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import java.io.IOException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
@@ -137,7 +138,7 @@ internal class PostIndexManifest(
     }
 
     private fun create() {
-        path.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        path.toAbsolutePath().parent?.let { OwnerOnlyFiles.createDirectories(it) }
         try {
             if ("posix" in path.fileSystem.supportedFileAttributeViews()) {
                 Files.createFile(

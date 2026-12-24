@@ -8,7 +8,6 @@ import io.ipfs.multihash.Multihash
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.decodeURLPart
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCallPipeline
@@ -17,7 +16,6 @@ import io.ktor.server.application.install
 import io.ktor.server.http.content.staticResources
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
-import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -253,6 +251,11 @@ const val CONTENT_UNAVAILABLE_MARKER = "<content unavailable>"
  * holder, not a lifecycle owner (see [BrowserServer], which owns and stops each of these).
  */
 class BrowserApiDependencies(
+    /**
+     * Local-API hardening: the per-start token every `/api` route (except the static shell) demands in the
+     * `X-Lapis-Token` header. No default on purpose - production code must not be able to forget it.
+     */
+    val apiToken: CallSessionToken,
     val identity: DualKeyIdentity,
     val node: LapisNode,
     val storage: NabuStorage,
@@ -288,7 +291,13 @@ class BrowserApiDependencies(
     val anonymousAttachments: AnonymousAttachmentFetcher? = null,
     /** Which Karma votes count: only those it calls verified. The default counts nothing (fail closed). */
     val karmaStatus: KarmaAnchorStatusProvider = KarmaAnchorStatusProvider { AnchorVerificationState.NOT_CHECKABLE },
-)
+) {
+    init {
+        require(call == null || call.sessionToken === apiToken) {
+            "the call API and the local API must share one token instance"
+        }
+    }
+}
 
 /** 409 body of the wave V0.10.0-J1a refusals: a human text plus a stable machine code. */
 @Serializable
@@ -442,19 +451,17 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
             call.respond(HttpStatusCode.InternalServerError, ErrorResponse("internal server error"))
         }
     }
-    // V0.8.7b - /call.html carries the Accept button; forbid framing it (clickjacking).
-    intercept(ApplicationCallPipeline.Plugins) {
-        if (call.request.path().decodeURLPart() == "/call.html") {
-            call.response.header("X-Frame-Options", "DENY")
-            call.response.header("Content-Security-Policy", "frame-ancestors 'none'")
-        }
-    }
+    // Security headers on EVERY response (also 401/403/404/421): nosniff, no-referrer, no framing (V0.8.7b clickjacking
+    // protection of /call.html, now global), CSP. Registered before the host check so a refused request carries them too.
+    installSecurityHeaders()
     // DNS-rebinding defence for EVERY request (reads of decrypted DMs/mail included): refuse any non-loopback Host.
     // Deliberately path-independent: request.path() is still percent-encoded while routing decodes segments,
     // so a path-prefix check is bypassable (/%61pi/dm). The static UI has no legitimate non-loopback Host either.
     intercept(ApplicationCallPipeline.Plugins) {
         if (!call.requireLoopbackHost()) finish()
     }
+    // Local-API hardening: the per-start token for every route except the static UI shell (see ApiAccessGuard.kt).
+    installApiAccessGuard(deps.apiToken)
     routing {
         get("/api/identity") {
             call.respond(

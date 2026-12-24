@@ -1,17 +1,12 @@
 package net.lapisphilosophorum.lapisnet.browser
 
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.ktor.http.ContentDisposition
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.request.receive
-import io.ktor.server.response.header
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -595,7 +590,7 @@ internal fun Route.installDmRoutes(
                 call.respond(HttpStatusCode.NotFound, ErrorResponse(CODE_ATTACHMENTS_UNAVAILABLE_ANONYMOUS))
                 return@get
             }
-            call.respondAttachmentBytes(ref.name, ref.mime, opened)
+            call.respondAttachmentBytes(ref.name, opened)
             return@get
         }
         val plaintext =
@@ -608,21 +603,7 @@ internal fun Route.installDmRoutes(
             return@get
         }
 
-        call.response.header(
-            HttpHeaders.ContentDisposition,
-            ContentDisposition.Attachment
-                .withParameter(
-                    ContentDisposition.Parameters.FileName,
-                    foundRef.name,
-                ).toString(),
-        )
-        val contentType =
-            runCatching {
-                ContentType.parse(
-                    foundRef.mime,
-                )
-            }.getOrDefault(ContentType.Application.OctetStream)
-        call.respondBytes(plaintext, contentType)
+        call.respondAttachmentBytes(foundRef.name, plaintext)
     }
 }
 
@@ -845,18 +826,4 @@ private suspend fun anonymousDmBlob(
                 Int.MAX_VALUE.toLong(),
             ).toInt()
     return fetcher.fetch(sender, ref.cid, ref.encryptionKey, maxBytes)
-}
-
-/** Sends [bytes] as a download named [name] with content type [mime] (or octet-stream). */
-internal suspend fun ApplicationCall.respondAttachmentBytes(
-    name: String,
-    mime: String,
-    bytes: ByteArray,
-) {
-    response.header(
-        HttpHeaders.ContentDisposition,
-        ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, name).toString(),
-    )
-    val contentType = runCatching { ContentType.parse(mime) }.getOrDefault(ContentType.Application.OctetStream)
-    respondBytes(bytes, contentType)
 }

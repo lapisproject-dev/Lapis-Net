@@ -31,7 +31,7 @@ function setText(el, value) {
 }
 
 function fetchJson(url, options) {
-  return fetch(url, options).then((response) => {
+  return LapisAuth.apiFetch(url, options).then((response) => {
     const contentType = response.headers.get("content-type") || "";
     const bodyPromise = contentType.includes("application/json") ? response.json() : Promise.resolve(null);
     return bodyPromise.then((body) => {
@@ -129,10 +129,11 @@ function attachmentDownloadText(code) {
     : MAIL_ATTACHMENT_DOWNLOAD_FALLBACK;
 }
 
-/** Wave Q21: fetches an attachment in anonymity mode (it may take a while) and saves it; errors as fixed text. */
-function downloadAttachmentAnonymously(url, fileName, statusEl) {
-  setText(statusEl, MAIL_ATTACHMENT_DOWNLOAD_PENDING);
-  fetch(url)
+/** Fetches an attachment with the API token (in anonymity mode through circuits, which may take a while) and saves
+ * it; errors as fixed text. A plain link could not carry the token header. */
+function downloadAttachment(url, fileName, statusEl) {
+  setText(statusEl, anonymousMode ? MAIL_ATTACHMENT_DOWNLOAD_PENDING : "downloading…");
+  LapisAuth.apiFetch(url)
     .then((response) => {
       if (response.ok) {
         return response.blob().then((blob) => {
@@ -254,15 +255,14 @@ function renderAttachmentsInto(container, attachments) {
     // server-generated/CID-validated, not raw user text, so this is defense-in-depth on top of an
     // already-safe value (see this file's header comment, rule 3).
     linkEl.href = attachmentDownloadHref(attachment.cid);
-    if (anonymousMode) {
-      // wave Q21: a click fetches through circuits (from the sender's onion service) and shows a fixed text on failure
-      const statusEl = fragment.querySelector(".mail-attachment-status");
-      const url = linkEl.href;
-      linkEl.addEventListener("click", (event) => {
-        event.preventDefault();
-        downloadAttachmentAnonymously(url, attachment.name, statusEl);
-      });
-    }
+    // A plain link cannot carry the API token header, so every click goes through fetch() + a blob download. In
+    // anonymity mode that fetch runs through circuits (from the sender's onion service) and shows a fixed text on failure.
+    const statusEl = fragment.querySelector(".mail-attachment-status");
+    const url = linkEl.href;
+    linkEl.addEventListener("click", (event) => {
+      event.preventDefault();
+      downloadAttachment(url, attachment.name, statusEl);
+    });
     setText(metaEl, `${attachment.mime}, ${attachment.size} bytes`);
     container.appendChild(fragment);
   }

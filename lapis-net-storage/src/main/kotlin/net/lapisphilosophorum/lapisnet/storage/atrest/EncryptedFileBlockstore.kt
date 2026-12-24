@@ -3,6 +3,7 @@ package net.lapisphilosophorum.lapisnet.storage.atrest
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ipfs.cid.Cid
 import io.ipfs.multihash.Multihash
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
 import org.peergos.blockstore.Blockstore
@@ -84,9 +85,14 @@ class EncryptedFileBlockstore internal constructor(
     private val maxBlockBytes: Int = MAX_BLOCK_FILE_BYTES,
 ) : Blockstore,
     AutoCloseable {
+    /**
+     * Nabu's `FileBlockstore` creates `blocks/` with the process umask; creating it first as 0700 (with every missing
+     * parent) keeps the whole tree owner-only from the start.
+     */
+    private val blocksRoot: Path = OwnerOnlyFiles.createDirectories(root.resolve(BLOCKS_DIRECTORY))
+
     /** Used for path computation, [refs] and nothing else: never its `put` or `get`. */
     private val layout = FileBlockstore(root)
-    private val blocksRoot: Path = root.resolve(BLOCKS_DIRECTORY)
     private val aead: AtRestAead
     private val ownerHash: ByteArray =
         MessageDigest.getInstance("SHA-256").digest(identity.secp256k1KeyPair.publicKey.bytes)

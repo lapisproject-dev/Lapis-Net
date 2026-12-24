@@ -178,7 +178,7 @@ class AnonymityStaticAssetsTest :
             // wave Q21: attachments are no longer disabled in anonymity mode; a download goes through fetch() and a
             // refusal is shown as fixed text looked up by its code
             js shouldNotContain "addAttachmentButton.disabled = true"
-            js shouldContain "downloadAttachmentAnonymously(url, attachment.name, statusEl)"
+            js shouldContain "downloadAttachment(url, attachment.name, statusEl)"
             js shouldContain "attachmentDownloadText(body && body.error)"
             js shouldContain "DM_ANONYMITY_NOTICE"
             js
@@ -203,7 +203,7 @@ class AnonymityStaticAssetsTest :
             )) {
                 js shouldContain "\"$code\""
             }
-            js shouldContain "downloadAttachmentAnonymously(url, attachment.name, statusEl)"
+            js shouldContain "downloadAttachment(url, attachment.name, statusEl)"
             js shouldContain "attachmentDownloadText(body && body.error)"
             resource("mail.html") shouldContain "class=\"mail-attachment-status\" role=\"status\""
             resource("dm.html") shouldContain "class=\"dm-message-attachment-status\" role=\"status\""

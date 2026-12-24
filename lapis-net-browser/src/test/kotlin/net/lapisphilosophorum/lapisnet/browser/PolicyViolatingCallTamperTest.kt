@@ -51,6 +51,7 @@ private fun postJson(
             .newBuilder(URI(url))
             .header("Content-Type", "application/json")
             .header("Origin", origin)
+            .header(API_TOKEN_HEADER, tokenForPort(URI(url).port) ?: "")
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build(),
         HttpResponse.BodyHandlers.ofString(),

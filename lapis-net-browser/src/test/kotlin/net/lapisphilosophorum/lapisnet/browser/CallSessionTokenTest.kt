@@ -54,7 +54,7 @@ class CallSessionTokenTest :
             testApplication {
                 application { installCallOnly(testCallDeps(FakeCallRemote(), token = token)) }
                 val response =
-                    client.post("/api/call/session") {
+                    apiClient.post("/api/call/session") {
                         header(HttpHeaders.Host, "127.0.0.1:$P")
                         header(HttpHeaders.Origin, "http://127.0.0.1:$P")
                         header(HttpHeaders.ContentType, "application/json")
@@ -87,7 +87,7 @@ class CallSessionTokenTest :
                     application { installCallOnly(testCallDeps(FakeCallRemote(), token = token)) }
 
                     suspend fun attempt(candidate: String) =
-                        client
+                        apiClient
                             .post("/api/call/session") {
                                 header(HttpHeaders.Host, "127.0.0.1:$P")
                                 header(HttpHeaders.Origin, "http://127.0.0.1:$P")

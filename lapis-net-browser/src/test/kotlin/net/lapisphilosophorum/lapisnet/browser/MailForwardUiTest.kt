@@ -453,7 +453,8 @@ class MailForwardUiTest :
                 ui.text("#compose-forward-target") shouldBe XSS_SUBJECT
                 ui.value("compose-body") shouldContain "Subject: $XSS_SUBJECT"
                 ScriptResult.isUndefined(ui.page.executeJavaScript("window.__xssFired")) shouldBe true
-                ui.page.getElementsByTagName("script").size shouldBe 1
+                // exactly the two own scripts (auth.js, mail.js); a hostile subject adds none
+                ui.page.getElementsByTagName("script").size shouldBe 2
                 ui.page.getElementsByTagName("img").size shouldBe 0
             }
         }

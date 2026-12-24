@@ -81,6 +81,7 @@ class CallManagerBrowserIntegrationTest :
                     java.net.http.HttpRequest
                         .newBuilder(java.net.URI("http://127.0.0.1:${a.server.boundPort}/api/peers/connect"))
                         .header("Content-Type", "application/json")
+                        .header(API_TOKEN_HEADER, a.server.apiTokenForTesting.hex)
                         .POST(
                             java.net.http.HttpRequest.BodyPublishers.ofString(
                                 json.encodeToString(ConnectPeerRequest(bAddr)),
@@ -121,6 +122,7 @@ class CallManagerBrowserIntegrationTest :
                         java.net.http.HttpRequest
                             .newBuilder(java.net.URI("http://127.0.0.1:${a.server.boundPort}/api/dm/${b.hex}"))
                             .header("Content-Type", "application/json")
+                            .header(API_TOKEN_HEADER, a.server.apiTokenForTesting.hex)
                             .POST(
                                 java.net.http.HttpRequest.BodyPublishers.ofString(
                                     json.encodeToString(NewDmRequest(body = "hi")),

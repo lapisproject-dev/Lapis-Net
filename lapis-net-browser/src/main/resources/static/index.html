@@ -69,7 +69,7 @@
     <p class="connect-notice">Show this code to another device or person to let them connect to you. It contains only your public address and key — never a secret.</p>
     <div id="connect-panel-body">
       <div id="connect-qr-wrap">
-        <img id="connect-qr" alt="Scan to connect to this node" src="/api/connect/qr.svg" />
+        <img id="connect-qr" alt="Scan to connect to this node" />
       </div>
       <div id="connect-share">
         <label for="connect-uri-display">Your connect link</label>
@@ -179,6 +179,7 @@
   </li>
 </template>
 
+<script src="/auth.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

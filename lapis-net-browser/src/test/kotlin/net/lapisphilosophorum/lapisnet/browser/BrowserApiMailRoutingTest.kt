@@ -70,6 +70,7 @@ private class MailTestHarness(
         sentFolder = SentFolder()
         deps =
             BrowserApiDependencies(
+                TEST_API_TOKEN,
                 identity,
                 node,
                 storage,
@@ -146,14 +147,14 @@ class BrowserApiMailRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
 
-                    val emptyInbox = client.get("/api/mail")
+                    val emptyInbox = apiClient.get("/api/mail")
                     json.decodeFromString<List<MailSummaryResponse>>(emptyInbox.bodyAsText()) shouldBe emptyList()
-                    val emptySent = client.get("/api/mail/sent")
+                    val emptySent = apiClient.get("/api/mail/sent")
                     json.decodeFromString<List<MailSummaryResponse>>(emptySent.bodyAsText()) shouldBe emptyList()
 
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -172,10 +173,10 @@ class BrowserApiMailRoutingTest :
                     // Never appears in /api/mail (no self-delivery, no gossip round trip in this
                     // single-node harness) - only /api/mail/sent, populated synchronously by the
                     // same POST /api/mail call.
-                    val inboxAfter = client.get("/api/mail")
+                    val inboxAfter = apiClient.get("/api/mail")
                     json.decodeFromString<List<MailSummaryResponse>>(inboxAfter.bodyAsText()) shouldBe emptyList()
 
-                    val sentAfter = client.get("/api/mail/sent")
+                    val sentAfter = apiClient.get("/api/mail/sent")
                     val sentEntries = json.decodeFromString<List<MailSummaryResponse>>(sentAfter.bodyAsText())
                     sentEntries.size shouldBe 1
                     val entry = sentEntries.single()
@@ -199,7 +200,7 @@ class BrowserApiMailRoutingTest :
 
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -215,7 +216,7 @@ class BrowserApiMailRoutingTest :
                     response.status shouldBe HttpStatusCode.OK
 
                     val sentEntries =
-                        json.decodeFromString<List<MailSummaryResponse>>(client.get("/api/mail/sent").bodyAsText())
+                        json.decodeFromString<List<MailSummaryResponse>>(apiClient.get("/api/mail/sent").bodyAsText())
                     sentEntries.size shouldBe 1
                     val entry = sentEntries.single()
                     entry.encryption shouldBe "HYBRID_ECIES"
@@ -234,7 +235,7 @@ class BrowserApiMailRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -260,7 +261,7 @@ class BrowserApiMailRoutingTest :
                             .secp256k1KeyPair.publicKey.bytes
                             .joinToString("") { "%02x".format(it) }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -287,7 +288,7 @@ class BrowserApiMailRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -309,7 +310,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -336,7 +337,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -363,7 +364,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -389,7 +390,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -419,7 +420,7 @@ class BrowserApiMailRoutingTest :
                             NewMailAttachmentRequest(name = "a$it.txt", mime = "text/plain", contentBase64 = "AAAA")
                         }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -446,7 +447,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -480,7 +481,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -514,7 +515,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -548,7 +549,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -575,7 +576,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val recipient = DualKeyIdentity.generate()
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -604,7 +605,7 @@ class BrowserApiMailRoutingTest :
                     // contentCid - never present in any thread, but still parses successfully, so
                     // this exercises the 404 branch specifically, not the 400/malformed-cid branch.
                     val unknownCid = harness.storage.put("never part of any thread".toByteArray())
-                    val response = client.get("/api/mail/thread/$unknownCid")
+                    val response = apiClient.get("/api/mail/thread/$unknownCid")
                     response.status shouldBe HttpStatusCode.NotFound
                 }
             } finally {
@@ -617,7 +618,7 @@ class BrowserApiMailRoutingTest :
             try {
                 testApplication {
                     application { installBrowserApi(harness.deps) }
-                    val response = client.get("/api/mail/thread/not-a-cid-at-all")
+                    val response = apiClient.get("/api/mail/thread/not-a-cid-at-all")
                     response.status shouldBe HttpStatusCode.BadRequest
                 }
             } finally {
@@ -633,7 +634,7 @@ class BrowserApiMailRoutingTest :
                     val recipient = DualKeyIdentity.generate()
 
                     val rootResponse =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -648,7 +649,7 @@ class BrowserApiMailRoutingTest :
                     val rootCid = json.decodeFromString<NewMailResponse>(rootResponse.bodyAsText()).cid
 
                     val replyResponse =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -663,7 +664,7 @@ class BrowserApiMailRoutingTest :
                         }
                     replyResponse.status shouldBe HttpStatusCode.OK
 
-                    val threadResponse = client.get("/api/mail/thread/$rootCid")
+                    val threadResponse = apiClient.get("/api/mail/thread/$rootCid")
                     threadResponse.status shouldBe HttpStatusCode.OK
                     val thread = json.decodeFromString<MailThreadNodeResponse>(threadResponse.bodyAsText())
                     thread.summary.cid shouldBe rootCid
@@ -686,7 +687,7 @@ class BrowserApiMailRoutingTest :
                     application { installBrowserApi(harness.deps) }
                     val unknownCid = harness.storage.put("never part of any attachment".toByteArray())
                     val response =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/$unknownCid",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     response.status shouldBe HttpStatusCode.NotFound
@@ -705,7 +706,7 @@ class BrowserApiMailRoutingTest :
                     val contentBase64 = Base64.getEncoder().encodeToString("hello attachment".toByteArray())
 
                     val sendResponse =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -729,16 +730,76 @@ class BrowserApiMailRoutingTest :
                     sendResponse.status shouldBe HttpStatusCode.OK
 
                     val sentEntries =
-                        json.decodeFromString<List<MailSummaryResponse>>(client.get("/api/mail/sent").bodyAsText())
+                        json.decodeFromString<List<MailSummaryResponse>>(apiClient.get("/api/mail/sent").bodyAsText())
                     val attachment = sentEntries.single().attachments.single()
                     attachment.encrypted shouldBe false
 
                     val fetchResponse =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/${attachment.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     fetchResponse.status shouldBe HttpStatusCode.OK
                     fetchResponse.bodyAsText() shouldBe "hello attachment"
+                }
+            } finally {
+                harness.stop()
+            }
+        }
+
+        test(
+            "GET /api/mail/attachment/{cid} never echoes a hostile sender MIME type: octet-stream, attachment, sandbox CSP",
+        ) {
+            val harness = MailTestHarness()
+            try {
+                testApplication {
+                    application { installBrowserApi(harness.deps) }
+                    val recipient = DualKeyIdentity.generate()
+                    val html = "<html><script>alert(1)</script></html>"
+                    val sendResponse =
+                        apiClient.post("/api/mail") {
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                json.encodeToString(
+                                    NewMailRequest(
+                                        recipientsHex = listOf(recipientHexFor(recipient)),
+                                        subject = "hostile",
+                                        body = "see attached",
+                                        attachments =
+                                            listOf(
+                                                NewMailAttachmentRequest(
+                                                    name = "evil.html",
+                                                    mime = "text/html",
+                                                    contentBase64 =
+                                                        Base64.getEncoder().encodeToString(
+                                                            html.toByteArray(),
+                                                        ),
+                                                    encrypt = false,
+                                                ),
+                                            ),
+                                    ),
+                                ),
+                            )
+                        }
+                    sendResponse.status shouldBe HttpStatusCode.OK
+                    val attachment =
+                        json
+                            .decodeFromString<List<MailSummaryResponse>>(apiClient.get("/api/mail/sent").bodyAsText())
+                            .single()
+                            .attachments
+                            .single()
+                    // the metadata keeps the sender's MIME type (no wire/JSON format change)
+                    attachment.mime shouldBe "text/html"
+
+                    val fetch =
+                        apiClient.get(
+                            "/api/mail/attachment/${attachment.cid}",
+                        ) { header("Sec-Fetch-Site", "same-origin") }
+                    fetch.status shouldBe HttpStatusCode.OK
+                    fetch.headers[HttpHeaders.ContentType] shouldBe "application/octet-stream"
+                    fetch.headers[HttpHeaders.ContentDisposition]!!.startsWith("attachment") shouldBe true
+                    fetch.headers["X-Content-Type-Options"] shouldBe "nosniff"
+                    fetch.headers.getAll("Content-Security-Policy")!!.any { it.contains("sandbox") } shouldBe true
+                    fetch.bodyAsText() shouldBe html
                 }
             } finally {
                 harness.stop()
@@ -756,7 +817,7 @@ class BrowserApiMailRoutingTest :
                     val contentBase64 = Base64.getEncoder().encodeToString("top secret attachment".toByteArray())
 
                     val sendResponse =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -780,12 +841,12 @@ class BrowserApiMailRoutingTest :
                     sendResponse.status shouldBe HttpStatusCode.OK
 
                     val sentEntries =
-                        json.decodeFromString<List<MailSummaryResponse>>(client.get("/api/mail/sent").bodyAsText())
+                        json.decodeFromString<List<MailSummaryResponse>>(apiClient.get("/api/mail/sent").bodyAsText())
                     val attachment = sentEntries.single().attachments.single()
                     attachment.encrypted shouldBe true
 
                     val fetchResponse =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/${attachment.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     fetchResponse.status shouldBe HttpStatusCode.OK
@@ -818,7 +879,7 @@ class BrowserApiMailRoutingTest :
                         "evil\".txt\\backslash\r\nX-Injected-Header: hacked\r\nSet-Cookie: sess=hijacked\r\n"
 
                     val sendResponse =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -841,12 +902,12 @@ class BrowserApiMailRoutingTest :
                     sendResponse.status shouldBe HttpStatusCode.OK
 
                     val sentEntries =
-                        json.decodeFromString<List<MailSummaryResponse>>(client.get("/api/mail/sent").bodyAsText())
+                        json.decodeFromString<List<MailSummaryResponse>>(apiClient.get("/api/mail/sent").bodyAsText())
                     val attachment = sentEntries.single().attachments.single()
                     attachment.name shouldBe craftedName
 
                     val fetchResponse =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/${attachment.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     fetchResponse.status shouldBe HttpStatusCode.OK

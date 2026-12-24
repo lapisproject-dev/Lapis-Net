@@ -146,7 +146,7 @@ messages):
 ./gradlew :lapis-net-browser:run
 ----
 
-It prints the local address to open in a browser and the identity fingerprint. For calls it also prints a link of the form `http://127.0.0.1:7878/call.html#t=<token>` (same device only: the token is regenerated on every start and must not be shared or logged; open the link from the console, a bare `/call.html` is refused). The HTTP port is
+It prints the local address to open in a browser, including a one-time-per-start secret in the fragment (`http://127.0.0.1:7878/#t=<token>`), and the identity fingerprint. Open that link from the console: the token authorizes the whole local API, it is kept per browser tab (a new tab needs the link again), and a bare `http://127.0.0.1:7878/` shows only a hint. Scripts (`curl`) send the token in the header `X-Lapis-Token: <token>` on every `/api` request; a state-changing request from a browser also needs a loopback `Origin`. The token is regenerated on every start and must not be shared or logged (a service manager that captures stdout keeps it in its log). Attachments are always downloaded, never shown inline. For calls it also prints a link of the form `http://127.0.0.1:7878/call.html#t=<token>` (same device only: the token is regenerated on every start and must not be shared or logged; open the link from the console, a bare `/call.html` is refused). The HTTP port is
 currently fixed at `7878` (there is no environment variable for it yet), so only one browser node can
 run per machine; a second instance on the same machine fails with "address already in use" and would
 also share the same identity and storage directory unless `LAPISNET_HOME` is changed. State lives under

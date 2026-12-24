@@ -127,6 +127,7 @@ private class MinimalHarness {
         sentFolder = SentFolder()
         deps =
             BrowserApiDependencies(
+                TEST_API_TOKEN,
                 identity,
                 node,
                 storage,
@@ -222,7 +223,7 @@ class BrowserCidLengthOverflowDosTest :
 
                     val start = System.nanoTime()
                     val response =
-                        client.post("/api/karma") {
+                        apiClient.post("/api/karma") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -237,7 +238,7 @@ class BrowserCidLengthOverflowDosTest :
 
                     // Confirms the server process is still alive and serving other routes - the
                     // strongest evidence the malicious request above didn't crash/OOM the JVM.
-                    val identityResponse = client.get("/api/identity")
+                    val identityResponse = apiClient.get("/api/identity")
                     identityResponse.status shouldBe HttpStatusCode.OK
                 }
             } finally {

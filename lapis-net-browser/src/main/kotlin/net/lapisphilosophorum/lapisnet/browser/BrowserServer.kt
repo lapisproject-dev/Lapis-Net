@@ -17,6 +17,7 @@ import net.lapisphilosophorum.lapisnet.call.WebRtcCallMediaEngine
 import net.lapisphilosophorum.lapisnet.chain.ElectrumMode
 import net.lapisphilosophorum.lapisnet.chain.ElectrumTransport
 import net.lapisphilosophorum.lapisnet.chain.ElectrumTransportPolicy
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import net.lapisphilosophorum.lapisnet.directory.AnonymousCapability
 import net.lapisphilosophorum.lapisnet.directory.AnonymousPeerRecordGossip
 import net.lapisphilosophorum.lapisnet.directory.DhtOutbox
@@ -124,6 +125,23 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toKotlinDuration
 
 private val logger = KotlinLogging.logger {}
+
+/** Creates [dataDirectory] as 0700 and pulls an existing tree down to owner-only; logs counters, never paths. */
+internal fun hardenDataDirectory(dataDirectory: Path) {
+    OwnerOnlyFiles.createDirectories(dataDirectory)
+    val report = OwnerOnlyFiles.tighten(dataDirectory)
+    if (!report.posix) return
+    if (report.directoriesTightened + report.filesTightened > 0) {
+        logger.info {
+            "data directory permissions tightened to owner-only " +
+                "(${report.directoriesTightened} directories, ${report.filesTightened} files)"
+        }
+    }
+    if (report.notPermitted > 0) {
+        logger.warn { "${report.notPermitted} data directory entries could not be restricted to the owner" }
+    }
+    if (report.truncated) logger.warn { "data directory permission check stopped at its entry limit" }
+}
 
 /** V0.10.0-G: connect timeout of a call with exposed media: the ACCEPT crosses a circuit first (assumption). */
 private val ANONYMOUS_CALL_CONNECT_TIMEOUT = java.time.Duration.ofSeconds(45)
@@ -303,6 +321,13 @@ class BrowserServer private constructor(
      * server, never logged by one). Print it to the local console only; do not write it to log files. */
     val callRemoteControlUrl: String get() = "http://127.0.0.1:$boundPort/call.html#t=${callToken.hex}"
 
+    /**
+     * The start URL of the UI. The fragment carries the per-start API token (a fragment is never sent to a server and
+     * never leaks through `Referer`); `auth.js` moves it into `sessionStorage` and removes it from the address bar. It
+     * authorizes the WHOLE local API - print it to the console only, never to a logger.
+     */
+    val uiUrl: String get() = "http://127.0.0.1:$boundPort/#t=${callToken.hex}"
+
     /** `true` iff calls are wired (a usable media engine was available at start-up). */
     val callsAvailable: Boolean get() = callEventHub != null
 
@@ -311,6 +336,9 @@ class BrowserServer private constructor(
     internal val callEventHubForTesting: CallEventHub? get() = callEventHub
 
     internal val callTokenForTesting: CallSessionToken get() = callToken
+
+    /** Test seam: the token of the whole local API - the same instance as [callTokenForTesting]. */
+    internal val apiTokenForTesting: CallSessionToken get() = callToken
 
     internal val supervisorForTesting: NodeServiceSupervisor get() = supervisor
 
@@ -611,6 +639,9 @@ class BrowserServer private constructor(
             // same reverse-of-attach-order contract this class's own stop() documents for the
             // ordinary (non-failure) shutdown path.
             val cleanupOnFailure = mutableListOf<() -> Unit>()
+            // Local-API hardening: the data directory (and everything already in it) is owner-only before any store
+            // opens. Counters only in the log, never a path.
+            hardenDataDirectory(dataDirectory)
             try {
                 // V0.10.0-J1a: effective values (anonymity mode switches DHT, auto-relay and publishing off)
                 val wiring = config.wiring.effective()
@@ -1461,6 +1492,7 @@ class BrowserServer private constructor(
                 }
                 val deps =
                     BrowserApiDependencies(
+                        callToken,
                         identity,
                         node,
                         storage,

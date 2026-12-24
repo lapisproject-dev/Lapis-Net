@@ -4,7 +4,8 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * V0.8.7b - the per-process secret that authorizes the browser call remote control.
+ * The per-process secret that authorizes the WHOLE local `/api` (originally V0.8.7b: the call remote control only;
+ * local-API hardening extended it to every route, see [installApiAccessGuard]).
  *
  * 32 random bytes, generated once per [BrowserServer] start, handed to the user only through the
  * start URL's fragment (`/call.html#t=<hex>`; a fragment is never sent to a server, never logged by
@@ -34,12 +35,11 @@ class CallSessionToken private constructor(
             return digest.digest().copyOf(SCOPE_BYTES).toHexString()
         }
 
-    /** Constant-time comparison against a candidate hex string; malformed input yields `false`. */
-    fun matches(candidateHex: String?): Boolean {
-        if (candidateHex == null || candidateHex.length != bytes.size * 2) return false
-        val decoded = decodeHexOrNull(candidateHex) ?: return false
-        return MessageDigest.isEqual(bytes, decoded)
-    }
+    /**
+     * Constant-time comparison against a candidate hex string; malformed input yields `false`. Delegates to
+     * [constantTimeTokenEquals] (decode, then `MessageDigest.isEqual`).
+     */
+    fun matches(candidateHex: String?): Boolean = constantTimeTokenEquals(bytes, candidateHex)
 
     override fun toString(): String = "CallSessionToken(<redacted>)"
 
@@ -51,18 +51,6 @@ class CallSessionToken private constructor(
             val bytes = ByteArray(SIZE_BYTES)
             random.nextBytes(bytes)
             return CallSessionToken(bytes)
-        }
-
-        private fun decodeHexOrNull(hex: String): ByteArray? {
-            if (hex.length % 2 != 0) return null
-            val out = ByteArray(hex.length / 2)
-            for (i in out.indices) {
-                val hi = Character.digit(hex[i * 2], 16)
-                val lo = Character.digit(hex[i * 2 + 1], 16)
-                if (hi < 0 || lo < 0) return null
-                out[i] = ((hi shl 4) or lo).toByte()
-            }
-            return out
         }
     }
 }

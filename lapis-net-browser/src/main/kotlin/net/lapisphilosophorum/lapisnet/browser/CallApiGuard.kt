@@ -55,8 +55,11 @@ private class Rejection(
  */
 internal fun Route.installCallApiGuard(deps: CallApiDependencies) {
     intercept(ApplicationCallPipeline.Plugins) {
-        call.response.header(HttpHeaders.CacheControl, "no-store")
-        call.response.header("Referrer-Policy", "no-referrer")
+        // the global access guard / security headers may have set these already - never send a duplicate
+        if (!call.response.headers.contains(HttpHeaders.CacheControl)) {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+        }
+        if (!call.response.headers.contains("Referrer-Policy")) call.response.header("Referrer-Policy", "no-referrer")
         val rejection = evaluateCallGuard(call, deps)
         if (rejection != null) {
             call.respond(rejection.status, ErrorResponse(rejection.message))

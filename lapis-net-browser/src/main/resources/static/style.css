@@ -616,3 +616,99 @@ button:disabled { opacity: 0.5; cursor: default; }
 .call-exposure { margin-top: 0.6rem; flex: 1 1 100%; }
 .call-exposure-actions { display: flex; gap: 0.5rem; margin-top: 0.6rem; flex-wrap: wrap; }
 .call-card { flex-wrap: wrap; }
+
+/* ---- mail.html page styles (moved out of an inline <style> block for the CSP) ---- */
+  #mail-nav a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  #mail-nav a:hover { text-decoration: underline; }
+  main#mail-main { max-width: 900px; margin: 0 auto; padding: 1rem; display: flex; flex-direction: column; gap: 1.5rem; }
+  section.mail-panel { background: var(--panel-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+  section.mail-panel h2 { margin-top: 0; }
+  #compose-form { display: flex; flex-direction: column; gap: 0.6rem; }
+  #compose-form label { font-size: 0.85rem; color: var(--muted); }
+  #compose-form input[type="text"], #compose-form textarea, #compose-form select {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; padding: 0.5rem; font-family: inherit;
+  }
+  #compose-form textarea { min-height: 8rem; resize: vertical; }
+  #mail-main #compose-count { font-size: 0.8rem; color: var(--muted); }
+  #compose-attachments { display: flex; flex-direction: column; gap: 0.5rem; }
+  .mail-attachment-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+  .mail-attachment-row label { display: flex; gap: 0.3rem; align-items: center; font-size: 0.85rem; }
+  #mail-main #compose-status { font-size: 0.85rem; color: var(--muted); }
+  #folder-toggle { display: flex; gap: 0.5rem; }
+  #folder-toggle button.active { outline: 2px solid var(--accent); }
+  ul#mail-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+  .mail-item { border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem; background: var(--bg); }
+  .mail-item-header { display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); }
+  .mail-subject { font-weight: 600; margin: 0.3rem 0; }
+  .mail-body-preview { white-space: pre-wrap; word-break: break-word; margin: 0.3rem 0; font-family: inherit; }
+  .mail-attachments { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.4rem; }
+  .mail-attachment-item { display: flex; gap: 0.4rem; align-items: center; font-size: 0.85rem; }
+  #compose-forwarded { border: 1px solid var(--border); border-radius: 4px; padding: 0.5rem; margin: 0; }
+  #compose-forwarded[hidden], #compose-forward-banner[hidden], #compose-stop-waiting[hidden] { display: none; }
+  .compose-forwarded-note, #compose-forwarded legend { font-size: 0.85rem; color: var(--muted); }
+  .compose-forwarded-note { margin: 0 0 0.4rem; }
+  .mail-forwarded-size { color: var(--muted); font-size: 0.85rem; }
+  .mail-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+  #mail-anonymity-notice { margin: 0; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 4px; font-size: 0.85rem; }
+  #mail-anonymity-notice[hidden] { display: none; }
+  .mail-decryption-failed { color: var(--badge-low-text); font-style: italic; }
+  #thread-view { display: none; flex-direction: column; gap: 0.5rem; }
+  #thread-view.visible { display: flex; }
+  .thread-node { border-left: 2px solid var(--border); padding-left: 0.6rem; }
+
+/* ---- dm.html page styles (moved out of an inline <style> block for the CSP) ---- */
+  #dm-nav a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  #dm-nav a:hover { text-decoration: underline; }
+  main#dm-main { max-width: 900px; margin: 0 auto; padding: 1rem; display: flex; flex-direction: column; gap: 1.5rem; }
+  section.dm-panel { background: var(--panel-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+  section.dm-panel h2 { margin-top: 0; }
+  #dm-open-form { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  #dm-open-form input[type="text"] {
+    flex: 1; min-width: 16rem; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; padding: 0.5rem; font-family: inherit;
+  }
+  ul#dm-conversation-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+  .dm-conversation-item {
+    border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem; background: var(--bg);
+    cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem;
+  }
+  .dm-conversation-item.active { outline: 2px solid var(--accent); }
+  .dm-conversation-header { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; color: var(--muted); }
+  .dm-conversation-preview { white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .dm-quarantine-badge { color: var(--badge-low-text); font-style: italic; font-size: 0.8rem; }
+  #dm-thread-peer { font-weight: 600; }
+  #dm-contact-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+  #dm-remove-confirm { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; margin-bottom: 0.5rem; }
+  #dm-remove-confirm p { margin: 0 0 0.5rem 0; }
+  #dm-remove-confirm-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  #dm-contact-status button, #dm-remove-confirm button { min-width: 24px; min-height: 24px; }
+  #dm-contact-status button:focus-visible, #dm-remove-confirm button:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  #dm-contact-status [hidden], #dm-remove-confirm[hidden] { display: none; }
+  ul#dm-message-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; max-height: 24rem; overflow-y: auto; }
+  .dm-message-item { border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem; }
+  .dm-message-item.outbound { background: var(--bg); align-self: flex-end; }
+  .dm-message-item.inbound { background: var(--panel-bg); }
+  .dm-message-header { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.8rem; color: var(--muted); }
+  .dm-message-body { white-space: pre-wrap; word-break: break-word; margin: 0.3rem 0; font-family: inherit; }
+  .dm-message-attachments { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.3rem; }
+  .dm-message-attachment-item { display: flex; gap: 0.4rem; align-items: center; font-size: 0.85rem; }
+  #dm-compose-form { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.75rem; }
+  #dm-compose-body { width: 100%; min-height: 5rem; resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 0.5rem; font-family: inherit; }
+  #dm-compose-attachments { display: flex; flex-direction: column; gap: 0.4rem; }
+  .dm-attachment-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+  #dm-compose-status { font-size: 0.85rem; color: var(--muted); }
+  #dm-anonymity-notice { margin: 0; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 4px; font-size: 0.85rem; }
+  #dm-anonymity-notice[hidden], #dm-attachment-note[hidden] { display: none; }
+  #dm-attachment-note { font-size: 0.85rem; color: var(--muted); }
+  .dm-attachment-plain { font-size: 0.85rem; }
+  .dm-forward-picker { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.4rem; font-size: 0.85rem; }
+  .dm-forward-empty { margin: 0; color: var(--muted); }
+  #dm-forwarded { border: 1px solid var(--border); border-radius: 4px; padding: 0.5rem; margin: 0; }
+  #dm-forwarded legend, #dm-forward-note, #dm-add-attachment-forward-note, .dm-forwarded-size { font-size: 0.85rem; color: var(--muted); }
+  #dm-forward-note { margin: 0; }
+  #dm-forward-banner[hidden], #dm-forwarded[hidden], #dm-forward-note[hidden], #dm-add-attachment-forward-note[hidden],
+  #dm-stop-waiting[hidden], .dm-forward-button[hidden], .dm-forward-empty[hidden], .dm-forward-target[hidden],
+  .dm-forward-continue[hidden] { display: none; }

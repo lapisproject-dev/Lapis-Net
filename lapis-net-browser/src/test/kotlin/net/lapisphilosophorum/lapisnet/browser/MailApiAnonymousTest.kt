@@ -103,6 +103,7 @@ private class MailAnonHarness(
     val mailSender = MailSender(pubsub, storage, anonymous = true).also { it.installAnonymousTransport(transport) }
     val deps =
         BrowserApiDependencies(
+            TEST_API_TOKEN,
             identity,
             node,
             storage,
@@ -207,7 +208,7 @@ class MailApiAnonymousTest :
                     ) {
                         h.transport.failure = failure
                         val response =
-                            client.post("/api/mail") {
+                            apiClient.post("/api/mail") {
                                 contentType(ContentType.Application.Json)
                                 setBody(mailJson.encodeToString(NewMailRequest(listOf(recipient), "s", "b")))
                             }
@@ -231,7 +232,7 @@ class MailApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 mailJson.encodeToString(
@@ -261,7 +262,7 @@ class MailApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 mailJson.encodeToString(
@@ -314,7 +315,7 @@ class MailApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val sent =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 mailJson.encodeToString(
@@ -337,7 +338,7 @@ class MailApiAnonymousTest :
                     sent.status shouldBe HttpStatusCode.OK
                     val localCid = MessageBodyCodec.cidFor(content).toString()
                     val served =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/$localCid",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     served.status shouldBe HttpStatusCode.OK
@@ -345,7 +346,7 @@ class MailApiAnonymousTest :
 
                     val started = System.nanoTime()
                     val missing =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/$foreign",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     missing.status shouldBe HttpStatusCode.NotFound
@@ -405,15 +406,15 @@ class MailApiAnonymousTest :
                         net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchResult
                             .Found(blob)
                     val crossUrl = "/api/mail/attachment/${encryptedRef.cid}"
-                    client.get(crossUrl) { header("Sec-Fetch-Site", "cross-site") }.status shouldBe
+                    apiClient.get(crossUrl) { header("Sec-Fetch-Site", "cross-site") }.status shouldBe
                         HttpStatusCode.Forbidden
-                    client.get(crossUrl) { header(HttpHeaders.Origin, "https://attacker.example") }.status shouldBe
+                    apiClient.get(crossUrl) { header(HttpHeaders.Origin, "https://attacker.example") }.status shouldBe
                         HttpStatusCode.Forbidden
                     // fix wave F7: no Sec-Fetch-Site, Origin or Referer at all (old Safari, cross-site <img>)
-                    client.get(crossUrl).status shouldBe HttpStatusCode.Forbidden
+                    apiClient.get(crossUrl).status shouldBe HttpStatusCode.Forbidden
                     h.client.calls.get() shouldBe 0
                     val plain =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/${plainRef.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     plain.status shouldBe HttpStatusCode.NotFound
@@ -425,7 +426,7 @@ class MailApiAnonymousTest :
                             net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchFailure.TIMEOUT,
                         )
                     val slow =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/${encryptedRef.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     slow.status shouldBe HttpStatusCode.GatewayTimeout
@@ -435,7 +436,7 @@ class MailApiAnonymousTest :
                         net.lapisphilosophorum.lapisnet.dmonion.attachment.AttachmentFetchResult
                             .Found(blob)
                     val ok =
-                        client.get(
+                        apiClient.get(
                             "/api/mail/attachment/${encryptedRef.cid}",
                         ) { header("Sec-Fetch-Site", "same-origin") }
                     ok.status shouldBe HttpStatusCode.OK
@@ -462,7 +463,7 @@ class MailApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val sent =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 mailJson.encodeToString(
@@ -499,13 +500,13 @@ class MailApiAnonymousTest :
                         h.storage.isServed(ref.cid) shouldBe false
                         // still readable locally (the onion attachment server loads via getLocal)
                         val response =
-                            client.get(
+                            apiClient.get(
                                 "/api/mail/attachment/${ref.cid}",
                             ) { header("Sec-Fetch-Site", "same-origin") }
                         response.status shouldBe HttpStatusCode.OK
                     }
                     refs.single { it.encryptionKey == null }.let {
-                        client
+                        apiClient
                             .get(
                                 "/api/mail/attachment/${it.cid}",
                             ) { header("Sec-Fetch-Site", "same-origin") }
@@ -513,7 +514,7 @@ class MailApiAnonymousTest :
                             "plain attachment"
                     }
                     refs.single { it.encryptionKey != null }.let {
-                        client
+                        apiClient
                             .get(
                                 "/api/mail/attachment/${it.cid}",
                             ) { header("Sec-Fetch-Site", "same-origin") }
@@ -540,7 +541,7 @@ class MailApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 forwardBody(
@@ -603,7 +604,7 @@ class MailApiAnonymousTest :
                     testApplication {
                         application { installBrowserApi(h.deps) }
                         val response =
-                            client.post("/api/mail") {
+                            apiClient.post("/api/mail") {
                                 contentType(ContentType.Application.Json)
                                 setBody(forwardBody(recipient, messageCid, remoteOne.ref.cid.toString()))
                             }
@@ -641,7 +642,7 @@ class MailApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val tooLarge =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(forwardBody(recipient, bigMessage, big.ref.cid.toString()))
                         }
@@ -649,7 +650,7 @@ class MailApiAnonymousTest :
                     tooLarge.bodyAsText() shouldBe """{"error":"mail-too-large-anonymous"}"""
                     h.transport.failure = MailAnonymousFailure.RECIPIENT_NOT_REACHABLE_ANONYMOUSLY
                     val unreachable =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(forwardBody(recipient, smallMessage, small.ref.cid.toString()))
                         }
@@ -675,20 +676,20 @@ class MailApiAnonymousTest :
                 testApplication {
                     application { installBrowserApi(h.deps) }
                     val unknownMessage =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(forwardBody(recipient, rawCidOf(ByteArray(9)).toString(), one.ref.cid.toString()))
                         }
                     unknownMessage.status shouldBe HttpStatusCode.NotFound
                     val unknownAttachment =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(forwardBody(recipient, messageCid, rawCidOf(ByteArray(9)).toString()))
                         }
                     unknownAttachment.status shouldBe HttpStatusCode.NotFound
                     // an extra field (a key or a size) is rejected as malformed; it is never read
                     val withKey =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 """{"recipientsHex":["$recipient"],"subject":"s","body":"b","forwardAttachments":""" +
@@ -714,13 +715,13 @@ class MailApiAnonymousTest :
                 val messageCid = h.addForeignMail(origin, listOf(one.ref))
                 testApplication {
                     application { installBrowserApi(h.deps) }
-                    client
+                    apiClient
                         .post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             header("Sec-Fetch-Site", "cross-site")
                             setBody(forwardBody(recipient, messageCid, one.ref.cid.toString()))
                         }.status shouldBe HttpStatusCode.Forbidden
-                    client
+                    apiClient
                         .post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             header(HttpHeaders.Origin, "https://attacker.example")
@@ -754,7 +755,7 @@ class MailApiAnonymousTest :
                             )
                         }
                     val response =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 mailJson.encodeToString(
@@ -773,7 +774,7 @@ class MailApiAnonymousTest :
                         }
                     response.status shouldBe HttpStatusCode.PayloadTooLarge
                     val plain =
-                        client.post("/api/mail") {
+                        apiClient.post("/api/mail") {
                             contentType(ContentType.Application.Json)
                             setBody(mailJson.encodeToString(NewMailRequest(listOf(recipient), "s", "b")))
                         }

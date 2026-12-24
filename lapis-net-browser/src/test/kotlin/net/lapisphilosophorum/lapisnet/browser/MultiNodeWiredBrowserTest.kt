@@ -89,6 +89,7 @@ private fun postJson(
             .newBuilder(URI("$base$path"))
             .header("Content-Type", "application/json")
             .header("Origin", base)
+            .header(API_TOKEN_HEADER, tokenForPort(port) ?: "")
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build(),
         HttpResponse.BodyHandlers.ofString(),

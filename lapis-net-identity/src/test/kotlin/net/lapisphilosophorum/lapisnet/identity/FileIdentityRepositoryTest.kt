@@ -24,6 +24,17 @@ class FileIdentityRepositoryTest :
         beforeEach { tempDir = createTempDirectory("lapis-net-identity-test") }
         afterEach { tempDir.toFile().deleteRecursively() }
 
+        test("a missing parent of the identity directory is created owner-only (local-API hardening)") {
+            if (supportsPosix) {
+                val repository = FileIdentityRepository(tempDir.resolve("home/nested/identity"))
+                repository.generateAndSave()
+                for (relative in listOf("home", "home/nested", "home/nested/identity")) {
+                    PosixFilePermissions.toString(Files.getPosixFilePermissions(tempDir.resolve(relative))) shouldBe
+                        "rwx------"
+                }
+            }
+        }
+
         test("loadDefault on an empty repository returns null") {
             val repository = FileIdentityRepository(tempDir.resolve("identity"))
             repository.loadDefault().shouldBeNull()

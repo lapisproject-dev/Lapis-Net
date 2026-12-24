@@ -4,6 +4,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ipfs.cid.Cid
 import io.libp2p.core.Connection
 import io.libp2p.core.PeerId
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import net.lapisphilosophorum.lapisnet.core.ratelimit.FixedWindowRateLimiter
 import net.lapisphilosophorum.lapisnet.directory.DhtOutbox
 import net.lapisphilosophorum.lapisnet.directory.OutboxEntry
@@ -3836,7 +3837,7 @@ class DmSessionManager private constructor(
             anonymous: Boolean = false,
         ): DmSessionManager {
             require(anonymous || mailboxGossip != null) { "a direct-mode manager needs a MailboxGossip" }
-            Files.createDirectories(sessionStoreDirectory)
+            OwnerOnlyFiles.createDirectories(sessionStoreDirectory)
             if ("posix" in sessionStoreDirectory.fileSystem.supportedFileAttributeViews()) {
                 runCatching {
                     Files.setPosixFilePermissions(sessionStoreDirectory, PosixFilePermissions.fromString("rwx------"))

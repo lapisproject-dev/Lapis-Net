@@ -1,6 +1,7 @@
 package net.lapisphilosophorum.lapisnet.identity
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -54,7 +55,7 @@ class FileIdentityRepository(
         // The directory holds no secret bytes by itself (unlike the keystore files it contains),
         // so a brief default-permission window between creation and hardening is an acceptable
         // trade for the simpler `createDirectories` call, which also creates any missing parents.
-        Files.createDirectories(baseDirectory)
+        OwnerOnlyFiles.createDirectories(baseDirectory)
         hardenPermissions(baseDirectory, DIRECTORY_PERMISSIONS)
     }
 

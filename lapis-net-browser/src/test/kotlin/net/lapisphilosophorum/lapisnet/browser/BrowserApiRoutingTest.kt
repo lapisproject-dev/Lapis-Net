@@ -75,6 +75,7 @@ private class TestHarness(
         sentFolder = SentFolder()
         deps =
             BrowserApiDependencies(
+                TEST_API_TOKEN,
                 identity,
                 node,
                 storage,
@@ -128,7 +129,7 @@ class BrowserApiRoutingTest :
             try {
                 testApplication {
                     application { installBrowserApi(harness.deps) }
-                    val response = client.get("/api/identity")
+                    val response = apiClient.get("/api/identity")
                     response.status shouldBe HttpStatusCode.OK
                     val body = json.decodeFromString<IdentityResponse>(response.bodyAsText())
                     body.fingerprint shouldBe
@@ -147,11 +148,11 @@ class BrowserApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
 
-                    val empty = client.get("/api/timeline")
+                    val empty = apiClient.get("/api/timeline")
                     json.decodeFromString<List<TimelinePostResponse>>(empty.bodyAsText()) shouldBe emptyList()
 
                     val postResponse =
-                        client.post("/api/posts") {
+                        apiClient.post("/api/posts") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewPostRequest("hello from the routing test")))
                         }
@@ -159,7 +160,7 @@ class BrowserApiRoutingTest :
                     val posted = json.decodeFromString<NewPostResponse>(postResponse.bodyAsText())
                     posted.cid.isNotBlank() shouldBe true
 
-                    val timeline = client.get("/api/timeline")
+                    val timeline = apiClient.get("/api/timeline")
                     val entries = json.decodeFromString<List<TimelinePostResponse>>(timeline.bodyAsText())
                     entries.size shouldBe 1
                     entries.single().text shouldBe "hello from the routing test"
@@ -194,7 +195,7 @@ class BrowserApiRoutingTest :
                     harness.posts.announce(
                         PostAnnouncement.create(harness.identity.secp256k1KeyPair, "mine".toByteArray()),
                     )
-                    val timeline = client.get("/api/timeline")
+                    val timeline = apiClient.get("/api/timeline")
                     timeline.status shouldBe HttpStatusCode.OK
                     json.decodeFromString<List<TimelinePostResponse>>(timeline.bodyAsText()).size shouldBe 1
                 }
@@ -225,7 +226,7 @@ class BrowserApiRoutingTest :
                             "",
                         ) { "%02x".format(it) }
                     val trustResponse =
-                        client.post("/api/trust") {
+                        apiClient.post("/api/trust") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -235,7 +236,7 @@ class BrowserApiRoutingTest :
                         }
                     trustResponse.status shouldBe HttpStatusCode.OK
 
-                    val timeline = client.get("/api/timeline")
+                    val timeline = apiClient.get("/api/timeline")
                     val entries = json.decodeFromString<List<TimelinePostResponse>>(timeline.bodyAsText())
                     val entry = entries.single { it.text == "post from someone else" }
                     entry.credibilityLevel shouldBe CredibilityLevel.RESOLVED.name
@@ -273,7 +274,7 @@ class BrowserApiRoutingTest :
                     // TimelineBuilder.build's filtering rule, NO_PATH entries are NEVER filtered
                     // out (only a genuinely low RESOLVED score is), so this entry is already
                     // visible in the default (non-includeFiltered) view.
-                    val beforeTrust = client.get("/api/timeline")
+                    val beforeTrust = apiClient.get("/api/timeline")
                     val beforeEntries = json.decodeFromString<List<TimelinePostResponse>>(beforeTrust.bodyAsText())
                     val entryBeforeTrust =
                         beforeEntries.single {
@@ -291,7 +292,7 @@ class BrowserApiRoutingTest :
                     // The real client flow: feed the exact string read off the response straight
                     // into POST /api/trust, no local recomputation.
                     val trustResponse =
-                        client.post("/api/trust") {
+                        apiClient.post("/api/trust") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -305,7 +306,7 @@ class BrowserApiRoutingTest :
                         }
                     trustResponse.status shouldBe HttpStatusCode.OK
 
-                    val afterTrust = client.get("/api/timeline")
+                    val afterTrust = apiClient.get("/api/timeline")
                     val afterEntries = json.decodeFromString<List<TimelinePostResponse>>(afterTrust.bodyAsText())
                     val entryAfterTrust =
                         afterEntries.single {
@@ -327,7 +328,7 @@ class BrowserApiRoutingTest :
 
                     val tooLong = "a".repeat(MAX_POST_BODY_BYTES + 1)
                     val response =
-                        client.post("/api/posts") {
+                        apiClient.post("/api/posts") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewPostRequest(tooLong)))
                         }
@@ -348,14 +349,14 @@ class BrowserApiRoutingTest :
                     application { installBrowserApi(harness.deps) }
 
                     val postResponse =
-                        client.post("/api/posts") {
+                        apiClient.post("/api/posts") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewPostRequest("a post to like")))
                         }
                     val posted = json.decodeFromString<NewPostResponse>(postResponse.bodyAsText())
 
                     val karmaResponse =
-                        client.post("/api/karma") {
+                        apiClient.post("/api/karma") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewKarmaVoteRequest(posted.cid)))
                         }
@@ -364,7 +365,7 @@ class BrowserApiRoutingTest :
                     karmaBody.targetCid shouldBe posted.cid
                     karmaBody.karmaVoteCount shouldBe 1
 
-                    val timeline = client.get("/api/timeline")
+                    val timeline = apiClient.get("/api/timeline")
                     val entries = json.decodeFromString<List<TimelinePostResponse>>(timeline.bodyAsText())
                     val entry = entries.single { it.cid == posted.cid }
                     entry.karmaVoteCount shouldBe 1
@@ -387,7 +388,7 @@ class BrowserApiRoutingTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/karma") {
+                        apiClient.post("/api/karma") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewKarmaVoteRequest("not-a-real-cid")))
                         }
@@ -417,6 +418,7 @@ class BrowserApiRoutingTest :
             val sentFolder = SentFolder()
             val deps =
                 BrowserApiDependencies(
+                    TEST_API_TOKEN,
                     identity,
                     node,
                     storage,
@@ -434,14 +436,14 @@ class BrowserApiRoutingTest :
                     application { installBrowserApi(deps) }
 
                     val postResponse =
-                        client.post("/api/posts") {
+                        apiClient.post("/api/posts") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewPostRequest("a post that cannot be liked")))
                         }
                     val posted = json.decodeFromString<NewPostResponse>(postResponse.bodyAsText())
 
                     val response =
-                        client.post("/api/karma") {
+                        apiClient.post("/api/karma") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(NewKarmaVoteRequest(posted.cid)))
                         }
@@ -469,7 +471,7 @@ class BrowserApiRoutingTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/trust") {
+                        apiClient.post("/api/trust") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(TrustRequest("not-hex-at-all", trustMicros = 500_000)))
                         }
@@ -488,7 +490,7 @@ class BrowserApiRoutingTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/peers/connect") {
+                        apiClient.post("/api/peers/connect") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(ConnectPeerRequest("not a real multiaddr")))
                         }
@@ -508,7 +510,7 @@ class BrowserApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
 
-                    val response = client.get("/api/peers")
+                    val response = apiClient.get("/api/peers")
                     response.status shouldBe HttpStatusCode.OK
                     val body = json.decodeFromString<PeersResponse>(response.bodyAsText())
                     body.peers shouldBe emptyList()
@@ -524,7 +526,7 @@ class BrowserApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
 
-                    val response = client.get("/api/connect/info")
+                    val response = apiClient.get("/api/connect/info")
                     response.status shouldBe HttpStatusCode.OK
                     val body = json.decodeFromString<ConnectInfoResponse>(response.bodyAsText())
                     val expectedHex =
@@ -546,7 +548,7 @@ class BrowserApiRoutingTest :
                 testApplication {
                     application { installBrowserApi(harness.deps) }
 
-                    val response = client.get("/api/connect/qr.svg")
+                    val response = apiClient.get("/api/connect/qr.svg")
                     response.status shouldBe HttpStatusCode.OK
                     response.contentType()?.withoutParameters() shouldBe ContentType.Image.SVG
                     response.bodyAsText().startsWith("<svg") shouldBe true
@@ -563,7 +565,7 @@ class BrowserApiRoutingTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/connect/uri") {
+                        apiClient.post("/api/connect/uri") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(ConnectUriRequest("not a lapisnet uri at all")))
                         }
@@ -595,7 +597,7 @@ class BrowserApiRoutingTest :
                         otherDeviceIdentity.secp256k1KeyPair.publicKey.bytes
                             .joinToString("") { "%02x".format(it) }
                     val response =
-                        client.post("/api/self-link") {
+                        apiClient.post("/api/self-link") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(SelfLinkRequest(targetHex, label = "phone")))
                         }
@@ -603,7 +605,7 @@ class BrowserApiRoutingTest :
                     val body = json.decodeFromString<SelfLinkResponse>(response.bodyAsText())
                     body.trustMicros shouldBe 1_000_000
 
-                    val timeline = client.get("/api/timeline")
+                    val timeline = apiClient.get("/api/timeline")
                     val entries = json.decodeFromString<List<TimelinePostResponse>>(timeline.bodyAsText())
                     val entry = entries.single { it.text == "post from my other device" }
                     entry.credibilityLevel shouldBe CredibilityLevel.RESOLVED.name
@@ -624,7 +626,7 @@ class BrowserApiRoutingTest :
                         harness.identity.secp256k1KeyPair.publicKey.bytes
                             .joinToString("") { "%02x".format(it) }
                     val response =
-                        client.post("/api/self-link") {
+                        apiClient.post("/api/self-link") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(SelfLinkRequest(ownHex)))
                         }
@@ -643,7 +645,7 @@ class BrowserApiRoutingTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/self-link") {
+                        apiClient.post("/api/self-link") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(SelfLinkRequest("not-hex-at-all")))
                         }
@@ -668,7 +670,7 @@ class BrowserApiRoutingTest :
                     val tooLongLabel = "a".repeat(VeritasGrantCodec.MAX_COMMENT_BYTES + 1)
 
                     val response =
-                        client.post("/api/self-link") {
+                        apiClient.post("/api/self-link") {
                             contentType(ContentType.Application.Json)
                             setBody(json.encodeToString(SelfLinkRequest(targetHex, label = tooLongLabel)))
                         }
@@ -716,7 +718,7 @@ class BrowserApiRoutingTest :
                         PostAnnouncement.create(identityY.secp256k1KeyPair, "post from Y".toByteArray())
                     harness.posts.announce(announcement)
 
-                    val timeline = client.get("/api/timeline")
+                    val timeline = apiClient.get("/api/timeline")
                     val entries = json.decodeFromString<List<TimelinePostResponse>>(timeline.bodyAsText())
                     val entry = entries.single { it.text == "post from Y" }
                     entry.credibilityLevel shouldBe CredibilityLevel.NO_PATH.name
@@ -761,24 +763,24 @@ class BrowserApiRoutingTest :
                             "/apple-touch-icon.png" to "image/png",
                         )
                     for ((path, type) in expected) {
-                        val response = client.get(path)
+                        val response = apiClient.get(path)
                         response.status shouldBe HttpStatusCode.OK
                         response.contentType()?.withoutParameters()?.toString() shouldBe type
                     }
-                    val ico = client.get("/favicon.ico")
+                    val ico = apiClient.get("/favicon.ico")
                     ico.status shouldBe HttpStatusCode.OK
                     val icoTypes = setOf("image/x-icon", "image/vnd.microsoft.icon")
                     (ico.contentType()?.withoutParameters()?.toString() in icoTypes) shouldBe true
                     val faviconHrefs =
                         listOf("/favicon.svg", "/favicon-dunkel.svg", "/favicon.ico", "/apple-touch-icon.png")
                     for (page in listOf("/index.html", "/call.html", "/dm.html", "/mail.html")) {
-                        val html = client.get(page).bodyAsText()
+                        val html = apiClient.get(page).bodyAsText()
                         for (href in faviconHrefs) {
                             html.contains("href=\"$href\"") shouldBe true
                         }
                         html.contains("class=\"brand-logo\"") shouldBe true
                     }
-                    client.get("/style.css").bodyAsText().contains("url(\"/logo.svg\")") shouldBe true
+                    apiClient.get("/style.css").bodyAsText().contains("url(\"/logo.svg\")") shouldBe true
                 }
             } finally {
                 harness.stop()

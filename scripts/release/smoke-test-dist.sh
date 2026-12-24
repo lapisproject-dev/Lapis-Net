@@ -188,7 +188,9 @@ PIDS="$PIDS $browser_pid"
 # http_get <path>: stores the body in $WORK/body and the headers in $WORK/headers, prints the status.
 http_get() {
   local code
-  code=$(curl -s -D "$WORK/headers" -o "$WORK/body" -w '%{http_code}' --max-time 3 \
+  local token_args=()
+  [[ -n "${2:-}" ]] && token_args=(-H "X-Lapis-Token: $2")
+  code=$(curl -s -D "$WORK/headers" -o "$WORK/body" -w '%{http_code}' --max-time 3 ${token_args[@]+"${token_args[@]}"} \
     "http://127.0.0.1:${BROWSER_PORT}$1" 2>/dev/null) || true
   printf '%s\n' "${code:-000}"
 }
@@ -210,12 +212,16 @@ log "browser answered after about ${waited}s"
 
 grep -Fq '<title>Lapis Net - Minimal Browser</title>' "$WORK/body" || browser_fail "/ lacks the expected page title"
 
-[[ "$(http_get /api/identity)" == "200" ]] || browser_fail "/api/identity did not return 200"
+# the local API needs the per-start token that the node prints in its "Open http://...#t=<hex>" line
+api_token=$(sed -n 's|.*Open http://[^ ]*#t=\([0-9a-fA-F]\{1,\}\).*|\1|p' "$browser_log" | head -n 1)
+[[ -n "$api_token" ]] || browser_fail "the browser log has no 'Open http://...#t=<token>' line"
+[[ "$(http_get /api/identity)" == "401" ]] || browser_fail "/api/identity without the token did not return 401"
+[[ "$(http_get /api/identity "$api_token")" == "200" ]] || browser_fail "/api/identity did not return 200"
 grep -Eiq '^content-type:.*application/json' "$WORK/headers" || browser_fail "/api/identity is not application/json"
 grep -Eq '"fingerprint" *: *"[0-9a-f]+"' "$WORK/body" || browser_fail "/api/identity lacks a hex fingerprint"
 grep -Eq '"peerId" *: *"12D3Koo' "$WORK/body" || browser_fail "/api/identity lacks a libp2p peer id"
 
-[[ "$(http_get /api/peers)" == "200" ]] || browser_fail "/api/peers did not return 200"
+[[ "$(http_get /api/peers "$api_token")" == "200" ]] || browser_fail "/api/peers did not return 200"
 grep -Eiq '^content-type:.*application/json' "$WORK/headers" || browser_fail "/api/peers is not application/json"
 
 # SIGTERM is the expected way to stop a node: 143 (128+15) or a clean 0 both count as success.

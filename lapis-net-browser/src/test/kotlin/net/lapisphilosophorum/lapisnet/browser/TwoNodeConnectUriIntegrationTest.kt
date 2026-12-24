@@ -2,8 +2,6 @@ package net.lapisphilosophorum.lapisnet.browser
 
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -53,7 +51,7 @@ class TwoNodeConnectUriIntegrationTest :
                     httpPort = 0,
                     dataDirectory = Files.createTempDirectory("connect-uri-b"),
                 )
-            val httpClient = HttpClient(CIO)
+            val httpClient = apiHttpClient(serverA, serverB)
 
             try {
                 // Real HTTP read of A's own connect info - the exact string a real client (or QR

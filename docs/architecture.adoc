@@ -5030,7 +5030,7 @@ is 16 bytes derived from the token (SHA-256 over a domain label and the token) a
 `sessionStorage` (per origin, hence per port). A foreign server on another loopback port does not know the scope, so
 the browser never attaches the cookie to a URL it can name. The exchange limits only *failed* attempts (10 per
 minute, then `429`); a correct token is never throttled, so a local process cannot lock the user out. `BrowserMain` prints the URL with `println` only; `logger.info` states that a token
-was issued, never its value, so a log file cannot keep it.
+was issued, never its value, so a log file cannot keep it. Since the local-API hardening (see "Local HTTP API access control and data directory permissions") the same token also authorizes the rest of `/api` through the `X-Lapis-Token` header, and the start URL is `/#t=<token>`.
 
 === Threat model
 
@@ -5056,6 +5056,46 @@ was issued, never its value, so a log file cannot keep it.
 * `blocked` entries never cause a call to the manager: the silently dropped INVITE cannot be answered from the page.
 * HtmlUnit's `EventSource` does not stream, so the page's rendering is tested through `handleCallEvent`, the function
   the event handlers call; the transport is covered by real-HTTP tests.
+
+== Local HTTP API access control and data directory permissions (Unreleased)
+
+Until now the whole local `/api` (identity, timeline, posts, mail, direct messages, peers, node status, LTR) was protected only by the exact-`Host` check (DNS rebinding) and, on some routes, a `Sec-Fetch-Site`/`Origin` check (foreign web pages). Only the call API had a token. A local process of any user (`curl http://127.0.0.1:7878/api/dm/...`) could read decrypted direct messages and mail and send as the node. The data directory (`~/.lapisnet`, `blocks/` and its shards) was created with the process umask, typically `0775`.
+
+=== API access control
+
+One token per start, the existing `CallSessionToken` instance (`BrowserServer.callToken`, 32 random bytes, now authorizing the whole local API; the class keeps its name). `installApiAccessGuard` (`ApiAccessGuard.kt`) is registered after the exact-`Host` check:
+
+. *Public:* only a GET/HEAD whose RAW path (the percent-encoded `request.path()`, never the decoded form that routing uses) is in `PUBLIC_STATIC_PATHS`: the static UI shell (`/`, the four pages, `style.css`, the scripts, icons). A test requires this set to equal the files in `resources/static` plus `/`, and no entry to start with `/api`.
+. *Everything else* (all of `/api`, unknown paths, `/%61pi/...`, `//api/...`, other methods on a static path) needs the token in the request header `X-Lapis-Token`, else `401` with the fixed body `api token required` (no `WWW-Authenticate`, no difference between a missing and a wrong token, the body is never read). The only other credential is the call API's `lapis_call` cookie, accepted solely under `/api/call/<scope>/` because `EventSource` cannot send a header.
+. *Comparison:* the candidate hex is decoded (wrong length, odd length, non-hex: refused) and compared with `MessageDigest.isEqual`. Upper- and lower-case digits are the same token.
+. *State-changing methods* additionally pass `requireLoopbackRequest()`: `Sec-Fetch-Site` (when sent) must be `same-origin` or `none`, `Origin` (when sent) a loopback origin with the bound port. `Origin` is not mandatory: a request without one comes from a non-browser client, which needs the token anyway. The call API keeps its own stricter guard (mandatory `Origin` on POST, JSON content type, length cap, cookie).
+. *Headers on every response*, refusals included: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` (now global, formerly `/call.html` only) and a CSP (`default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`). Everything outside the static allow-list is `Cache-Control: no-store`.
+. *Attachments* are always `application/octet-stream` with `Content-Disposition: attachment` and a second CSP `sandbox; default-src 'none'`; the sender's MIME type stays in the JSON metadata but is never echoed (a `text/html` or `image/svg+xml` attachment would otherwise be rendered same-origin with the whole local API). The download file name is stripped of control characters other than CR/LF/TAB (which Ktor's quoting already escapes) and cut to 255 characters. Consequence: no inline preview, an attachment is always downloaded.
+
+*Why a header and not a cookie.* A cookie with `Path=/api` would be sent by the browser to every server on 127.0.0.1 (cookies are not scoped by port). A header is never attached by the browser on its own: no CSRF, no port leak, and a foreign origin that sets it triggers a CORS preflight that this server (no CORS plugin) never answers.
+
+*Handing the token to the page.* The console prints `http://127.0.0.1:P/#t=<64 hex>` (`BrowserServer.uiUrl`) with `println` only; `logger.info` states that a token was issued, never its value. The fragment is never sent to a server and never leaks through `Referer`. `static/auth.js` (loaded before every page script) validates it against `/^[0-9a-f]{64}$/`, stores it in `sessionStorage` (per tab; navigation inside the tab keeps it, a new tab needs the link again), removes it from the address bar and history, and offers `LapisAuth.apiFetch`, which adds the header. Without a token a fixed hint is shown ("Bitte den Link aus der Knoten-Konsole öffnen."), never the server text. The QR image and every attachment link are fetched through `apiFetch` and shown or saved as blobs, because a plain `<img src>` or link cannot carry the header. The inline `<style>` blocks of `mail.html` and `dm.html` moved to `style.css` for the CSP.
+
+=== Data directory permissions
+
+`OwnerOnlyFiles` (`lapis-net-core`, package `fs`) creates every missing directory component as `0700` (`Files.createDirectories` with a `rwx------` attribute; before, only the leaf was tightened and parents got the umask) and can pull an existing tree down: `tighten` removes group and other bits from the root and (recursively) every directory and regular file, never follows a symlink (the view is read and set with `NOFOLLOW_LINKS`; links are counted and skipped), changes only entries that really carry such a bit (idempotent, owner bits stay as they are), caps at 2,000,000 entries and counts failures instead of throwing. `BrowserServer.start` and `HeadlessNode.start` run it over the data directory before any store opens; `BrowserMain` also tightens the Lapis home root (`~/.lapisnet` or `$LAPISNET_HOME`) non-recursively, and never when it resolves to the account home (`LAPISNET_HOME=$HOME`). `FileIdentityRepository`, `AtRestFiles.ensureOwnerOnlyDirectory`, `NabuStorage`, `PrekeyStore`, `DmSessionManager`, `PostIndexManifest` and `DirectoryModeStore` create their directories through it. Logs carry counters only, never a path. No file format changes: the tightening only removes mode bits, so it is idempotent and needs no migration, and an older version simply keeps working on the tightened files.
+
+=== Threat model
+
+* *Covered:* another local OS user (the files are `0700`/`0600` and the API needs the token); a foreign web page (no token, plus the `Origin`, `Host` and `Sec-Fetch-Site` checks and no CORS); DNS rebinding (exact `Host` check, before everything else); a hostile attachment rendered same-origin (octet-stream, `nosniff`, sandbox CSP); clickjacking (`X-Frame-Options`, `frame-ancestors`).
+* *Not covered:* malware running as the same OS user (it reads the files, the node's console output, the browser profile and the process memory); root. The start URL on stdout can be kept by a service manager (journald, a container log) for as long as that log lives. There is no rate limit for wrong tokens (256 bits). Files that third-party libraries create at run time with the umask are only tightened at the next start. Windows (non-POSIX) is skipped, the profile ACLs apply there. The `dm-sessions` file names contain the full peer public key (`<66 hex>.lndm`, plus the `.x3dhpending` and `.x3dhinit` side files), so someone who can list that directory sees the contact list; since this change that is only the same OS user. Replacing the names (for example by an HMAC of the key under the directory's `.salt`) needs a rename migration at start and has no downgrade path; this is deliberately not done.
+
+|===
+| Claim | Evidence
+| Every `/api` route refuses a request without the token | `ApiAccessGuardTest` (real server, raw sockets, one route per class, encoding variants)
+| The static allow-list equals the shipped files | `ApiAccessGuardTest`
+| Foreign `Origin` / `Sec-Fetch-Site` on a POST with a valid token is refused | `ApiOriginCheckTest`
+| Security headers on 200, 401, 404, 421; attachments are octet-stream and sandboxed | `SecurityHeadersTest`, the attachment tests in `BrowserApiMailRoutingTest` and `DmApiRoutingTest`
+| The pages contain nothing the CSP forbids; every request carries the token | `StaticAssetsCspCompatTest` (static inspection)
+| Fragment handling, storage, removal, fixed hint | `AuthFragmentUiTest` (HtmlUnit)
+| Data directories and files are owner-only, also after a restart and for an existing loose tree | `OwnerOnlyFilesTest`, `BrowserServerDataDirPermissionsTest`, `HeadlessNodeDataDirPermissionsTest`, `FileIdentityRepositoryTest`
+| *Not verified:* the CSP in a real Chrome or Firefox (HtmlUnit enforces no CSP; a manual check is outstanding), a timing side channel of the comparison (pinned structurally, not by a timing test), behaviour on Windows, a service-manager log that keeps the start URL |
+|===
 
 == NAT traversal over Circuit Relay v2
 

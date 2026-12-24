@@ -66,7 +66,7 @@ class CallApiGuardTest :
             )) {
                 app(deps) {
                     val response =
-                        client.get("/api/call/${token.scope}/status") {
+                        apiClient.get("/api/call/${token.scope}/status") {
                             valid(token, post = false, host = host)
                         }
                     response.status.value shouldBe 421
@@ -80,7 +80,7 @@ class CallApiGuardTest :
             for (host in listOf("127.0.0.1:$P", "localhost:$P", "LOCALHOST:$P", "[::1]:$P")) {
                 app(deps) {
                     val response =
-                        client.get("/api/call/${token.scope}/status") {
+                        apiClient.get("/api/call/${token.scope}/status") {
                             valid(token, post = false, host = host)
                         }
                     withClue("host $host") { response.status shouldBe HttpStatusCode.OK }
@@ -134,7 +134,7 @@ class CallApiGuardTest :
             )) {
                 app(deps) {
                     val response =
-                        client.get("/api/call/${token.scope}/status") {
+                        apiClient.get("/api/call/${token.scope}/status") {
                             valid(token, post = false)
                             header("Sec-Fetch-Site", site)
                         }
@@ -149,7 +149,7 @@ class CallApiGuardTest :
             for (type in listOf("application/x-www-form-urlencoded", "text/plain", "multipart/form-data")) {
                 app(deps) {
                     val response =
-                        client.post("/api/call/${token.scope}/place") {
+                        apiClient.post("/api/call/${token.scope}/place") {
                             valid(token, post = true)
                             header(HttpHeaders.ContentType, type)
                             setBody("{}")
@@ -174,7 +174,7 @@ class CallApiGuardTest :
             }
             app(deps) {
                 val chunked =
-                    client.post("/api/call/${token.scope}/place") {
+                    apiClient.post("/api/call/${token.scope}/place") {
                         valid(token, post = true)
                         setBody(
                             object : OutgoingContent.WriteChannelContent() {
@@ -209,15 +209,15 @@ class CallApiGuardTest :
             val token = CallSessionToken.generate()
             val deps = testCallDeps(FakeCallRemote(), token = token)
             app(deps) {
-                client
+                apiClient
                     .get("/api/call/${token.scope}/status") { header(HttpHeaders.Host, "127.0.0.1:$P") }
                     .status.value shouldBe 401
-                client
+                apiClient
                     .get("/api/call/${token.scope}/status") {
                         header(HttpHeaders.Host, "127.0.0.1:$P")
                         header("Cookie", "$CALL_COOKIE_NAME=${CallSessionToken.generate().hex}")
                     }.status.value shouldBe 401
-                client
+                apiClient
                     .get("/api/call/${token.scope}/events") { header(HttpHeaders.Host, "127.0.0.1:$P") }
                     .status.value shouldBe 401
             }
@@ -227,17 +227,19 @@ class CallApiGuardTest :
             val token = CallSessionToken.generate()
             app(testCallDeps(FakeCallRemote(), token = token)) {
                 // The old unscoped paths no longer exist at all.
-                client.get("/api/call/status") { valid(token, post = false) }.status.value shouldBe 404
-                client.get("/api/call/${"0".repeat(32)}/status") { valid(token, post = false) }.status.value shouldBe
+                apiClient.get("/api/call/status") { valid(token, post = false) }.status.value shouldBe 404
+                apiClient.get("/api/call/${"0".repeat(32)}/status") { valid(token, post = false) }.status.value shouldBe
                     401
-                client.get("/api/call/${token.scope}/status") { valid(token, post = false) }.status.value shouldBe 200
+                apiClient.get("/api/call/${token.scope}/status") { valid(token, post = false) }.status.value shouldBe
+                    200
             }
         }
 
         test("the guard answers 503 while the server port is not yet known") {
             val token = CallSessionToken.generate()
             app(testCallDeps(FakeCallRemote(), token = token, port = 0)) {
-                client.get("/api/call/${token.scope}/status") { valid(token, post = false) }.status.value shouldBe 503
+                apiClient.get("/api/call/${token.scope}/status") { valid(token, post = false) }.status.value shouldBe
+                    503
             }
         }
 
@@ -247,10 +249,10 @@ class CallApiGuardTest :
             app(deps) {
                 val responses =
                     listOf(
-                        client.get("/api/call/${token.scope}/status") { valid(token, post = false) },
-                        client.get("/api/call/${token.scope}/status") { header(HttpHeaders.Host, "127.0.0.1:$P") },
+                        apiClient.get("/api/call/${token.scope}/status") { valid(token, post = false) },
+                        apiClient.get("/api/call/${token.scope}/status") { header(HttpHeaders.Host, "127.0.0.1:$P") },
                         client.postJson("/api/call/session", body = "{\"token\":\"00\"}") { valid(token, post = true) },
-                        client.options("/api/call/${token.scope}/place") {
+                        apiClient.options("/api/call/${token.scope}/place") {
                             header(HttpHeaders.Host, "127.0.0.1:$P")
                             header(HttpHeaders.Origin, "http://evil.example")
                             header("Access-Control-Request-Method", "POST")

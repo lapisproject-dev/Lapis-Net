@@ -8,6 +8,7 @@ import io.libp2p.core.Host
 import io.libp2p.core.PeerId
 import io.libp2p.core.crypto.PrivKey
 import io.libp2p.core.multiformats.Multiaddr
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.networking.LapisNode
 import net.lapisphilosophorum.lapisnet.storage.atrest.BlockstoreKind
@@ -1322,8 +1323,7 @@ class NabuStorage private constructor(
             val serving = networkMode == StorageNetworkMode.NETWORK
             val host = node.host
             val privateDir = blockstoreDir.resolveSibling(blockstoreDir.fileName.toString() + "-private")
-            java.nio.file.Files
-                .createDirectories(privateDir)
+            OwnerOnlyFiles.createDirectories(privateDir)
             val blockstore: Blockstore
             val privateBlockstore: Blockstore
             var migration: BlockstoreLegacyMigration? = null

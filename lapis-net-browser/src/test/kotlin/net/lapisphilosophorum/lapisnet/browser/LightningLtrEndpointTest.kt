@@ -99,6 +99,7 @@ private class LightningTestHarness(
         sentFolder = SentFolder()
         deps =
             BrowserApiDependencies(
+                TEST_API_TOKEN,
                 identity,
                 node,
                 storage,
@@ -170,7 +171,7 @@ class LightningLtrEndpointTest :
                     val (preimage, invoice) = validPreimageAndInvoice(cid, viewId, amountMsat)
 
                     val response =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -209,7 +210,7 @@ class LightningLtrEndpointTest :
                     val (preimage, invoice) = validPreimageAndInvoice(cid, otherSigner, amountMsat)
 
                     val response =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -239,7 +240,7 @@ class LightningLtrEndpointTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -271,7 +272,7 @@ class LightningLtrEndpointTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -318,12 +319,12 @@ class LightningLtrEndpointTest :
                         )
 
                     val first =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(requestBody)
                         }
                     val second =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(requestBody)
                         }
@@ -366,7 +367,7 @@ class LightningLtrEndpointTest :
                     val (preimage, invoice) = validPreimageAndInvoice(cid, viewId, oversizedAmountMsat)
 
                     val response =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(
@@ -396,7 +397,7 @@ class LightningLtrEndpointTest :
                     application { installBrowserApi(harness.deps) }
 
                     val response =
-                        client.post("/api/ltr/lightning") {
+                        apiClient.post("/api/ltr/lightning") {
                             contentType(ContentType.Application.Json)
                             setBody(
                                 json.encodeToString(

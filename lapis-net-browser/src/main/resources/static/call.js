@@ -124,7 +124,7 @@ function formatDuration(totalSeconds) {
 }
 
 function fetchJson(url, options) {
-  return fetch(url, options).then((response) => {
+  return LapisAuth.apiFetch(url, options).then((response) => {
     const contentType = response.headers.get("content-type") || "";
     const bodyPromise = contentType.indexOf("application/json") >= 0 ? response.json() : Promise.resolve(null);
     return bodyPromise.then((body) => {
@@ -674,10 +674,9 @@ function start() {
 
   callScope = loadStoredScope();
   let exchange = Promise.resolve();
-  if (location.hash.indexOf("#t=") === 0) {
-    const token = location.hash.slice(3);
-    // Drop the secret from the address bar/history BEFORE anything else happens.
-    history.replaceState(null, "", "/call.html");
+  if (LapisAuth.arrivedWithFragment()) {
+    // auth.js already moved the secret into sessionStorage and removed it from the address bar/history.
+    const token = LapisAuth.token();
     exchange = postJson("/api/call/session", { token: token })
       .then((session) => {
         callScope = session && /^[0-9a-f]{32}$/.test(session.scope) ? session.scope : null;

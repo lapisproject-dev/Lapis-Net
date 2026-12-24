@@ -4,6 +4,7 @@ package net.lapisphilosophorum.lapisnet.cli
 
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.libp2p.core.multiformats.Multiaddr
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import net.lapisphilosophorum.lapisnet.directory.DirectoryAnonymityMode
 import net.lapisphilosophorum.lapisnet.directory.DirectoryDht
 import net.lapisphilosophorum.lapisnet.directory.DirectoryDhtLimits
@@ -50,7 +51,6 @@ import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
 import net.lapisphilosophorum.lapisnet.trust.VERITAS_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
-import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,6 +62,23 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toKotlinDuration
 
 private val logger = KotlinLogging.logger {}
+
+/** Creates [dataDirectory] as 0700 and pulls an existing tree down to owner-only; logs counters, never paths. */
+internal fun hardenDataDirectory(dataDirectory: Path) {
+    OwnerOnlyFiles.createDirectories(dataDirectory)
+    val report = OwnerOnlyFiles.tighten(dataDirectory)
+    if (!report.posix) return
+    if (report.directoriesTightened + report.filesTightened > 0) {
+        logger.info {
+            "data directory permissions tightened to owner-only " +
+                "(${report.directoriesTightened} directories, ${report.filesTightened} files)"
+        }
+    }
+    if (report.notPermitted > 0) {
+        logger.warn { "${report.notPermitted} data directory entries could not be restricted to the owner" }
+    }
+    if (report.truncated) logger.warn { "data directory permission check stopped at its entry limit" }
+}
 
 /** File name of the (encrypted) onion key file inside the node's data directory. */
 private const val ONION_KEY_FILE = "onion-relay.onionkeys"
@@ -135,7 +152,7 @@ internal class HeadlessNode private constructor(
             // V0.10.0-J1a: effective values (anonymity mode switches DHT, auto-relay and publishing off)
             @Suppress("NAME_SHADOWING")
             val options = options.effective()
-            Files.createDirectories(dataDirectory)
+            hardenDataDirectory(dataDirectory)
             // V0.10.0-J1b: in anonymity mode the node connects only to guards and bootstrap peers, which must name their
             // peer id; the start is refused otherwise (never silently skipped)
             options.validateBootstrapPeers(bootstrapPeers)

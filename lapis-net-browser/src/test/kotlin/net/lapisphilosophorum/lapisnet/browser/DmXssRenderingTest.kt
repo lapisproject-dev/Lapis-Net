@@ -91,7 +91,10 @@ class DmXssRenderingTest :
                 // natively and needs its bundled polyfill turned on explicitly.
                 webClient.options.isFetchPolyfillEnabled = true
 
-                val page = webClient.getPage<HtmlPage>("http://127.0.0.1:${server.boundPort}/dm.html")
+                val page =
+                    webClient.getPage<HtmlPage>(
+                        "http://127.0.0.1:${server.boundPort}/dm.html#t=${server.apiTokenForTesting.hex}",
+                    )
                 webClient.waitForBackgroundJavaScript(5_000)
 
                 // dm.js's openConversation() drives both the conversation list AND thread rendering
@@ -185,7 +188,10 @@ class DmXssRenderingTest :
                 webClient.options.isCssEnabled = false
                 webClient.options.isFetchPolyfillEnabled = true
 
-                val page = webClient.getPage<HtmlPage>("http://127.0.0.1:${server.boundPort}/dm.html")
+                val page =
+                    webClient.getPage<HtmlPage>(
+                        "http://127.0.0.1:${server.boundPort}/dm.html#t=${server.apiTokenForTesting.hex}",
+                    )
                 webClient.waitForBackgroundJavaScript(5_000)
 
                 page.executeJavaScript("openConversation('$senderHex')")
@@ -247,7 +253,10 @@ class DmXssRenderingTest :
                 webClient.options.isThrowExceptionOnScriptError = true
                 webClient.options.isCssEnabled = false
                 webClient.options.isFetchPolyfillEnabled = true
-                val page = webClient.getPage<HtmlPage>("http://127.0.0.1:${server.boundPort}/dm.html")
+                val page =
+                    webClient.getPage<HtmlPage>(
+                        "http://127.0.0.1:${server.boundPort}/dm.html#t=${server.apiTokenForTesting.hex}",
+                    )
                 webClient.waitForBackgroundJavaScript(5_000)
 
                 fun js(code: String) = page.executeJavaScript(code).javaScriptResult?.toString() ?: "null"
@@ -261,7 +270,9 @@ class DmXssRenderingTest :
                 }
                 val targetHex = target.bytes.joinToString("") { "%02x".format(it) }
                 val init = "{method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}"
-                js("fetch('/api/dm/$targetHex/accept', $init).then(function (r) { window.__accepted = r.ok; })")
+                js(
+                    "LapisAuth.apiFetch('/api/dm/$targetHex/accept', $init).then(function (r) { window.__accepted = r.ok; })",
+                )
                 waitFor("window.__accepted === true")
                 js("openConversation('${source.bytes.joinToString("") { "%02x".format(it) }}')")
                 waitFor("document.querySelector('.dm-forward-button') !== null")

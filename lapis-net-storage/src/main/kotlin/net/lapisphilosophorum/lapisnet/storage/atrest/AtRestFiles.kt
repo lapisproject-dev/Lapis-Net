@@ -1,5 +1,6 @@
 package net.lapisphilosophorum.lapisnet.storage.atrest
 
+import net.lapisphilosophorum.lapisnet.core.fs.OwnerOnlyFiles
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -109,7 +110,7 @@ object AtRestFiles {
     ) {
         if (Files.exists(dir)) return
         try {
-            Files.createDirectories(dir)
+            OwnerOnlyFiles.createDirectories(dir)
         } catch (e: IOException) {
             throw IOException("$what directory could not be created (${e.javaClass.simpleName})")
         }

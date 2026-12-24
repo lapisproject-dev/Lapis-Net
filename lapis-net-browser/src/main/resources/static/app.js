@@ -53,7 +53,7 @@ const timelineListEl = document.getElementById("timeline-list");
 const timelineItemTemplate = document.getElementById("timeline-item-template");
 
 async function fetchJson(url, options) {
-  const response = await fetch(url, options);
+  const response = await LapisAuth.apiFetch(url, options);
   const contentType = response.headers.get("content-type") || "";
   const body = contentType.includes("application/json") ? await response.json() : null;
   if (!response.ok) {
@@ -622,7 +622,21 @@ refreshButton.addEventListener("click", () => {
 
 // --- V0.4 connect panel: QR / deep-link key exchange (Part B) + self-trust-linking (Part C) ---
 
+// The QR image cannot carry the API token header as a plain <img src>, so it is fetched and shown as a blob URL. A refusal
+// (409 in anonymity mode, no token) leaves the image empty, as the broken image did before.
+async function loadConnectQr() {
+  try {
+    const response = await LapisAuth.apiFetch("/api/connect/qr.svg");
+    if (!response.ok) return;
+    const blob = await response.blob();
+    document.getElementById("connect-qr").src = URL.createObjectURL(blob);
+  } catch (error) {
+    // no QR code: the connect link below still works
+  }
+}
+
 async function loadConnectInfo() {
+  loadConnectQr();
   try {
     const info = await fetchJson("/api/connect/info");
     connectUriDisplayEl.value = info.uri;

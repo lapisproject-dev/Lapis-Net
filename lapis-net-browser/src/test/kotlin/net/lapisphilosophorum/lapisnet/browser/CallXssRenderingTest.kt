@@ -251,7 +251,7 @@ class CallXssRenderingTest :
         test("call.html forbids framing").config(timeout = 60.seconds) {
             withPage { page, _, _, _ ->
                 page.webResponse.getResponseHeaderValue("X-Frame-Options") shouldBe "DENY"
-                page.webResponse.getResponseHeaderValue("Content-Security-Policy") shouldBe "frame-ancestors 'none'"
+                page.webResponse.getResponseHeaderValue("Content-Security-Policy") shouldBe CONTENT_SECURITY_POLICY
             }
         }
     })
