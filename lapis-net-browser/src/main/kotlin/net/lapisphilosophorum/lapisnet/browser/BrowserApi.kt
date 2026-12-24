@@ -478,7 +478,17 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
         get("/api/timeline") {
             val includeFiltered = call.request.queryParameters["includeFiltered"]?.toBooleanStrictOrNull() ?: false
 
-            val graph = TrustGraph.fromGrants(deps.veritas.currentGrants())
+            // Only paths from the local identity are used, so limit the graph to what it can reach (never throws
+            // for size). Any other failure degrades to an empty graph: every author has no path and is filtered.
+            val graph =
+                try {
+                    TrustGraph.reachableFrom(deps.identity.secp256k1KeyPair.publicKey, deps.veritas.currentGrants())
+                } catch (e: Exception) {
+                    logger.debug {
+                        "timeline: trust graph build failed (${e.javaClass.simpleName}); showing no trusted authors"
+                    }
+                    TrustGraph.fromEdges(emptyList())
+                }
             val tracked = deps.posts.currentPosts()
             val candidates =
                 tracked.map { indexed ->

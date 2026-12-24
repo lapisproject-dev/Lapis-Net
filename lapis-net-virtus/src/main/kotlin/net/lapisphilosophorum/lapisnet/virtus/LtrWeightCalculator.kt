@@ -42,7 +42,15 @@ object LtrWeightCalculator {
         record: LtrRecord,
         atEpochSeconds: Long = System.currentTimeMillis() / 1000,
     ): Double {
-        val hoursElapsed = ((atEpochSeconds - record.timestampSeconds) / 3600.0).coerceAtLeast(0.0)
+        val elapsedSeconds =
+            try {
+                Math.subtractExact(atEpochSeconds, record.timestampSeconds)
+            } catch (_: ArithmeticException) {
+                // Overflow: a timestamp absurdly far in the past is infinitely old (weight 0); one absurdly far in
+                // the future keeps the clamp below (face value, never more).
+                return if (record.timestampSeconds > atEpochSeconds) record.initialValueMsat.toDouble() else 0.0
+            }
+        val hoursElapsed = (elapsedSeconds / 3600.0).coerceAtLeast(0.0)
         val decayFactor = Math.pow(DECAY_PER_DAY, hoursElapsed / HOURS_PER_DAY)
         return record.initialValueMsat.toDouble() * decayFactor
     }

@@ -25,8 +25,22 @@ private const val MAX = KarmaVoteIndex.MAX_PERSISTED_VOTES
 
 private val TARGET: Cid = Cid.buildCidV1(Cid.Codec.Raw, Multihash.Type.sha2_256, ByteArray(32) { 9 })
 
-private fun mk(voter: Secp256k1KeyPair = Secp256k1KeyPair.generate()): KarmaVote =
-    KarmaVote.create(voter, TARGET, ChainAnchorClaim(100, ByteArray(32) { 1 }, 200))
+private fun mk(
+    voter: Secp256k1KeyPair = Secp256k1KeyPair.generate(),
+    timestampSeconds: Long = System.currentTimeMillis() / 1000,
+): KarmaVote =
+    KarmaVote.create(
+        voter,
+        TARGET,
+        ChainAnchorClaim(
+            100,
+            ByteArray(32) {
+                1
+            },
+            200,
+        ),
+        timestampSeconds = timestampSeconds,
+    )
 
 private fun enc(item: KarmaVote): ByteArray = KarmaVoteCodec.encode(item)
 
@@ -244,8 +258,10 @@ class KarmaGossipRestartTest :
         ).config(timeout = 90.seconds) {
             val dir = Files.createTempDirectory("r1-replace")
             val voter = Secp256k1KeyPair.generate()
-            val older = mk(voter)
-            val newer = mk(voter)
+            // the newer SIGNED timestamp wins, whatever the arrival order
+            val ts = System.currentTimeMillis() / 1000
+            val older = mk(voter, ts - 10)
+            val newer = mk(voter, ts)
             session(dir) { _, gossip ->
                 announce(gossip, older)
                 announce(gossip, newer)

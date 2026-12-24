@@ -414,6 +414,21 @@ class CachedVeritasObserverWeightTest :
             weights.weightOf(observer) shouldBe 0.0
         }
 
+        test(
+            "a flood of unrelated grants over 8000 nodes no longer degrades the weight to 0.0",
+        ).config(timeout = 120.seconds) {
+            val clock = ManualClock()
+            val exec = QueueExecutor()
+            val flood =
+                List(4_001) {
+                    VeritasGrant.create(Secp256k1KeyPair.generate(), Secp256k1KeyPair.generate().publicKey, 500_000)
+                }
+            val source = FakeSource(clock, oneGrant + flood)
+            val weights = weightFor(local, source, clock, exec::submit)
+            weights.weightOf(observer) shouldBe 1.0
+            weights.weightOf(Secp256k1KeyPair.generate().publicKey) shouldBe 0.0
+        }
+
         test("persistent refresh failure fails closed after maxStaleness so a revocation cannot stay masked") {
             val clock = ManualClock()
             val exec = QueueExecutor()

@@ -35,7 +35,7 @@ private fun logRefreshFailure(
  * Counters of a [CachedVeritasObserverWeight] (diagnostics and tests).
  *
  * @property recomputations runs of the grant source, including the initial one and failed attempts
- * @property graphRebuilds [TrustGraph.fromGrants] calls (skipped when the content fingerprint is unchanged)
+ * @property graphRebuilds [TrustGraph.reachableFrom] calls (skipped when the content fingerprint is unchanged)
  * @property failures refreshes that threw
  * @property consecutiveFailures failures since the last success
  * @property skippedRefreshRequests refresh requests the throttle rejected (window, active run, backoff, stopped)
@@ -72,8 +72,9 @@ data class ObserverWeightRefreshStats(
  * BEFORE the grants, so a change during a run leaves the snapshot looking stale and is picked up by the next run.
  *
  * **Fail closed on persistent failure.** The backoff only bounds the next ATTEMPT, not how current the weight is. If
- * refreshes keep failing (e.g. an attacker floods the grant index so that [TrustGraph.fromGrants] rejects the edge
- * count on every run), the old snapshot must not keep answering indefinitely, or a revocation would never take
+ * refreshes keep failing (an unforeseen exception on every run; a flood of grants unrelated to the local identity
+ * no longer counts, because [TrustGraph.reachableFrom] only keeps what the local identity can reach and never
+ * rejects for size), the old snapshot must not keep answering indefinitely, or a revocation would never take
  * effect. Therefore, once the grant index has changed since the snapshot AND refreshes have been failing for longer
  * than `maxStaleness`, [weightOf] returns `0.0` (no reputation influence) until a refresh succeeds again. A snapshot
  * whose version still matches the index is exact and is never degraded by failures.
@@ -245,7 +246,7 @@ class CachedVeritasObserverWeight internal constructor(
         return Snapshot(
             observedVersion,
             fingerprint,
-            MadliAggregator.veritasObserverWeight(TrustGraph.fromGrants(grants), localIdentity),
+            MadliAggregator.veritasObserverWeight(TrustGraph.reachableFrom(localIdentity, grants), localIdentity),
         )
     }
 

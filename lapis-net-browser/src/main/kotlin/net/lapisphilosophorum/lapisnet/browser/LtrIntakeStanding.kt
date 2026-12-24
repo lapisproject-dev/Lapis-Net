@@ -23,6 +23,7 @@ private val logger = KotlinLogging.logger {}
  * about two minutes. Nothing here logs an identity.
  */
 internal class LtrIntakeStanding(
+    private val localIdentity: Secp256k1PublicKey,
     private val grantsVersion: () -> Long,
     private val currentGrants: () -> Collection<VeritasGrant>,
     private val lookupFactory: (TrustGraph) -> KarmaScoreLookup,
@@ -31,9 +32,10 @@ internal class LtrIntakeStanding(
     private val clock: () -> Long = System::nanoTime,
 ) : OnChainIntakeStanding {
     constructor(
+        localIdentity: Secp256k1PublicKey,
         veritas: VeritasGossip,
         lookupFactory: (TrustGraph) -> KarmaScoreLookup,
-    ) : this(veritas::grantsVersion, veritas::currentGrants, lookupFactory)
+    ) : this(localIdentity, veritas::grantsVersion, veritas::currentGrants, lookupFactory)
 
     private class Built(
         val lookup: KarmaScoreLookup,
@@ -67,7 +69,7 @@ internal class LtrIntakeStanding(
             }
             val lookup =
                 try {
-                    lookupFactory(TrustGraph.fromGrants(currentGrants()))
+                    lookupFactory(TrustGraph.reachableFrom(localIdentity, currentGrants()))
                 } catch (e: Exception) {
                     // fail closed, and remember it for the interval so that a broken source is not retried per arrival
                     logger.debug { "on-chain intake standing: trust graph rebuild failed (${e.javaClass.simpleName})" }

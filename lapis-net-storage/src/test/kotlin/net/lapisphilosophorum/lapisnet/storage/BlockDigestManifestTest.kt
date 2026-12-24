@@ -248,4 +248,45 @@ class BlockDigestManifestTest :
                 logger.level = oldLevel
             }
         }
+
+        test("forget removes the given lines, keeps the order of the rest and counts only listed digests") {
+            val dir = Files.createTempDirectory("bdm-forget")
+            val m = newManifest(dir)
+            (1..5).forEach { m.append(digest(it)) }
+            m.forget(listOf(digest(2), digest(4), digest(99))) shouldBe 2
+            Files.readAllLines(dir.resolve("test.manifest")) shouldBe
+                listOf(HEADER, hex(digest(1)), hex(digest(3)), hex(digest(5)))
+            // appending afterwards keeps the append order
+            m.append(digest(6))
+            Files.readAllLines(dir.resolve("test.manifest")).last() shouldBe hex(digest(6))
+        }
+
+        test("forget of an unknown digest is a no-op and does not touch the file") {
+            val dir = Files.createTempDirectory("bdm-forget-none")
+            val m = newManifest(dir)
+            m.append(digest(1))
+            val before = Files.getLastModifiedTime(dir.resolve("test.manifest"))
+            m.forget(listOf(digest(42))) shouldBe 0
+            Files.getLastModifiedTime(dir.resolve("test.manifest")) shouldBe before
+        }
+
+        test("forget never touches a foreign file") {
+            val dir = Files.createTempDirectory("bdm-forget-foreign")
+            val file = dir.resolve("test.manifest")
+            Files.writeString(file, "somebody else's file\n${hex(digest(1))}\n")
+            val before = Files.readString(file)
+            newManifest(dir).forget(listOf(digest(1))) shouldBe 0
+            Files.readString(file) shouldBe before
+        }
+
+        test("after forget, append works again up to the cap") {
+            val dir = Files.createTempDirectory("bdm-forget-cap")
+            val m = newManifest(dir, max = 8)
+            // the cap for foreign (gossip) entries is 8 - 8/8 = 7
+            (1..7).forEach { m.append(digest(it)) shouldBe true }
+            m.append(digest(8)) shouldBe false
+            m.forget((1..3).map { digest(it) }) shouldBe 3
+            (8..10).forEach { m.append(digest(it)) shouldBe true }
+            m.append(digest(11)) shouldBe false
+        }
     })

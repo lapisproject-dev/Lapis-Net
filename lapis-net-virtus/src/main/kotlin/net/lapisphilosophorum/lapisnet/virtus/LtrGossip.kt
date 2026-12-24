@@ -82,9 +82,11 @@ class LtrGossip private constructor(
     private val index: LtrRecordIndex,
     private val subscription: PubsubSubscription,
     private val manifest: BlockDigestManifest?,
+    private val lines: LtrManifestLines?,
     /** Decides which records carry weight; see [LtrProofStatusProvider.WITHOUT_VERIFIER]. */
     val statusProvider: LtrProofStatusProvider,
     private val intake: OnChainIntakeLimiter? = null,
+    private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
 ) {
     /**
      * Binds the source that decides which on-chain record payers are in good standing at this node, which entitles
@@ -151,6 +153,10 @@ class LtrGossip private constructor(
      * which this defers to.
      */
     fun announce(record: LtrRecord): Boolean {
+        if (isTooFarAhead(record, nowSeconds)) {
+            logger.debug { "declined to announce own record: its timestamp is more than $LIVE_MAX_FUTURE_OFFSET ahead" }
+            return false
+        }
         val proof = record.proof
         if (proof is LightningProof &&
             !index.isTrackedByContentId(record) &&
@@ -165,7 +171,7 @@ class LtrGossip private constructor(
         }
         val bytes = LtrRecordCodec.encode(record)
         storage.put(bytes)
-        remember(manifest, bytes, own = true)
+        remember(manifest, lines, bytes, own = true)
         if (!index.add(record)) {
             if (index.isTrackedByContentId(record)) {
                 // Legitimate retry (or a harmless content-id race) - see this method's doc comment.
@@ -308,12 +314,17 @@ class LtrGossip private constructor(
                 runCatching { statusProvider.statusOf(record).check == ProofCheck.VERIFIED }.getOrDefault(false)
             }
             manifest?.let { restore(it, storage, index, retention, nowSeconds) }
+            // After the restore, which compacts the manifest to the tracked records on its own. From here on an
+            // eviction gives the victim's reservation (done by the index) and manifest line back.
+            val lines =
+                manifest?.let { LtrManifestLines(it, index::isPersistenceReserved, maxPending = maxEntries) }
+            if (lines != null) index.onEvicted = { lines.evicted(it) }
             index.onAdded = onRecordAdded
             val subscription =
                 pubsub.subscribe(LTR_RECORD_GOSSIP_TOPIC) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index, manifest, intake, statusProvider)
+                    onGossipMessage(bytes, from, storage, index, manifest, intake, statusProvider, nowSeconds, lines)
                 }
-            return LtrGossip(pubsub, storage, index, subscription, manifest, statusProvider, intake)
+            return LtrGossip(pubsub, storage, index, subscription, manifest, lines, statusProvider, intake, nowSeconds)
         }
 
         /**
@@ -345,6 +356,26 @@ class LtrGossip private constructor(
             }
             return IntakeDecision.OVER_BUDGET
         }
+
+        /**
+         * How far ahead of the local clock a live record's signed timestamp may be. Identical to the restore rule R4
+         * ([IndexRetention.DEFAULT_MAX_FUTURE_OFFSET], 24 h) so a record that is accepted live is not dropped on the
+         * next restart, and vice versa.
+         */
+        internal val LIVE_MAX_FUTURE_OFFSET: java.time.Duration = IndexRetention.DEFAULT_MAX_FUTURE_OFFSET
+
+        private val LIVE_FUTURE_GUARD = IndexRetention(null, maxFutureOffset = LIVE_MAX_FUTURE_OFFSET)
+
+        /** Overflow-safe; a failing clock counts as "too far ahead" (fail closed). */
+        private fun isTooFarAhead(
+            record: LtrRecord,
+            nowSeconds: () -> Long,
+        ): Boolean =
+            try {
+                LIVE_FUTURE_GUARD.isTooFarAhead(record.timestampSeconds, nowSeconds())
+            } catch (e: Exception) {
+                true
+            }
 
         /** Decode, signature check and Lightning proof check, the single path for gossip and restore. */
         private fun decodeAndVerify(bytes: ByteArray): LtrRecord? {
@@ -389,9 +420,14 @@ class LtrGossip private constructor(
         /** Lists a stored record; a manifest fault never affects the record. */
         private fun remember(
             manifest: BlockDigestManifest?,
+            lines: LtrManifestLines?,
             bytes: ByteArray,
             own: Boolean = false,
         ) {
+            if (lines != null) {
+                lines.append(bytes, own)
+                return
+            }
             if (manifest == null) return
             runCatching { manifest.append(blockDigest(bytes), own) }
                 .onFailure { logger.debug { "LTR index manifest append failed (${it.javaClass.simpleName})" } }
@@ -431,12 +467,24 @@ class LtrGossip private constructor(
             manifest: BlockDigestManifest? = null,
             intake: OnChainIntakeLimiter? = null,
             statusProvider: LtrProofStatusProvider = LtrProofStatusProvider.WITHOUT_VERIFIER,
+            nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+            lines: LtrManifestLines? = null,
         ): ValidationResult {
             val record =
                 decodeAndVerify(bytes) ?: run {
                     logger.debug { "rejected malformed or invalid record from $from on $LTR_RECORD_GOSSIP_TOPIC" }
                     return ValidationResult.Invalid
                 }
+            // A record stamped far in the future would never decay (the weight calculator clamps a future age to
+            // zero) and, on a restart, is dropped by the restore's clock guard anyway; refuse it live with the same
+            // limit so live and restart agree. Ignore, not Invalid: an honest relay with a skewed clock is not
+            // punished. Runs before canAccept, the persistence reservation, the intake token and put().
+            if (isTooFarAhead(record, nowSeconds)) {
+                logger.debug {
+                    "ignoring a record from $from on $LTR_RECORD_GOSSIP_TOPIC stamped too far in the future"
+                }
+                return ValidationResult.Ignore
+            }
             if (!index.canAccept(record)) {
                 logger.debug {
                     "declining duplicate (already-tracked) record from $from on $LTR_RECORD_GOSSIP_TOPIC - " +
@@ -453,8 +501,11 @@ class LtrGossip private constructor(
             }
             if (index.tryReservePersistence(record)) {
                 try {
-                    storage.put(bytes)
-                    remember(manifest, bytes)
+                    // The canonical encoding: its digest is the record's content id, which is what the eviction
+                    // path uses to find the manifest line again (decode is strict, so this equals the wire bytes).
+                    val canonical = LtrRecordCodec.encode(record)
+                    storage.put(canonical)
+                    remember(manifest, lines, canonical)
                 } catch (e: NabuStorageException) {
                     // Couldn't durably persist - don't vouch for it either (never index/re-propagate
                     // something we failed to store). The reserved persistence slot is not rolled

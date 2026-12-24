@@ -110,6 +110,7 @@ object LtrRecordCodec {
         require(initialValueMsat in MIN_INITIAL_VALUE_MSAT..MAX_INITIAL_VALUE_MSAT) {
             "initialValueMsat must be in $MIN_INITIAL_VALUE_MSAT..$MAX_INITIAL_VALUE_MSAT, was $initialValueMsat"
         }
+        require(timestampSeconds >= 0) { "timestampSeconds must not be negative" }
         require(nonce.size == NONCE_SIZE) { "nonce must be exactly $NONCE_SIZE bytes" }
         val cidBytes = cid.toBytes()
         require(cidBytes.size in 1..MAX_CID_BYTES) { "cid must be 1..$MAX_CID_BYTES bytes, was ${cidBytes.size}" }
@@ -199,6 +200,7 @@ object LtrRecordCodec {
                 throw MalformedLtrRecordException("initialValueMsat out of range: $initialValueMsat")
             }
             val timestampSeconds = input.readLong()
+            if (timestampSeconds < 0) throw MalformedLtrRecordException("negative timestamp")
 
             val nonce = ByteArray(NONCE_SIZE).also { input.readFully(it) }
 

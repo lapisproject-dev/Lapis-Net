@@ -89,8 +89,9 @@ class LtrRecordIndex internal constructor(
      */
     private val unverifiedOnChain = LinkedHashSet<LtrContentId>()
 
-    /** Backing set for [tryReservePersistence] - a plain, never-evicting [HashSet], mirroring
-     * [net.lapisphilosophorum.lapisnet.trust.VeritasGrantIndex.persistedContentIds] exactly. */
+    /** Backing set for [tryReservePersistence] - a plain [HashSet] that rejects (never evicts) once full. A
+     * reservation is given back only when its record leaves the index through [remove] or an eviction in [add] and is
+     * not a Lightning record (whose reservation and manifest line carry the spent payment hash and stay). */
     private val persistedContentIds = HashSet<LtrContentId>()
 
     /** Key of [spentLightningPayments]: a Lightning payment hash spent for a `(cid, viewId)` pair. */
@@ -148,7 +149,20 @@ class LtrRecordIndex internal constructor(
      * even if a caller skips them entirely or loses its own race against them.
      */
     fun add(record: LtrRecord): Boolean {
-        val added = addLocked(record)
+        val evicted = ArrayList<LtrRecord>()
+        val added = addLocked(record, evicted)
+        // outside the lock (see onEvicted): the listener takes its own locks
+        if (evicted.isNotEmpty()) {
+            val listener = onEvicted
+            if (listener != null) {
+                for (e in evicted) {
+                    runCatching { listener(e) }
+                        .onFailure {
+                            logger.debug { "LTR record eviction listener failed (${it.javaClass.simpleName})" }
+                        }
+                }
+            }
+        }
         if (added) {
             runCatching { onAdded?.invoke(record) }
                 .onFailure { logger.debug { "LTR record listener failed (${it.javaClass.simpleName})" } }
@@ -156,8 +170,23 @@ class LtrRecordIndex internal constructor(
         return added
     }
 
+    /**
+     * Called, outside this index's lock, for every record this index evicted to make room (never for [remove]). The
+     * reservation of a non-Lightning victim was already released under the lock; the listener lets the owner of the
+     * manifest give the victim's line back as well. It must return at once; whatever it throws is swallowed.
+     */
+    @Volatile
+    internal var onEvicted: ((LtrRecord) -> Unit)? = null
+
+    /** Whether [id] currently holds a persistence reservation (see [tryReservePersistence]). */
     @Synchronized
-    private fun addLocked(record: LtrRecord): Boolean =
+    internal fun isPersistenceReserved(id: LtrContentId): Boolean = persistedContentIds.contains(id)
+
+    @Synchronized
+    private fun addLocked(
+        record: LtrRecord,
+        evicted: MutableList<LtrRecord>,
+    ): Boolean =
         runCatching {
             if (!LtrRecord.verify(record)) return@runCatching false
             val id = LtrContentId(record.contentId())
@@ -168,19 +197,27 @@ class LtrRecordIndex internal constructor(
             }
             val unproven = proof is OnChainProof && !isVerifiedSafe(record)
             if (unproven) {
-                while (unverifiedOnChain.size >= maxUnverifiedOnChain && evictOldestUnverified()) {
+                while (unverifiedOnChain.size >= maxUnverifiedOnChain && evictOldestUnverified(evicted)) {
                     // each round frees or promotes one entry
                 }
                 // an unproven newcomer never pushes out a protected entry
-                if (recordsByContentId.size >= maxTracked && !evictOldestUnverified()) return@runCatching false
+                if (recordsByContentId.size >= maxTracked && !evictOldestUnverified(evicted)) return@runCatching false
             } else if (recordsByContentId.size >= maxTracked) {
-                if (!evictOldestUnverified()) dropLocked(recordsByContentId.keys.first())
+                if (!evictOldestUnverified(evicted)) dropLocked(recordsByContentId.keys.first())?.let { evicted += it }
             }
             recordsByContentId[id] = record
             recordsByPair.getOrPut(record.cid to record.viewId) { mutableListOf() }.add(record)
             if (unproven) unverifiedOnChain.add(id)
             true
-        }.getOrDefault(false)
+        }.getOrDefault(false).also {
+            // An evicted record that is not a Lightning record gives its persistence reservation back, exactly as
+            // remove() does: otherwise a stream of free, never-proven records would use up the (never-evicting)
+            // reservations and, with them, the manifest lines, until no record - Lightning included - is persisted
+            // any more. A Lightning record keeps both (its manifest line carries the spent payment hash).
+            for (e in evicted) {
+                if (e.proof !is LightningProof) persistedContentIds.remove(LtrContentId(e.contentId()))
+            }
+        }
 
     private fun isVerifiedSafe(record: LtrRecord): Boolean = runCatching { isVerified(record) }.getOrDefault(false)
 
@@ -188,14 +225,14 @@ class LtrRecordIndex internal constructor(
      * Under the lock: evicts the oldest record that is still unproven. Entries that were proven since are only taken
      * out of [unverifiedOnChain] on the way. `false` if no unproven record is left.
      */
-    private fun evictOldestUnverified(): Boolean {
+    private fun evictOldestUnverified(evicted: MutableList<LtrRecord>): Boolean {
         val iterator = unverifiedOnChain.iterator()
         while (iterator.hasNext()) {
             val id = iterator.next()
             val tracked = recordsByContentId[id]
             iterator.remove()
             if (tracked == null || isVerifiedSafe(tracked)) continue
-            dropLocked(id)
+            dropLocked(id)?.let { evicted += it }
             return true
         }
         return false

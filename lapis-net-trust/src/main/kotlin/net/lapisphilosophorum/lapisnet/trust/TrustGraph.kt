@@ -1,6 +1,9 @@
 package net.lapisphilosophorum.lapisnet.trust
 
+import io.github.oshai.kotlinlogging.KotlinLogging
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * Immutable in-memory directed trust graph. Nodes are identities (secp256k1 public keys); a
@@ -13,6 +16,12 @@ import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 class TrustGraph private constructor(
     private val adjacency: Map<Secp256k1PublicKey, List<Edge>>,
     val nodes: Set<Secp256k1PublicKey>,
+    /**
+     * True when [reachableFrom] stopped before maxHops because the next BFS level would have
+     * exceeded a size cap (that level and everything beyond it is absent). Always false for graphs
+     * built by [fromGrants]/[fromEdges].
+     */
+    val truncated: Boolean = false,
 ) {
     /** A single outgoing trust edge to [target] with fixed-point weight [trustMicros] (0..1_000_000). */
     internal data class Edge(
@@ -92,6 +101,10 @@ class TrustGraph private constructor(
          * first place. A lazy sequence lets [build]'s for-loop pull one triple at a time, so an
          * over-cap [grants] collection still aborts as soon as the relevant `require()` trips,
          * exactly like [fromEdges] (which never materializes an intermediate list at all).
+         *
+         * THROWS when the grant set exceeds [MAX_NODES]/[MAX_EDGES]. Callers that only ever query
+         * paths from one known source (the local identity) must use [reachableFrom] instead, which
+         * never throws for size.
          */
         fun fromGrants(grants: Collection<VeritasGrant>): TrustGraph =
             build(grants.asSequence().map { Triple(it.truster, it.target, it.trustMicros) }.asIterable())
@@ -99,6 +112,92 @@ class TrustGraph private constructor(
         /** As [fromGrants], but for tests/callers that already have raw (truster, target, weight)
          * triples rather than signed grant objects. */
         fun fromEdges(edges: Collection<Triple<Secp256k1PublicKey, Secp256k1PublicKey, Int>>): TrustGraph = build(edges)
+
+        /**
+         * The graph of everything reachable from [source] within [maxHops] hops, reduced to the
+         * level-to-next-level edges [TrustPathFinder.findPath] can ever use (edges to already-visited
+         * nodes and edges inside one BFS level are never traversed by it). For every target the path
+         * found from [source] on this graph is EXACTLY the one found on the full graph.
+         *
+         * Never throws for size: a flood of unrelated grants elsewhere in the index cannot affect the
+         * result at all. Only if the REACHABLE set itself exceeds the caps is it cut, and then only in
+         * whole BFS levels (the level that would overflow and everything beyond is dropped, [truncated]
+         * is set) so the result never depends on iteration or grant order. Dropping a level is
+         * fail-closed: far identities become unreachable (no path => no trust), never the reverse.
+         *
+         * Grants with an out-of-range weight and duplicated (truster, target) pairs are dropped
+         * (the pair entirely, fail-closed) instead of throwing; self-edges are dropped as in [build].
+         */
+        fun reachableFrom(
+            source: Secp256k1PublicKey,
+            grants: Collection<VeritasGrant>,
+            maxHops: Int = TrustPathFinder.MAX_HOP_DEPTH,
+        ): TrustGraph =
+            reachableFromEdges(
+                source,
+                grants.asSequence().map { Triple(it.truster, it.target, it.trustMicros) }.asIterable(),
+                maxHops,
+            )
+
+        /** As [reachableFrom] over raw triples; [maxNodes]/[maxEdges] are a test seam. */
+        internal fun reachableFromEdges(
+            source: Secp256k1PublicKey,
+            edges: Iterable<Triple<Secp256k1PublicKey, Secp256k1PublicKey, Int>>,
+            maxHops: Int = TrustPathFinder.MAX_HOP_DEPTH,
+            maxNodes: Int = MAX_NODES,
+            maxEdges: Int = MAX_EDGES,
+        ): TrustGraph {
+            val seen = HashSet<Pair<Secp256k1PublicKey, Secp256k1PublicKey>>()
+            val duplicated = HashSet<Pair<Secp256k1PublicKey, Secp256k1PublicKey>>()
+            val full = HashMap<Secp256k1PublicKey, MutableList<Edge>>()
+            for ((truster, target, micros) in edges) {
+                if (truster == target) continue
+                if (micros !in MIN_TRUST_MICROS..MAX_TRUST_MICROS) continue
+                val pair = truster to target
+                if (!seen.add(pair)) {
+                    duplicated += pair
+                    continue
+                }
+                full.getOrPut(truster) { mutableListOf() }.add(Edge(target, micros))
+            }
+            if (duplicated.isNotEmpty()) {
+                for ((truster, target) in duplicated) {
+                    full[truster]?.removeAll { it.target == target }
+                }
+            }
+
+            val included = HashSet<Secp256k1PublicKey>()
+            included += source
+            val kept = ArrayList<Triple<Secp256k1PublicKey, Secp256k1PublicKey, Int>>()
+            var frontier: Collection<Secp256k1PublicKey> = listOf(source)
+            var truncated = false
+            var depth = 0
+            while (frontier.isNotEmpty() && depth < maxHops) {
+                val next = LinkedHashSet<Secp256k1PublicKey>()
+                val levelEdges = ArrayList<Triple<Secp256k1PublicKey, Secp256k1PublicKey, Int>>()
+                for (u in frontier) {
+                    for (e in full[u] ?: emptyList()) {
+                        if (e.target in included) continue
+                        next += e.target
+                        levelEdges += Triple(u, e.target, e.trustMicros)
+                    }
+                }
+                if (next.isEmpty()) break
+                if (included.size + next.size > maxNodes || kept.size + levelEdges.size > maxEdges) {
+                    truncated = true
+                    logger.debug {
+                        "reachable trust graph truncated at level ${depth + 1} (nodes=${included.size}, edges=${kept.size})"
+                    }
+                    break
+                }
+                included += next
+                kept += levelEdges
+                frontier = next
+                depth++
+            }
+            val built = build(kept, maxNodes, maxEdges)
+            return TrustGraph(built.adjacency, built.nodes, truncated)
+        }
 
         /**
          * Shared graph-construction logic for [fromGrants]/[fromEdges]. [maxNodes]/[maxEdges] default

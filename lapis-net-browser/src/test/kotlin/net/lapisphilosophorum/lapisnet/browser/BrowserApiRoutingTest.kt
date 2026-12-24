@@ -29,6 +29,7 @@ import net.lapisphilosophorum.lapisnet.trust.VeritasGrant
 import net.lapisphilosophorum.lapisnet.trust.VeritasGrantCodec
 import net.lapisphilosophorum.lapisnet.virtus.LtrGossip
 import java.nio.file.Files
+import kotlin.time.Duration.Companion.seconds
 
 private val json = Json { ignoreUnknownKeys = true }
 
@@ -167,6 +168,35 @@ class BrowserApiRoutingTest :
                     // self-trust (see CredibilityCalculatorTest's identical assertion), never
                     // filtered by the default threshold.
                     entries.single().credibilityLevel shouldBe CredibilityLevel.RESOLVED.name
+                }
+            } finally {
+                harness.stop()
+            }
+        }
+
+        test("GET /api/timeline answers 200 even when the grant index holds more than 8000 unrelated nodes").config(
+            timeout = 180.seconds,
+        ) {
+            val harness = TestHarness()
+            try {
+                testApplication {
+                    application { installBrowserApi(harness.deps) }
+                    repeat(4_001) {
+                        harness.veritas.announce(
+                            VeritasGrant.create(
+                                net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
+                                    .generate(),
+                                DualKeyIdentity.generate().secp256k1KeyPair.publicKey,
+                                trustMicros = 500_000,
+                            ),
+                        )
+                    }
+                    harness.posts.announce(
+                        PostAnnouncement.create(harness.identity.secp256k1KeyPair, "mine".toByteArray()),
+                    )
+                    val timeline = client.get("/api/timeline")
+                    timeline.status shouldBe HttpStatusCode.OK
+                    json.decodeFromString<List<TimelinePostResponse>>(timeline.bodyAsText()).size shouldBe 1
                 }
             } finally {
                 harness.stop()

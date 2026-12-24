@@ -829,7 +829,9 @@ class BrowserServer private constructor(
                 // Reserved share of the on-chain LTR gossip intake: only payers with positive verified Karma at this
                 // node may use it. Bound here because it needs the Karma and post gossip, which come after the LTR
                 // gossip subscribes; until now nobody has standing (fail closed).
-                virtus.bindIntakeStanding(LtrIntakeStanding(veritas, karmaLookupFactory))
+                virtus.bindIntakeStanding(
+                    LtrIntakeStanding(identity.secp256k1KeyPair.publicKey, veritas, karmaLookupFactory),
+                )
                 // The ONE acceptance instance: handed to MailboxGossip (offline pre-check, gossip AND DHT path)
                 // and to DmSessionManager (post-decrypt classification, also what makes calls "blocked").
                 val acceptance =

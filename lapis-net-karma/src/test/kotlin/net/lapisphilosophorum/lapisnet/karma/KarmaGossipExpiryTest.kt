@@ -153,7 +153,7 @@ class KarmaGossipExpiryTest :
             lines(dir).size shouldBe 3
         }
 
-        test("a newer vote replaced by an older-stamped one is not revived when the older one expires").config(
+        test("an older-stamped vote that arrives later does not replace the newer one, also after a restart").config(
             timeout = 90.seconds,
         ) {
             val dir = Files.createTempDirectory("r3-karma-replace")
@@ -162,15 +162,15 @@ class KarmaGossipExpiryTest :
             val b = vote(NOW - MAX_AGE - 5 * DAY, voter)
             session(dir) { _, gossip ->
                 gossip.announce(a)
-                gossip.announce(b) // live: the later arrival replaces a for this (voter, target)
-                snapshot(gossip) shouldBe setOf(enc(b).toList())
+                gossip.announce(b) // live: the older signed timestamp loses, whatever the arrival order
+                snapshot(gossip) shouldBe setOf(enc(a).toList())
             }
             session(dir) { _, gossip ->
-                // b expired, and a (which b had replaced) does not come back
-                snapshot(gossip) shouldBe emptySet()
-                gossip.currentVotesByVoter(voter.publicKey) shouldBe emptyList()
+                snapshot(gossip) shouldBe setOf(enc(a).toList())
+                gossip.currentVotesByVoter(voter.publicKey).map { enc(it).toList() } shouldBe listOf(enc(a).toList())
             }
-            lines(dir) shouldBe listOf(HEADER)
+            // b (expired, and never tracked) is compacted away
+            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(a))))
         }
 
         test("expired entries release the persistence reservation").config(timeout = 90.seconds) {
@@ -246,15 +246,24 @@ class KarmaGossipExpiryTest :
             lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(bystander))))
         }
 
-        test("an older-arriving future vote that was replaced does not matter").config(timeout = 90.seconds) {
+        test(
+            "a future-stamped vote that supersedes an older one is the winner live and after a restart",
+        ).config(
+            timeout = 90.seconds,
+        ) {
             val dir = Files.createTempDirectory("r4-karma-replaced-future")
             val voter = Secp256k1KeyPair.generate()
             val v2 = vote(NOW + 2 * DAY, voter)
             val v1 = vote(NOW, voter)
-            session(dir) { _, gossip -> listOf(v2, v1).forEach { gossip.announce(it) } }
+            session(dir) { _, gossip ->
+                listOf(v2, v1).forEach { gossip.announce(it) }
+                // live: the newer signed timestamp wins, so the (future) v2 is tracked and v1 is superseded
+                snapshot(gossip) shouldBe setOf(enc(v2).toList())
+            }
             pinMtime(dir)
-            session(dir) { _, gossip -> snapshot(gossip) shouldBe setOf(enc(v1).toList()) }
-            lines(dir) shouldBe listOf(HEADER, hex(blockDigest(enc(v1))))
+            // v2 is the only dated vote and ahead of the clock, so the restore treats the clock as suspect and keeps
+            // it (the same rule as for any single future vote); v1 stays superseded. Live and restart agree.
+            session(dir) { _, gossip -> snapshot(gossip) shouldBe setOf(enc(v2).toList()) }
         }
 
         test("own and gossiped future votes are treated alike").config(timeout = 90.seconds) {

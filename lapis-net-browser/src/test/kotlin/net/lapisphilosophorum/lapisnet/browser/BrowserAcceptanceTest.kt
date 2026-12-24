@@ -22,6 +22,8 @@ class BrowserAcceptanceTest :
             val settings: DmAcceptanceSettings,
             val mailSettings: MailAcceptanceSettings = MailAcceptanceSettings(),
             karma: (net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey) -> Double = { 0.0 },
+            karmaFactory: ((net.lapisphilosophorum.lapisnet.trust.TrustGraph) -> KarmaScoreLookup)? = null,
+            grants: (() -> Collection<VeritasGrant>)? = null,
         ) {
             val identity = DualKeyIdentity.generate()
             val node = LapisNode.create(identity).also { it.start(bootstrapPeers = emptyList()) }
@@ -35,8 +37,9 @@ class BrowserAcceptanceTest :
                     mailSettings,
                     identity.secp256k1KeyPair.publicKey,
                     veritas,
-                    { _ -> KarmaScoreLookup(karma) },
+                    karmaFactory ?: { _ -> KarmaScoreLookup(karma) },
                     contacts,
+                    grantsSource = grants ?: { veritas.currentGrants() },
                 )
 
             fun stop() {
@@ -262,6 +265,113 @@ class BrowserAcceptanceTest :
                     .toStatus()
                     .byReason shouldBe mapOf("veritas-below-threshold" to 1L)
                 f.acceptance.mailBlocks.lastBlockedEpochSecond shouldBe 1234L
+            } finally {
+                f.stop()
+            }
+        }
+
+        fun floodGrants(pairs: Int): List<VeritasGrant> =
+            List(pairs) {
+                VeritasGrant.create(
+                    net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
+                        .generate(),
+                    DualKeyIdentity.generate().secp256k1KeyPair.publicKey,
+                    trustMicros = 500_000,
+                )
+            }
+
+        test("a flood of unrelated grants (over 8000 nodes) neither throws nor hides the local trust").config(
+            timeout = 120.seconds,
+        ) {
+            val trusted = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+            lateinit var f: Fixture
+            val flood = floodGrants(4_001)
+            f =
+                Fixture(
+                    DmAcceptanceSettings(veritasGate = true),
+                    grants = {
+                        flood +
+                            VeritasGrant.create(f.identity.secp256k1KeyPair, trusted, trustMicros = 900_000)
+                    },
+                )
+            try {
+                val check = f.acceptance.buildCheck().shouldNotBeNull()
+                val passes = check.cachedVeritasPathCheck(f.identity.secp256k1KeyPair.publicKey)
+                passes(trusted) shouldBe true
+                passes(stranger) shouldBe false
+            } finally {
+                f.stop()
+            }
+        }
+
+        test("revoking a grant while the reachable set overflows the cap is still effective after refresh").config(
+            timeout = 120.seconds,
+        ) {
+            val trusted = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+            lateinit var f: Fixture
+            var revoked = false
+            val x = DualKeyIdentity.generate().secp256k1KeyPair
+            // local -> x -> 8001 sybils: the reachable set itself exceeds MAX_NODES at level 2
+            val sybils =
+                List(8_001) {
+                    VeritasGrant.create(x, DualKeyIdentity.generate().secp256k1KeyPair.publicKey, trustMicros = 500_000)
+                }
+            val viaX by lazy { VeritasGrant.create(f.identity.secp256k1KeyPair, x.publicKey, trustMicros = 900_000) }
+            val trust by lazy {
+                VeritasGrant.create(
+                    f.identity.secp256k1KeyPair,
+                    trusted,
+                    trustMicros = 900_000,
+                    comment = "t",
+                )
+            }
+            val revocation by lazy {
+                VeritasGrant.create(
+                    f.identity.secp256k1KeyPair,
+                    trusted,
+                    trustMicros = 0,
+                    comment = "r",
+                    previous = trust,
+                )
+            }
+            f =
+                Fixture(
+                    DmAcceptanceSettings(veritasGate = true),
+                    grants = { sybils + viaX + (if (revoked) revocation else trust) },
+                )
+            try {
+                var check = f.acceptance.buildCheck().shouldNotBeNull()
+                check.cachedVeritasPathCheck(f.identity.secp256k1KeyPair.publicKey)(trusted) shouldBe true
+                revoked = true
+                f.acceptance.refresh({ check = it.shouldNotBeNull() }, { error("no mail gate") }) shouldBe true
+                check.cachedVeritasPathCheck(f.identity.secp256k1KeyPair.publicKey)(trusted) shouldBe false
+            } finally {
+                f.stop()
+            }
+        }
+
+        test(
+            "a failing graph/karma build is fail-closed (stranger denied, accepted contact allowed) and retried",
+        ).config(
+            timeout = 60.seconds,
+        ) {
+            var failing = true
+            val f =
+                Fixture(
+                    DmAcceptanceSettings(veritasGate = true, karmaMinScore = 1.0),
+                    karmaFactory = { if (failing) error("boom") else KarmaScoreLookup { 5.0 } },
+                )
+            try {
+                val degraded = f.acceptance.buildCheck().shouldNotBeNull()
+                degraded.cachedVeritasPathCheck(f.identity.secp256k1KeyPair.publicKey)(stranger) shouldBe false
+                degraded.karmaScoreOf.karmaScoreOf(stranger) shouldBe 0.0
+                f.contacts.accept(stranger)
+                degraded.isAcceptedContact(stranger) shouldBe true
+                // grants unchanged, yet the next refresh retries the build
+                failing = false
+                var rebuilt: net.lapisphilosophorum.lapisnet.dm.DmAcceptanceCheck? = null
+                f.acceptance.refresh({ rebuilt = it }, { error("no mail gate") }) shouldBe true
+                rebuilt.shouldNotBeNull().karmaScoreOf.karmaScoreOf(stranger) shouldBe 5.0
             } finally {
                 f.stop()
             }

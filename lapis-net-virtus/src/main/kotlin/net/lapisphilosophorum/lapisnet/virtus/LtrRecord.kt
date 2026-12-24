@@ -105,6 +105,7 @@ class LtrRecord private constructor(
         require(initialValueMsat in MIN_INITIAL_VALUE_MSAT..MAX_INITIAL_VALUE_MSAT) {
             "initialValueMsat must be in $MIN_INITIAL_VALUE_MSAT..$MAX_INITIAL_VALUE_MSAT, was $initialValueMsat"
         }
+        require(timestampSeconds >= 0) { "timestampSeconds must not be negative" }
         require(storedNonce.size == NONCE_SIZE) { "nonce must be exactly $NONCE_SIZE bytes" }
         require(storedSignature.size == SIGNATURE_SIZE) {
             "record signature must be a compact $SIGNATURE_SIZE-byte ECDSA signature"

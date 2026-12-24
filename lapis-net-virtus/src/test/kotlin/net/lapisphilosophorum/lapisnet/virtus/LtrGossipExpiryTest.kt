@@ -168,6 +168,7 @@ private fun receive(
             storage,
             index,
             manifest,
+            nowSeconds = { NOW },
         )
     } finally {
         manifest.close()
@@ -228,7 +229,8 @@ class LtrGossipExpiryTest :
             val fresh = onChain(NOW, 21)
             val atLimit = onChain(NOW + DAY, 22)
             val beyond = onChain(NOW + DAY + 1, 23)
-            session(dir) { _, gossip, _ ->
+            // the live future guard (24 h) also applies to announce(): seed with a clock that is just ahead
+            session(dir, now = NOW + 1) { _, gossip, _ ->
                 listOf(beyond, atLimit, fresh).forEach { gossip.announce(it) }
                 // live gossip is unchanged
                 snapshot(gossip).size shouldBe 3
@@ -249,7 +251,7 @@ class LtrGossipExpiryTest :
             val proof = validLightningProof(5000)
             val future = lightning(proof, NOW + 10 * DAY)
             val fresh = onChain(NOW, 24)
-            session(dir) { _, gossip, _ ->
+            session(dir, now = NOW + 10 * DAY) { _, gossip, _ ->
                 gossip.announce(future)
                 gossip.announce(fresh)
             }
@@ -278,7 +280,7 @@ class LtrGossipExpiryTest :
             val dir = Files.createTempDirectory("r4-ltr-cap")
             val live1 = onChain(NOW, 25)
             val live2 = onChain(NOW, 26)
-            session(dir, maxEntries = 4) { _, gossip, _ ->
+            session(dir, now = NOW + 10 * DAY, maxEntries = 4) { _, gossip, _ ->
                 gossip.announce(lightning(validLightningProof(5000), NOW + 10 * DAY))
                 gossip.announce(onChain(NOW + 10 * DAY, 27))
                 gossip.announce(live1)
@@ -301,7 +303,7 @@ class LtrGossipExpiryTest :
             val dir = Files.createTempDirectory("r4-ltr-mixed")
             val live = onChain(NOW, 30)
             val futureLightning = lightning(validLightningProof(5000), NOW + 10 * DAY)
-            session(dir) { _, gossip, _ ->
+            session(dir, now = NOW + 10 * DAY) { _, gossip, _ ->
                 gossip.announce(live)
                 gossip.announce(onChain(NOW + 10 * DAY, 31))
                 gossip.announce(futureLightning)

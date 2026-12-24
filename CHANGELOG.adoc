@@ -32,6 +32,32 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
   intake is 2 per minute. Docs: the per-peer bucket is keyed by the GossipSub publisher, not the forwarding peer. Bucket
   keys stay in memory and are never logged; refusals are counted per class only. New: `OnChainIntakeStanding`,
   `LtrGossip.bindIntakeStanding`, `LtrIntakeStanding`; tests `OnChainReservedIntakeFloodTest`, `LtrIntakeStandingTest`.
+* Review findings of 2026-12-24 (trust, LTR, Karma). *Trust graph (K1):* the acceptance check, the timeline, the LTR
+  intake standing and the Madli observer weight built `TrustGraph.fromGrants` over ALL grants, which throws above 8,000
+  identities. An attacker needs only free grants between fresh keys: the acceptance check then kept its stale state
+  (a revoked grant stayed in force) and `BrowserServer` could not start. They now use the new
+  `TrustGraph.reachableFrom(localIdentity, grants)`, the subgraph the local identity can reach (provably the same paths
+  as the full graph, level by level; it never throws for size and cuts a too-large reachable part whole level by level,
+  `truncated`), and a build error degrades to an empty graph with Karma 0 (fail closed, retried on the next refresh).
+  Tests: random-graph equality, hop and node/edge caps, input-order independence, flood tests in `BrowserAcceptanceTest`,
+  `LtrIntakeStandingTest`, `CachedVeritasObserverWeightTest`, `BrowserApiRoutingTest` (`/api/timeline` answers 200).
+  Not covered: a transitively trusted identity can push far levels out with more than 8,000 Sybil targets (fail
+  closed, no gain of trust); the CLI demo still uses `fromGrants`. *LTR timestamps (W1):* a record stamped more than 24 h
+  ahead (the restore rule R4) is ignored on gossip and refused by `announce`, for Lightning and on-chain records alike
+  (before: live forever at full weight, dropped at the next restart); negative timestamps no longer decode or create;
+  `LtrWeightCalculator` no longer overflows at the `Long` extremes. Existing expiry tests now seed future records with an
+  advanced test clock. *LTR eviction (W2):* an evicted non-Lightning record gives its persistence reservation and its
+  manifest line back (new `LtrManifestLines`, `BlockDigestManifest.forget`, now insertion-ordered); a Lightning record
+  keeps both. Before, free unproven records filled the reservations and the manifest in about 14.8 days at 3 per minute,
+  after which Lightning records were not persisted and a payment replay worked after a restart. The gossip path now
+  stores and lists the canonical encoding. *Karma (W3):* `KarmaVoteIndex` decides per `(voter, target)` by the newer
+  signed timestamp, ties by content id, no longer by arrival, and remembers superseded votes (FIFO, `maxTracked`); gossip
+  answers `Ignore` for them; live operation and restart now agree and an old vote cannot be replayed over a newer one.
+  Not covered: no run against a real network or a real Electrum server; once the winner is evicted and the loser's
+  memory is pushed out an old vote is admitted again; a future-stamped Karma vote still wins live (no live future limit
+  for Karma, only the restore guard); a replaced Karma vote keeps its persistence reservation and manifest line until the
+  next restart (the LTR fix is not mirrored there); the Lightning FIFO eviction does not record the spent payment hash.
+  No external review.
 
 === Fixed
 

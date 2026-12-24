@@ -18,6 +18,9 @@ internal data class KarmaContentId(
     override fun hashCode(): Int = bytes.contentHashCode()
 }
 
+/** The verdict of [KarmaVoteIndex.admission] for a vote that is not (yet) tracked or is. */
+internal enum class KarmaAdmission { NEW, DUPLICATE, SUPERSEDED }
+
 /**
  * Bounded, in-memory index of [KarmaVote]s received (locally created or via gossip), keyed by
  * content id, by target [Cid], and by voter. Mirrors
@@ -55,8 +58,10 @@ internal data class KarmaContentId(
  * target still grows without bound as `t * H_M` (the `M`th harmonic number), letting one identity
  * inflate a single target's Karma arbitrarily by voting for it over and over. [add] closes both
  * vectors by enforcing "one tracked vote per (voter, targetCid)" directly: when a new vote arrives
- * from a voter who already has a tracked vote for that same target, the new vote REPLACES the old
- * one (most-recent-arrival wins) rather than being added alongside it - see [add]'s doc comment.
+ * from a voter who already has a tracked vote for that same target, exactly one of the two stays - the one with
+ * the newer signed timestamp, ties broken by content id (see [wins]) - see [add]'s doc comment. The decision does
+ * not depend on arrival order, so a replayed older vote can never revive itself, and a restart (which restores in
+ * manifest order) ends in the same state as live operation.
  * This also happens to match the "one-click like" semantics [KarmaVote]'s own doc comment describes
  * - a like is naturally a toggle/refresh per (voter, target), not an accumulating pile of clicks.
  */
@@ -141,9 +146,12 @@ class KarmaVoteIndex internal constructor(
      * comment for why. If [vote]'s voter already has a DIFFERENT tracked vote for the same
      * [KarmaVote.targetCid] (necessarily a different content id, since [vote] just cleared the
      * exact-duplicate check above), that older vote is fully removed from every index
-     * ([removeFromSecondaryIndices] plus its own [votesByContentId] entry) before [vote] is added -
-     * "most-recent-arrival wins", not a timestamp comparison. Still returns `true` in this
-     * replacement case: [vote] itself IS newly added, even though it displaced another entry.
+     * ([removeFromSecondaryIndices] plus its own [votesByContentId] entry) before [vote] is added - but only if
+     * [vote] [wins] against it (newer signed timestamp, ties broken by content id). A vote that loses is NOT
+     * added, returns `false`, and is remembered as superseded so it stays out (see [admission]). Still returns
+     * `true` in the replacement case: [vote] itself IS newly added, even though it displaced another entry.
+     * The superseded content ids are kept in a FIFO bounded by [maxTracked]; once one is forgotten, a replay of
+     * that old vote is only rejected while the winner is still tracked (it loses against it by [wins]).
      */
     @Synchronized
     fun add(vote: KarmaVote): Boolean =
@@ -151,11 +159,19 @@ class KarmaVoteIndex internal constructor(
             if (!KarmaVote.verify(vote)) return@runCatching false
             val id = KarmaContentId(vote.contentId())
             if (votesByContentId.containsKey(id)) return@runCatching false
+            if (id in supersededContentIds) return@runCatching false
 
             val key = VoterTargetKey(vote.voter, vote.targetCid)
-            currentVoteByVoterTarget[key]?.let { previous ->
-                votesByContentId.remove(KarmaContentId(previous.contentId()))
+            val previous = currentVoteByVoterTarget[key]
+            if (previous != null) {
+                if (!wins(vote, previous)) {
+                    rememberSuperseded(id)
+                    return@runCatching false
+                }
+                val previousId = KarmaContentId(previous.contentId())
+                votesByContentId.remove(previousId)
                 removeFromSecondaryIndices(previous)
+                rememberSuperseded(previousId)
             }
 
             votesByContentId[id] = vote
@@ -186,7 +202,49 @@ class KarmaVoteIndex internal constructor(
      * [net.lapisphilosophorum.lapisnet.virtus.LtrRecordIndex.canAccept]'s contract exactly.
      */
     @Synchronized
-    fun canAccept(vote: KarmaVote): Boolean = !votesByContentId.containsKey(KarmaContentId(vote.contentId()))
+    fun canAccept(vote: KarmaVote): Boolean = admission(vote) == KarmaAdmission.NEW
+
+    /**
+     * Why [vote] would (not) enter: [KarmaAdmission.DUPLICATE] if its content id is tracked, [KarmaAdmission.SUPERSEDED]
+     * if it was displaced earlier or loses against the vote now tracked for its `(voter, targetCid)` pair, otherwise
+     * [KarmaAdmission.NEW]. Non-mutating.
+     */
+    @Synchronized
+    internal fun admission(vote: KarmaVote): KarmaAdmission {
+        val id = KarmaContentId(vote.contentId())
+        if (votesByContentId.containsKey(id)) return KarmaAdmission.DUPLICATE
+        if (id in supersededContentIds) return KarmaAdmission.SUPERSEDED
+        val previous = currentVoteByVoterTarget[VoterTargetKey(vote.voter, vote.targetCid)]
+        if (previous != null && !wins(vote, previous)) return KarmaAdmission.SUPERSEDED
+        return KarmaAdmission.NEW
+    }
+
+    /** `true` iff [vote] is currently tracked (by content id). */
+    @Synchronized
+    internal fun isTracked(vote: KarmaVote): Boolean = votesByContentId.containsKey(KarmaContentId(vote.contentId()))
+
+    /** Content ids of votes that lost against a newer one; FIFO, at most [maxTracked]. */
+    private val supersededContentIds = LinkedHashSet<KarmaContentId>()
+
+    private fun rememberSuperseded(id: KarmaContentId) {
+        supersededContentIds.remove(id)
+        supersededContentIds.add(id)
+        while (supersededContentIds.size > maxTracked) {
+            supersededContentIds.remove(supersededContentIds.first())
+        }
+    }
+
+    /**
+     * Deterministic order between two different votes of one voter for one target: the newer signed timestamp wins,
+     * a tie is broken by the content id (unsigned, lexicographic; the larger wins). Independent of arrival order.
+     */
+    private fun wins(
+        a: KarmaVote,
+        b: KarmaVote,
+    ): Boolean {
+        if (a.timestampSeconds != b.timestampSeconds) return a.timestampSeconds > b.timestampSeconds
+        return java.util.Arrays.compareUnsigned(a.contentId(), b.contentId()) > 0
+    }
 
     /**
      * Admission gate purely for **durable persistence** - a bounded, non-evicting,

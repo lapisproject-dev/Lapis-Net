@@ -8,8 +8,22 @@ import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
 
 private val TARGET: Cid = Cid.buildCidV1(Cid.Codec.Raw, Multihash.Type.sha2_256, ByteArray(32) { 5 })
 
-private fun vote(voter: Secp256k1KeyPair = Secp256k1KeyPair.generate()): KarmaVote =
-    KarmaVote.create(voter, TARGET, ChainAnchorClaim(100, ByteArray(32) { 1 }, 200))
+private fun vote(
+    voter: Secp256k1KeyPair = Secp256k1KeyPair.generate(),
+    timestampSeconds: Long = System.currentTimeMillis() / 1000,
+): KarmaVote =
+    KarmaVote.create(
+        voter,
+        TARGET,
+        ChainAnchorClaim(
+            100,
+            ByteArray(32) {
+                1
+            },
+            200,
+        ),
+        timestampSeconds = timestampSeconds,
+    )
 
 class KarmaVoteIndexRemoveTest :
     FunSpec({
@@ -40,15 +54,16 @@ class KarmaVoteIndexRemoveTest :
         test("a replaced older vote is not brought back by removing the newer one") {
             val index = KarmaVoteIndex()
             val voter = Secp256k1KeyPair.generate()
-            val older = vote(voter)
-            val newer = vote(voter)
+            // explicit stamps: the newer signed timestamp wins, not the later arrival
+            val older = vote(voter, 1_000)
+            val newer = vote(voter, 2_000)
             index.add(older)
             index.add(newer) // replaces older
             index.remove(newer) shouldBe true
             index.votesForTarget(TARGET) shouldBe emptyList()
             index.votesByVoter(voter.publicKey) shouldBe emptyList()
             // the (voter, target) slot is free again
-            index.add(vote(voter)) shouldBe true
+            index.add(vote(voter, 3_000)) shouldBe true
             index.votesForTarget(TARGET).size shouldBe 1
         }
     })

@@ -83,7 +83,9 @@ class BlockDigestManifest(
 
     private val foreignLimit = maxEntries - maxEntries / OWN_RESERVE_DIVISOR
     private val maxBytes = header.length + 1 + maxEntries.toLong() * BYTES_PER_ENTRY + SLACK_BYTES
-    private val known = HashSet<String>()
+
+    // insertion-ordered: the append order is kept across load, append, compact and forget
+    private val known = LinkedHashSet<String>()
     private var lineCount = 0
     private var loaded = false
     private var writable = true
@@ -252,6 +254,27 @@ class BlockDigestManifest(
         needsHeader = false
         needsNewline = false
         writable = true
+    }
+
+    /**
+     * Removes the lines of [digests] (the order of the remaining lines is kept) via [compact] and returns how many of
+     * them were on file. Returns 0 without touching the file when none is listed, or when the file is not ours. This
+     * is how a caller gives manifest room back for entries it no longer tracks (see the LTR index eviction).
+     */
+    @Synchronized
+    @Throws(IOException::class)
+    fun forget(digests: Collection<ByteArray>): Int {
+        if (!loaded) load()
+        if (foreign) return 0
+        val drop = HashSet<String>()
+        for (d in digests) {
+            require(d.size == DIGEST_BYTES) { "digest must be $DIGEST_BYTES bytes" }
+            val hex = toHex(d)
+            if (hex in known) drop.add(hex)
+        }
+        if (drop.isEmpty()) return 0
+        compact(known.filter { it !in drop }.map { parseHex(it) })
+        return drop.size
     }
 
     @Synchronized

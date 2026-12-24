@@ -327,4 +327,69 @@ class KarmaVoteIndexTest :
             index.add(v2) shouldBe true
             index.allTargets().size shouldBe 3
         }
+
+        // --- W3: deterministic resolution (newest signed timestamp wins, tie by content id) ------
+
+        test("a replayed older vote does not revive itself: A(100), B(200), then A again") {
+            val voter = Secp256k1KeyPair.generate()
+            val cid = testCid(1)
+            val a = vote(voter, cid, timestampSeconds = 100)
+            val b = vote(voter, cid, timestampSeconds = 200)
+            val index = KarmaVoteIndex()
+
+            index.add(a) shouldBe true
+            index.add(b) shouldBe true
+            index.canAccept(a) shouldBe false
+            index.admission(a) shouldBe KarmaAdmission.SUPERSEDED
+            index.add(a) shouldBe false
+            index.votesForTarget(cid) shouldBe listOf(b)
+            index.votesByVoter(voter.publicKey) shouldBe listOf(b)
+        }
+
+        test("arriving in the other order (B, then the older A): B wins, A is superseded") {
+            val voter = Secp256k1KeyPair.generate()
+            val cid = testCid(1)
+            val a = vote(voter, cid, timestampSeconds = 100)
+            val b = vote(voter, cid, timestampSeconds = 200)
+            val index = KarmaVoteIndex()
+
+            index.add(b) shouldBe true
+            index.admission(a) shouldBe KarmaAdmission.SUPERSEDED
+            index.add(a) shouldBe false
+            index.votesForTarget(cid) shouldBe listOf(b)
+            index.admission(b) shouldBe KarmaAdmission.DUPLICATE
+        }
+
+        test("equal timestamps: both arrival orders end with the same winner (larger content id)") {
+            val voter = Secp256k1KeyPair.generate()
+            val cid = testCid(1)
+            val x = vote(voter, cid, timestampSeconds = 500)
+            val y = vote(voter, cid, timestampSeconds = 500)
+            val expected = if (java.util.Arrays.compareUnsigned(x.contentId(), y.contentId()) > 0) x else y
+
+            val xy = KarmaVoteIndex()
+            xy.add(x)
+            xy.add(y)
+            val yx = KarmaVoteIndex()
+            yx.add(y)
+            yx.add(x)
+
+            xy.votesForTarget(cid) shouldBe listOf(expected)
+            yx.votesForTarget(cid) shouldBe listOf(expected)
+        }
+
+        test("the superseded memory is a FIFO bounded by maxTracked") {
+            val voter = Secp256k1KeyPair.generate()
+            val cid = testCid(1)
+            val index = KarmaVoteIndex(maxTracked = 2, maxPersisted = 10)
+            val chain = (1..4).map { vote(voter, cid, timestampSeconds = it * 100L) }
+            chain.forEach { index.add(it) shouldBe true }
+            // evict the winner by pushing two unrelated votes through the (size 2) tracking cap
+            index.add(vote(Secp256k1KeyPair.generate(), testCid(2))) shouldBe true
+            index.add(vote(Secp256k1KeyPair.generate(), testCid(3))) shouldBe true
+            index.votesForTarget(cid) shouldBe emptyList()
+            // v2 is still remembered as superseded (tombstones: v2, v3), v1 was pushed out of the FIFO
+            index.admission(chain[1]) shouldBe KarmaAdmission.SUPERSEDED
+            index.admission(chain[0]) shouldBe KarmaAdmission.NEW
+        }
     })

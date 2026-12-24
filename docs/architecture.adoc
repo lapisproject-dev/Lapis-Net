@@ -763,6 +763,21 @@ correctness of the BFS/tiebreak algorithm itself was hand-traced and approved in
 never needed to change again; both follow-up rounds addressed resource-exhaustion cost at scale, not
 correctness.
 
+**`TrustGraph.reachableFrom` (review of 2026-12-24).** `fromGrants`/`fromEdges` still throw when the grant set
+has more than `MAX_NODES` identities. Every production consumer (acceptance gates, the Veritas path cache,
+Karma scoring, credibility, the Madli observer weight, the timeline, the LTR intake standing) only asks for paths
+that start at the local identity, and `TrustPathFinder.findPath` only ever uses edges from BFS level `d` to level
+`d + 1` (at most `MAX_HOP_DEPTH` levels). `reachableFrom(source, grants)` therefore builds exactly that
+level-to-next-level subgraph, so a flood of grants that the local identity cannot reach no longer matters (before,
+the `require` threw and the acceptance check kept its stale state: a revoked grant could stay in force, and the
+browser could not start). If the reachable part itself exceeds a cap, the level that would overflow and everything
+beyond it is dropped whole (`truncated = true`; the result never depends on the iteration order). That is
+fail-closed: far identities lose their path, nobody gains one. Residual risk: an identity that is trusted
+transitively on level `d` can push the levels from `d + 1` out with more than 8,000 Sybil targets (a denial of
+service for far, legitimate contacts, not a way to gain trust). Every consumer additionally catches a build error
+and falls back to an empty graph with Karma 0 (only explicitly accepted contacts pass), and the acceptance check
+retries the build on the next refresh. The CLI demo keeps `fromGrants`.
+
 == Trust: propagation and persistence (V0.1.7)
 
 `GossipPubSub` (in `lapis-net-networking`) and `VeritasGossip`/`VeritasGrantIndex`/
@@ -973,7 +988,16 @@ two-cap eviction/persistence pattern that took `lapis-net-trust`'s V0.1.7 four s
 rounds to land on: `canAccept()` (an evicting, LRU-style tracking cap) gates dedup, a separate,
 non-evicting `tryReservePersistence()` independently bounds disk writes, and reaching the
 persistence cap does **not** decline the underlying gossip message — a record still gets indexed
-into the live trust/economy view even when it can't be persisted to disk. Both this wave's
+into the live trust/economy view even when it can't be persisted to disk.
+A record stamped more than 24 hours ahead of the local clock (the restore rule R4's limit, so live and restart
+agree) is ignored on receipt and refused by `announce`, whatever its proof type: it would never decay (the weight
+calculator clamps a future age to zero) and would be dropped at the next restart anyway. A negative timestamp does not
+decode. When the index evicts a record to make room, a non-Lightning victim gives its persistence reservation back
+and its manifest line is removed in batches (`LtrManifestLines`, via `BlockDigestManifest.forget`); a Lightning
+victim keeps both, because its line carries the spent payment hash across restarts. Before, free unproven records
+used up the never-evicting reservations (and with them the manifest lines) in about two weeks at 3 records per
+minute, after which not even a Lightning record was persisted, and a payment replay was accepted after the next
+restart. Both this wave's
 independent code review and its independent security audit specifically verified the carried-over
 pattern reproduces the *hardened* (post-fix) Veritas behavior, not an earlier, since-corrected
 shape — this is the primary reason `lapis-net-virtus` shipped with no critical/major security
@@ -1328,9 +1352,13 @@ some unrelated voter's/target's vote from the shared index, and inflating a sing
 via unbounded harmonic-sum repeat-voting (`t/(n+1)` only shrinks the *marginal* value of a repeat
 vote; the *total* contribution from `M` repeat votes toward one target grows as `t · H_M`, unbounded
 as `M` grows). Fixed by making a new vote from a voter who already has a tracked vote for the same
-target **replace** the existing entry (most-recent-wins), keeping all three secondary indices
+target **replace** the existing entry, keeping all three secondary indices
 (`votesByContentId`/`votesByTarget`/`votesByVoterMap`) in lockstep via the same helper used by LRU
-eviction. This fully closes per-target Karma inflation from one identity; it deliberately does
+eviction. Since the review of 2026-12-24 the winner is decided deterministically, not by arrival: the newer signed
+timestamp wins, a tie is broken by the content id, and a vote that lost (or was replaced) is remembered in a FIFO
+bounded by `MAX_TRACKED_VOTES` and answered with `Ignore` on gossip, so an old vote cannot be replayed over a newer
+one and a restart (which restores in manifest order) ends in the same state as live operation. Once the winner has
+been evicted and the loser's memory has been pushed out, an old vote is admitted again. This fully closes per-target Karma inflation from one identity; it deliberately does
 **not** limit how many *distinct* targets one identity can vote on (a narrower, lower-severity
 residual gap, tracked as future work — see below) — Sybil resistance across many distinct
 *identities* is intentionally left to the Bitcoin-anchor cost, not to this index.

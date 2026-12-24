@@ -5,6 +5,7 @@ import io.kotest.matchers.shouldBe
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1KeyPair
 import net.lapisphilosophorum.lapisnet.policy.KarmaScoreLookup
 import net.lapisphilosophorum.lapisnet.trust.TrustGraph
+import kotlin.time.Duration.Companion.seconds
 
 private fun key() = Secp256k1KeyPair.generate().publicKey
 
@@ -16,6 +17,7 @@ class LtrIntakeStandingTest :
             now: () -> Long = { 0L },
             factoryCalls: MutableList<TrustGraph>? = null,
         ) = LtrIntakeStanding(
+            localIdentity = key(),
             grantsVersion = version,
             currentGrants = { emptyList() },
             lookupFactory = { graph ->
@@ -42,6 +44,7 @@ class LtrIntakeStandingTest :
         test("a lookup that throws means no standing") {
             val s =
                 LtrIntakeStanding(
+                    localIdentity = key(),
                     grantsVersion = { 1L },
                     currentGrants = { emptyList() },
                     lookupFactory = { KarmaScoreLookup { error("boom") } },
@@ -54,6 +57,7 @@ class LtrIntakeStandingTest :
             var calls = 0
             val s =
                 LtrIntakeStanding(
+                    localIdentity = key(),
                     grantsVersion = { 1L },
                     currentGrants = {
                         calls++
@@ -88,5 +92,33 @@ class LtrIntakeStandingTest :
             now += 60_000_000_000L
             repeat(10) { s.hasGoodStanding(key()) shouldBe true }
             built.size shouldBe 2
+        }
+
+        test(
+            "a flood of unrelated grants over 8000 nodes does not degrade standing to NOBODY",
+        ).config(timeout = 120.seconds) {
+            val local = Secp256k1KeyPair.generate()
+            val payer = key()
+            val grants = ArrayList<net.lapisphilosophorum.lapisnet.trust.VeritasGrant>()
+            grants +=
+                net.lapisphilosophorum.lapisnet.trust.VeritasGrant
+                    .create(local, payer, trustMicros = 900_000)
+            repeat(4_001) {
+                grants +=
+                    net.lapisphilosophorum.lapisnet.trust.VeritasGrant.create(
+                        Secp256k1KeyPair.generate(),
+                        key(),
+                        trustMicros = 500_000,
+                    )
+            }
+            val s =
+                LtrIntakeStanding(
+                    localIdentity = local.publicKey,
+                    grantsVersion = { 1L },
+                    currentGrants = { grants },
+                    lookupFactory = { graph -> KarmaScoreLookup { sender -> if (sender in graph) 1.0 else 0.0 } },
+                )
+            s.hasGoodStanding(payer) shouldBe true
+            s.hasGoodStanding(key()) shouldBe false
         }
     })

@@ -241,7 +241,7 @@ class KarmaGossip private constructor(
                 "Karma votes",
                 ::decodeAndVerify,
                 { index.canAccept(it) && index.tryReservePersistence(it) && index.add(it) },
-                { !index.canAccept(it) },
+                { index.isTracked(it) },
                 timestampOf = { it.timestampSeconds },
                 retention = retention,
                 nowSeconds = nowSeconds,
@@ -314,12 +314,21 @@ class KarmaGossip private constructor(
                     }
                     return ValidationResult.Invalid
                 }
-            if (!index.canAccept(vote)) {
-                logger.debug {
-                    "declining duplicate (already-tracked) vote from $from on $KARMA_VOTE_GOSSIP_TOPIC - " +
-                        "not persisting or re-propagating"
+            when (index.admission(vote)) {
+                KarmaAdmission.NEW -> Unit
+                KarmaAdmission.DUPLICATE -> {
+                    logger.debug {
+                        "declining duplicate (already-tracked) vote from $from on $KARMA_VOTE_GOSSIP_TOPIC - " +
+                            "not persisting or re-propagating"
+                    }
+                    return ValidationResult.Invalid
                 }
-                return ValidationResult.Invalid
+                // an older vote of the same voter for the same target than the one we hold (or one we already
+                // replaced): well formed, so the relay is not punished, but nothing is reserved, stored or forwarded
+                KarmaAdmission.SUPERSEDED -> {
+                    logger.debug { "ignoring a superseded vote from $from on $KARMA_VOTE_GOSSIP_TOPIC" }
+                    return ValidationResult.Ignore
+                }
             }
             if (index.tryReservePersistence(vote)) {
                 try {

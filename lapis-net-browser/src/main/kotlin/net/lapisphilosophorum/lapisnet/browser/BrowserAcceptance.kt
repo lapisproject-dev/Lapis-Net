@@ -14,6 +14,7 @@ import net.lapisphilosophorum.lapisnet.policy.AcceptanceGateEvaluator
 import net.lapisphilosophorum.lapisnet.policy.KarmaScoreLookup
 import net.lapisphilosophorum.lapisnet.trust.TrustGraph
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
+import net.lapisphilosophorum.lapisnet.trust.VeritasGrant
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -112,6 +113,10 @@ internal class BrowserAcceptance(
     private val veritas: VeritasGossip,
     private val karmaLookupFactory: (TrustGraph) -> KarmaScoreLookup,
     private val acceptedContacts: DmAcceptedContacts,
+    /** Test seam: where the latest-per-pair grants come from. */
+    private val grantsSource: () -> Collection<VeritasGrant> = { veritas.currentGrants() },
+    /** Test seam: content fingerprint of a grant set. */
+    private val fingerprintOf: (Collection<VeritasGrant>) -> List<Byte> = { veritas.currentGrantsFingerprint(it) },
 ) {
     private val current = AtomicReference<DmAcceptanceCheck?>(null)
     private val currentMail = AtomicReference<MailAcceptanceCheck?>(null)
@@ -145,9 +150,24 @@ internal class BrowserAcceptance(
     /** Builds (and remembers) both checks from ONE trust graph; a check is `null` when none of its gates is on. */
     fun buildChecks(): AcceptanceChecks {
         if (!anyEnabled) return AcceptanceChecks(null, null)
-        val grants = veritas.currentGrants()
-        val graph = TrustGraph.fromGrants(grants)
-        val karmaLookup = karmaLookupFactory(graph)
+        val grants = grantsSource()
+        // Only paths from the local identity are ever queried, so the graph is limited to what it can reach
+        // (a flood of unrelated grants cannot make this throw). Anything unexpected still must not leave a stale
+        // check in place (a revoked grant would keep passing): degrade to a deny-all-but-accepted-contacts check.
+        var degraded = false
+        var graph: TrustGraph
+        var karmaLookup: KarmaScoreLookup
+        try {
+            graph = TrustGraph.reachableFrom(localIdentity, grants)
+            karmaLookup = karmaLookupFactory(graph)
+        } catch (e: Exception) {
+            logger.debug {
+                "trust graph / karma lookup build failed (${e.javaClass.simpleName}); gates fail closed until the next refresh"
+            }
+            degraded = true
+            graph = TrustGraph.fromEdges(emptyList())
+            karmaLookup = KarmaScoreLookup { 0.0 }
+        }
         val dm =
             if (settings.enabled) {
                 DmAcceptanceCheck(
@@ -174,7 +194,8 @@ internal class BrowserAcceptance(
             } else {
                 null
             }
-        lastGrantFingerprint = veritas.currentGrantsFingerprint(grants)
+        // A degraded build is retried by the next refresh() even when the grants did not change.
+        lastGrantFingerprint = if (degraded) null else fingerprintOf(grants)
         current.set(dm)
         currentMail.set(mail)
         return AcceptanceChecks(dm, mail)
@@ -194,7 +215,7 @@ internal class BrowserAcceptance(
         applyMail: (MailAcceptanceCheck?) -> Unit,
     ): Boolean {
         if (!anyEnabled) return false
-        if (veritas.currentGrantsFingerprint() == lastGrantFingerprint) return false
+        if (fingerprintOf(grantsSource()) == lastGrantFingerprint) return false
         val checks = buildChecks()
         if (settings.enabled) applyDm(checks.dm)
         if (mailSettings.enabled) applyMail(checks.mail)
