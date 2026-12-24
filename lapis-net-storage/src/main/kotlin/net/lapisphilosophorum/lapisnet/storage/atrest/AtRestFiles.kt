@@ -22,7 +22,19 @@ object AtRestFiles {
         content: ByteArray,
         what: String,
     ) {
-        val tmp = file.resolveSibling(file.fileName.toString() + ".tmp")
+        writeAtomically(file, content, what, file.resolveSibling(file.fileName.toString() + ".tmp"))
+    }
+
+    /**
+     * [writeAtomically] through the caller's own temporary file [tmp]: concurrent writers of the same [file] need
+     * different names, or their `CREATE_NEW` collide.
+     */
+    fun writeAtomically(
+        file: Path,
+        content: ByteArray,
+        what: String,
+        tmp: Path,
+    ) {
         try {
             Files.deleteIfExists(tmp)
             val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)

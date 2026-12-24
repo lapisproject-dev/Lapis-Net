@@ -6,6 +6,23 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 === Security
 
+* Blockstore at rest: both blockstores of a node (served and unserved) are now AES-256-GCM-encrypted on disk
+  (`EncryptedFileBlockstore`; key = HKDF of the identity key per store; AAD binds store kind, own public key and the
+  CID's multihash; owner marker `blocks-owner.bin`). Mail bodies and envelopes, attachment and DM blobs (and the
+  attachment keys inside an unencrypted mail body), posts and all other blocks no longer lie in plaintext. The CID is
+  still computed over the plaintext, so Bitswap, the DHT and every caller are unchanged. `NabuStorage.attach` takes
+  `atRestIdentity` (always passed by `BrowserServer`, `HeadlessNode` and the CLI demos; without it the plain store is
+  used and a warning is logged). Existing plaintext blocks stay readable and are rewritten as ciphertext on read, on put
+  and by a throttled sweep once per start (4 MiB/s); the old plaintext is not erased from the disk and may physically
+  survive. A data directory that belongs to another identity makes the start fail. After `stop()` the storage no longer
+  reads its blocks. There is no downgrade to an earlier version. Not covered: no forward secrecy or key rotation; file
+  names (from the CIDs), counts, sizes and times stay visible; deleted or restored files are not detected; served
+  blocks, including unencrypted mail bodies, still go over Bitswap as plaintext to anyone who knows the CID; key
+  zeroisation is best effort; loopback tests only. New: `EncryptedFileBlockstore`, `BlockstoreKind`,
+  `BlockstoreLegacyMigration`, `AtRestFiles.writeAtomically` with an explicit temporary file, `AtRestOwnerMarker` with
+  a file name; tests `EncryptedFileBlockstoreTest`, `EncryptedFileBlockstoreGoldenFormatTest`,
+  `BlockstoreLegacyMigrationTest`, `NabuStorageAtRestTest`, `BrowserServerBlockstoreAtRestTest`,
+  `HeadlessNodeBlockstoreAtRestTest`.
 * On-chain LTR gossip intake: the node-wide budget (3 per minute, burst 20) is now split into an open share (2 per
   minute, burst 14) and a reserved share (1 per minute, burst 6) that only records signed by a payer with positive
   verified Karma at this node can use, at most 0.25 per minute (burst 4) per such payer, so one identity with standing cannot keep the reserve empty after its burst and at least four are needed; a new or unknown identity has no

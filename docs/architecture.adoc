@@ -189,6 +189,8 @@ from claiming a `dcutr` fallback it could not deliver.
 
 == Storage (V0.1.4)
 
+NOTE: Since the unreleased change described in "Blockstore at rest", the blocks written by `NabuStorage` are encrypted on disk when it is attached with an identity (always so in `BrowserServer` and `HeadlessNode`); this section describes the original plaintext layout.
+
 `NabuStorage` (in `lapis-net-storage`) layers Nabu's DHT (Kademlia) and Bitswap protocols onto
 the same `Host` a `LapisNode` already built and started in V0.1.3 (`LapisNode.host` is exposed,
 read-only, specifically for this). Its API is domain-agnostic by design — `ByteArray`/`Cid` in
@@ -6257,7 +6259,7 @@ The file primitives used here (key derivation, AES-GCM header, name tags, atomic
 
 == Mail inbox and sent folder at rest (since `v0.16.0`)
 
-`InboxIndex` and `SentFolder` (`lapis-net-mail`) stay the in-memory folders and do no I/O; they report additions and evictions to an internal sink. `EncryptedFileMailFolderStore` is that sink, one instance per folder, in the browser node. The headless node (`lapis-net-cli`) uses neither folder and persists nothing.
+`InboxIndex` and `SentFolder` (`lapis-net-mail`) stay the in-memory folders and do no I/O; they report additions and evictions to an internal sink. `EncryptedFileMailFolderStore` is that sink, one instance per folder, in the browser node. The headless node (`lapis-net-cli`) uses neither folder and persists nothing. Attachment blobs and, for unencrypted mail, the bodies live in the blockstore, which is encrypted as well (see "Blockstore at rest").
 
 === Format
 
@@ -6334,6 +6336,49 @@ The whole set is one file of at most about 135 KiB. The key domain, the magics a
 A restored contact bypasses the DM and mail acceptance gates. Therefore everything that is not this node's own authenticated file counts as zero contacts, and the DM history is never used as a source. Only local decisions add contacts (the accept route, an own outbound DM or call signal, an own sent mail); a remote peer can neither add nor push out an accepted contact through lookups.
 
 *Limits:* deleting the file or restoring an old own copy is not detected (there is no trusted monotonic anchor), so removed contacts come back with a restored backup. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. Whoever holds the disk and the identity key can read and forge the file. Explicit and implicit (sent-to) acceptance share one LRU. No external review has taken place.
+
+== Blockstore at rest (Unreleased)
+
+`NabuStorage` keeps two Nabu blockstores: the served one in the data directory (Bitswap and the DHT engine read it) and the unserved one in the sibling `<data directory>-private` (`putUnserved`, blocks received over anonymous paths). Both used Nabu's `FileBlockstore` and so held every block, including mail bodies, envelopes, attachment blobs, DM blobs and the attachment keys in an unencrypted mail body, as plaintext files. Since this change both are `EncryptedFileBlockstore` instances (`lapis-net-storage`, package `atrest`), created when `NabuStorage.attach` is given the node's identity (`atRestIdentity`; `BrowserServer` and `HeadlessNode` always pass it; without it the plain `FileBlockstore` is used and a warning is logged, for tests, demos and tools).
+
+=== Why below the interface
+
+A block's CID, the Bitswap answer, the DHT provider record and `matchesCid` all depend on `get(cid)` returning the wire bytes. Encrypting above the `Blockstore` interface would change the CID and break serving and sync. `EncryptedFileBlockstore` therefore implements Nabu's `Blockstore` itself: `put` computes the CID over the plaintext (bit-identical to `FileBlockstore.put`, `MessageBodyCodec.cidFor` and the block digest manifests), keeps Nabu's path layout and writes ciphertext into the file; `get` returns the decrypted wire bytes. No caller changed.
+
+=== Format
+
+----
+<root>/blocks/<shard>/<key>.data   "LNBK" | version=1 | nonce(12) | AES-256-GCM(block) + tag(16)
+  AAD = "LNBK" | 1 | kind(1) | SHA-256(own secp256k1 public key) | multihash bytes of the CID
+  key = HKDF-SHA256(identity secp256k1 private key, empty salt, "LapisNet:blockstore:aead:v1")          (served,   kind 1)
+        HKDF-SHA256(identity secp256k1 private key, empty salt, "LapisNet:blockstore-private:aead:v1")  (unserved, kind 2)
+<root>/blocks-owner.bin            "LNBO" | 1 | nonce(12) | AES-256-GCM("<slug>-owner") + tag(16), outside blocks/
+----
+
+The file name is Nabu's (derived from the CID, the codec included), so `has`, `refs` and the shard layout are unchanged. A fresh random 96-bit nonce is used for every seal; the number of seals per key stays far below 2^32. Files are written atomically (unique temporary name, `0600`, fsync, atomic move; shard directories `0700`) under one of 64 striped locks, so two parallel puts of the same block (Bitswap delivering twice) cannot collide.
+
+* *Binding to the CID.* A file copied onto the path of another block does not authenticate. After decryption the plaintext is hashed again and compared to the CID, so a wrong block is never served.
+* *Binding to the store.* Separate keys and a `kind` tag: a file moved from the unserved into the served store (or the other way) does not open, so an anonymity block cannot be made servable by swapping files.
+* *Binding to messages.* The layer adds nothing here: the envelope binds the body CID and the body binds the CIDs of its attachments, so the CID binding is what there is.
+* *Owner marker.* A directory whose `blocks-owner.bin` belongs to another identity makes `NabuStorage.attach` throw (fail closed, no path in the message). A missing marker is written (first start, or start after the update). Deleting the marker of an encrypted directory lets a foreign identity start but not read: its reads fail to authenticate.
+* *Failure handling.* A file that does not authenticate is renamed to `.data.unreadable*` on the first `get` (so `has` stops claiming a block Bitswap could not deliver) and counted. A file of an unknown newer version is neither served nor touched. Files over 64 MiB are not read. Symbolic links are never followed. Only counters and exception class names are logged, never CIDs, paths or payloads.
+
+=== Migration of existing data
+
+Blockstore files written by earlier versions are plaintext. They stay readable: a file whose SHA-256 equals the digest of its CID is a legacy block (ciphertext can never hash to its own CID, so the two cannot be confused; the check comes first and costs one SHA-256 per read). Everything new is written as ciphertext. A legacy block is rewritten (a) when it is read, (b) when the same block is put again, and (c) by a one-time sweep per start that walks both stores in a daemon thread under a write budget (provisionally 4 MiB/s, burst 16 MiB), until nothing legacy is left. The rewrite is an atomic rename, so readers see either the old plaintext or the new ciphertext. Stale temporary files are removed at start (bounded).
+
+NOTE: Renaming over a file does not erase the old plaintext from the disk. It can survive in free space, in SSD wear levelling, in snapshots and in backups. After the update, new content is protected; old content is protected in the files after the sweep and possibly never physically. Use disk encryption and a keystore passphrase as well.
+
+There is no downgrade: an older version reads the new files as bytes with the wrong CID.
+
+=== Not covered
+
+* No forward secrecy and no key rotation: whoever has the disk and the identity key (it lies next to the data directory and is encrypted only if a keystore passphrase is set) reads all blocks.
+* Metadata stays visible: the file names are derived from the CIDs (a set of CIDs that can be tested against known content), and the number, sizes (plaintext size plus 33 bytes) and modification times of the files.
+* Deleted files and restored old copies are not detected.
+* Blocks that are served (including the bodies of unencrypted mail, `EncryptionMode.NONE`) still go over Bitswap in plaintext to anyone who knows the CID. This change protects the disk, not the wire.
+* Legacy plaintext may still exist physically after migration (see above). Key zeroisation on the JVM is best effort, decrypted blocks exist in memory, and `stop()` zeroises the keys, after which reads of that storage fail.
+* Verified on loopback only; no external review has taken place.
 
 == Karma anchor verification (since `v0.17.0`)
 

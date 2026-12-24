@@ -8,7 +8,11 @@ import io.libp2p.core.Host
 import io.libp2p.core.PeerId
 import io.libp2p.core.crypto.PrivKey
 import io.libp2p.core.multiformats.Multiaddr
+import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.networking.LapisNode
+import net.lapisphilosophorum.lapisnet.storage.atrest.BlockstoreKind
+import net.lapisphilosophorum.lapisnet.storage.atrest.BlockstoreLegacyMigration
+import net.lapisphilosophorum.lapisnet.storage.atrest.EncryptedFileBlockstore
 import org.peergos.BlockRequestAuthoriser
 import org.peergos.PeerAddresses
 import org.peergos.Want
@@ -123,6 +127,8 @@ class NabuStorage private constructor(
     private val remote: RemoteContentSource? = null,
     /** Wave Q18-E: persistence of the IPNS high-water marks; only in [StorageNetworkMode.LOCAL_ONLY]. Owned here. */
     ipnsHighWaterStore: IpnsHighWaterStore? = null,
+    /** The encrypting blockstores and their legacy migration, closed by [stop] (migration first). Empty = plain. */
+    private val atRestResources: List<AutoCloseable> = emptyList(),
 ) {
     /** Number of network operations refused in [StorageNetworkMode.LOCAL_ONLY] (tests, status). */
     val refusedNetworkOperations: Long get() = refused.get()
@@ -1111,6 +1117,8 @@ class NabuStorage private constructor(
             remoteIpnsHighWater.stopAndClear()
             fetchExecutor.shutdown()
             rpcPool.shutdown()
+            // after the network side: the keys of the encrypting blockstores are zeroised, reads then fail
+            for (resource in atRestResources) runCatching { resource.close() }
         }
     }
 
@@ -1277,6 +1285,12 @@ class NabuStorage private constructor(
              * [StorageNetworkMode.NETWORK] it is closed at once and never used.
              */
             ipnsHighWaterStore: IpnsHighWaterStore? = null,
+            /**
+             * The identity whose key encrypts the blocks on disk (AES-256-GCM, see [EncryptedFileBlockstore]). Every
+             * production caller passes it. `null` keeps Nabu's plaintext `FileBlockstore` and logs a warning: only for
+             * tests, demos and tools.
+             */
+            atRestIdentity: DualKeyIdentity? = null,
         ): NabuStorage =
             attachWithClock(
                 node,
@@ -1287,6 +1301,7 @@ class NabuStorage private constructor(
                 networkMode = networkMode,
                 remote = remote,
                 ipnsHighWaterStore = ipnsHighWaterStore,
+                atRestIdentity = atRestIdentity,
             )
 
         /** [attach] with an injectable clock for the repeat window and the want lifetime (tests age both). */
@@ -1301,14 +1316,44 @@ class NabuStorage private constructor(
             remote: RemoteContentSource? = null,
             resendLimits: BitswapResendLimits = BitswapResendLimits(),
             ipnsHighWaterStore: IpnsHighWaterStore? = null,
+            atRestIdentity: DualKeyIdentity? = null,
+            migrationBucket: net.lapisphilosophorum.lapisnet.storage.atrest.WriteBudgetBucket? = null,
         ): NabuStorage {
             val serving = networkMode == StorageNetworkMode.NETWORK
             val host = node.host
-            val blockstore = FileBlockstore(blockstoreDir)
             val privateDir = blockstoreDir.resolveSibling(blockstoreDir.fileName.toString() + "-private")
             java.nio.file.Files
                 .createDirectories(privateDir)
-            val privateBlockstore = FileBlockstore(privateDir)
+            val blockstore: Blockstore
+            val privateBlockstore: Blockstore
+            var migration: BlockstoreLegacyMigration? = null
+            val atRestResources = ArrayList<AutoCloseable>()
+            if (atRestIdentity != null) {
+                // throws (fail closed) if a directory belongs to another identity; nothing is attached yet
+                val served = EncryptedFileBlockstore(blockstoreDir, BlockstoreKind.SERVED, atRestIdentity)
+                val unserved =
+                    try {
+                        EncryptedFileBlockstore(privateDir, BlockstoreKind.UNSERVED, atRestIdentity)
+                    } catch (e: Throwable) {
+                        served.close()
+                        throw e
+                    }
+                blockstore = served
+                privateBlockstore = unserved
+                migration =
+                    if (migrationBucket != null) {
+                        BlockstoreLegacyMigration(listOf(served, unserved), migrationBucket)
+                    } else {
+                        BlockstoreLegacyMigration(listOf(served, unserved))
+                    }
+                atRestResources += migration
+                atRestResources += served
+                atRestResources += unserved
+            } else {
+                logger.warn { "blockstore at-rest encryption is off (no identity given)" }
+                blockstore = FileBlockstore(blockstoreDir)
+                privateBlockstore = FileBlockstore(privateDir)
+            }
 
             val bitswapEngine =
                 RefreshableBitswapEngine(blockstore, allowAllReads, Bitswap.MAX_MESSAGE_SIZE, resendLimits, clock)
@@ -1361,6 +1406,7 @@ class NabuStorage private constructor(
             // addAddrs) so that attaching twice or re-registering never duplicates entries.
             if (serving) host.addressBook.setAddrs(host.peerId, 0, *host.listenAddresses().toTypedArray()).join()
 
+            migration?.start()
             return NabuStorage(
                 host,
                 blockstore,
@@ -1381,6 +1427,7 @@ class NabuStorage private constructor(
                 } else {
                     ipnsHighWaterStore
                 },
+                atRestResources,
             )
         }
     }

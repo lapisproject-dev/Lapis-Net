@@ -286,7 +286,12 @@ fun runIdentityAndStorageDemo() {
         // that Nabu's blockstore is wired up.
         // Temp directory is left in place (JVM/OS temp cleanup applies) - not worth the extra
         // recursive-delete machinery for a throwaway demo directory.
-        val storage = NabuStorage.attach(node, Files.createTempDirectory("lapisnet-cli-storage"))
+        val storage =
+            NabuStorage.attach(
+                node,
+                Files.createTempDirectory("lapisnet-cli-storage"),
+                atRestIdentity = identity,
+            )
         try {
             val cid = storage.put("hello from the Lapis Net CLI storage demo".toByteArray())
             val roundTripped = storage.get(cid)
@@ -354,9 +359,24 @@ fun runMultiNodeTrustPropagationDemo(
                 "C=${nodeC.peerId.toBase58()}",
         )
 
-        val storageA = NabuStorage.attach(nodeA, Files.createTempDirectory("lapisnet-cli-demo-a"))
-        val storageB = NabuStorage.attach(nodeB, Files.createTempDirectory("lapisnet-cli-demo-b"))
-        val storageC = NabuStorage.attach(nodeC, Files.createTempDirectory("lapisnet-cli-demo-c"))
+        val storageA =
+            NabuStorage.attach(
+                nodeA,
+                Files.createTempDirectory("lapisnet-cli-demo-a"),
+                atRestIdentity = identityA,
+            )
+        val storageB =
+            NabuStorage.attach(
+                nodeB,
+                Files.createTempDirectory("lapisnet-cli-demo-b"),
+                atRestIdentity = identityB,
+            )
+        val storageC =
+            NabuStorage.attach(
+                nodeC,
+                Files.createTempDirectory("lapisnet-cli-demo-c"),
+                atRestIdentity = identityC,
+            )
 
         // GossipPubSub (a ConnectionHandler) must be attached on ALL THREE nodes BEFORE ANY
         // connect() call below - see GossipPubSub.attach's doc comment. Attaching after a

@@ -18,6 +18,8 @@ class AtRestOwnerMarker(
     private val plaintext: ByteArray,
     ownerHash: ByteArray,
     private val aead: AtRestAead,
+    /** Name of the marker file inside the directory; defaults to [FILE_NAME]. */
+    private val fileName: String = FILE_NAME,
 ) {
     private val aad = magic + byteArrayOf(VERSION) + ownerHash
 
@@ -45,7 +47,7 @@ class AtRestOwnerMarker(
         dir: Path,
         what: String,
     ) {
-        AtRestFiles.writeAtomically(dir.resolve(FILE_NAME), aead.seal(magic, VERSION, aad, plaintext), what)
+        AtRestFiles.writeAtomically(dir.resolve(fileName), aead.seal(magic, VERSION, aad, plaintext), what)
     }
 
     companion object {

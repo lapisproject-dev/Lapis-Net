@@ -181,6 +181,7 @@ internal class HeadlessNode private constructor(
                                 if (anonymousNode) StorageNetworkMode.LOCAL_ONLY else StorageNetworkMode.NETWORK,
                             remote = remoteContent,
                             ipnsHighWaterStore = ipnsHighWater,
+                            atRestIdentity = identity,
                         )
                     } catch (e: Throwable) {
                         ipnsHighWater?.close()

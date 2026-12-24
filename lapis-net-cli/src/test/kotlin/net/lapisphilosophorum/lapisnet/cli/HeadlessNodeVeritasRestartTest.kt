@@ -21,13 +21,19 @@ import kotlin.time.Duration.Companion.seconds
 
 private const val VERITAS_HEADER = "lapis-veritas-grants v1"
 
+/**
+ * One identity per data directory: the blockstore in it is encrypted under the identity and refuses another one, as a
+ * real node's identity is persistent.
+ */
+private val identities = java.util.concurrent.ConcurrentHashMap<Path, DualKeyIdentity>()
+
 private fun startNode(
     options: NodeWiringOptions,
     dataDirectory: Path,
 ): HeadlessNode =
     HeadlessNode.start(
         options = options,
-        identity = DualKeyIdentity.generate(),
+        identity = identities.computeIfAbsent(dataDirectory) { DualKeyIdentity.generate() },
         bootstrapPeers = emptyList(),
         listenAddress = Multiaddr("/ip4/127.0.0.1/tcp/0"),
         dataDirectory = dataDirectory,
