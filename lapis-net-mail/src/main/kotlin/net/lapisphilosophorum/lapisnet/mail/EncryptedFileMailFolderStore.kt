@@ -76,8 +76,8 @@ enum class MailFolderKind(
  * Changes are written by one daemon thread, [flushDelay] after the first one, so a crash can lose that much. New files
  * are limited by the write budget: what exceeds it stays pending and is written in the order it arrived, so under a
  * flood considerably more can be lost. Deletions cost nothing. [close] writes what is pending within its timeout.
- * Deleting a file or restoring an old copy is not detected, and whoever holds the disk and the identity key can read
- * everything.
+ * This store itself does not detect a deleted file or a restored old copy (`RollbackWatermarkService` warns about
+ * some of these, see its limits), and whoever holds the disk and the identity key can read everything.
  *
  * Only counts and exception class names are logged: never content, keys, tags, peer keys or paths.
  */

@@ -49,6 +49,8 @@ import net.lapisphilosophorum.lapisnet.storage.EncryptedFileIpnsHighWaterStore
 import net.lapisphilosophorum.lapisnet.storage.IPNS_HIGH_WATER_FILE
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
+import net.lapisphilosophorum.lapisnet.storage.integrity.RollbackWatermarkService
+import net.lapisphilosophorum.lapisnet.storage.integrity.StorageIntegrityStatus
 import net.lapisphilosophorum.lapisnet.trust.VERITAS_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
 import java.nio.file.Path
@@ -111,7 +113,12 @@ internal class HeadlessNode private constructor(
     private val closers: List<() -> Unit>,
     /** Anonymity mode (wave V0.10.0-E); `null` in normal mode. */
     val anonymity: AnonymityRuntime? = null,
+    /** Rollback detection over the data directory (no time anchor here); closed last. */
+    private val integrity: RollbackWatermarkService,
 ) {
+    /** Result of the rollback check at start. */
+    fun storageIntegrity(): StorageIntegrityStatus = integrity.status()
+
     private val stopped = AtomicBoolean(false)
 
     /** Mode, guard and circuit counts and the last error code; [AnonymityStatus.OFF] in normal mode. */
@@ -123,6 +130,8 @@ internal class HeadlessNode private constructor(
         runCatching { supervisor.stopAll() }
         closers.forEach { runCatching(it) }
         runCatching { node.stop() }
+        // the final checkpoint: only now has everything been written
+        runCatching { integrity.close() }
     }
 
     companion object {
@@ -158,6 +167,10 @@ internal class HeadlessNode private constructor(
             options.validateBootstrapPeers(bootstrapPeers)
             val confinement = options.connectionConfinement()
             val rollback = mutableListOf<() -> Unit>()
+            // compares BEFORE any store opens; first entry = last rollback action
+            val integrity = RollbackWatermarkService(dataDirectory, identity)
+            rollback += { integrity.close() }
+            integrity.checkBeforeOpen().alertText()?.let { text -> logger.warn { text } }
             try {
                 val node =
                     LapisNode.create(
@@ -397,6 +410,7 @@ internal class HeadlessNode private constructor(
                         { pubsub.stop() },
                         { storage.stop() },
                     )
+                integrity.start()
                 return HeadlessNode(
                     node,
                     options,
@@ -410,6 +424,7 @@ internal class HeadlessNode private constructor(
                     supervisor,
                     closers,
                     anonymity,
+                    integrity,
                 )
             } catch (e: Exception) {
                 rollback.asReversed().forEach { runCatching(it) }

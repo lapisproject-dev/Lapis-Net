@@ -6,6 +6,27 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 === Security
 
+* Rollback detection for the data directory (warn only). The node keeps an encrypted watermark in
+  `integrity/rollback-watermark.bin`: short digests of the states its mutable files went through (contacts, direct
+  message history and sessions, prekeys, mail folders, index manifests, guard, relay key and mode files). Before the
+  stores open it compares the directory with it, checkpoints run every minute and once more on a clean stop. Nothing
+  is deleted, repaired or refused; the browser shows a warning with an "Acknowledged" button
+  (`POST /api/node/integrity/acknowledge`, API token required), the headless node logs it. If an Electrum server is
+  configured and allowed by the anonymity settings, the chain tip is queried at start and every six hours to show how
+  old the data is (a new contact with that server); there is no default server.
++
+*Detected:* a watched file has an older state that an earlier checkpoint saw; a watched file is missing although it
+was there at the last checkpoint; a file whose deletion the node saw is back with its old content.
++
+*Not detected:* a restore of the whole data directory including the watermark (it looks like a long time offline); a
+deleted watermark (the check starts new and says so); somebody who holds the identity key; a state no checkpoint saw
+or one older than the remembered window (16 states for single files, 4 for conversations, the last one for mails);
+a deletion shortly before an unclean stop (after one, missing files and, for unencrypted files, older states are only
+counted as uncertain); a lying Electrum server (it distorts the age display, and a too high height is remembered).
+*Rare false alarms:* a power loss can undo an already seen atomic rename or deletion.
++
+No wire-format change, no change to existing store files, no migration: a directory without a watermark starts one
+silently.
 * DHT walk: one responder could empty a lookup or burn its round budget (finding W1, 2026-12-24). The candidate list
   was sorted by distance and cut at twice the window BEFORE failed candidates were removed, and evicted peers stayed
   in the seen set. A responder naming 20 near-key fake peers therefore pushed every honest, farther candidate (for

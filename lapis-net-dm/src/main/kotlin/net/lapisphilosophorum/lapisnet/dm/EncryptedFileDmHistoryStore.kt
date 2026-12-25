@@ -93,8 +93,9 @@ private val DEFAULT_CLOSE_TIMEOUT = Duration.ofSeconds(10)
  * Changes are written in batches by one daemon thread, [flushDelay] after the first change, so a crash can lose
  * that much. Rewrites are limited by [writeBudget]: what exceeds it stays pending and is written in the order it
  * became dirty, so under a flood the unsolicited conversations (and only those) can lose considerably more.
- * [close] writes what is pending, engaged conversations first, within its timeout. Deleting a file or restoring an old copy is not detected,
- * and whoever holds the disk and the identity key can read everything.
+ * [close] writes what is pending, engaged conversations first, within its timeout. This store itself does not detect a
+ * deleted file or a restored old copy (`RollbackWatermarkService` warns about some of these, see its limits), and
+ * whoever holds the disk and the identity key can read everything.
  *
  * Only counts and exception class names are logged: never content, keys, tags, peer keys or paths.
  */

@@ -76,8 +76,9 @@ private val DEFAULT_CLOSE_TIMEOUT = Duration.ofSeconds(10)
  * Changes are written by one daemon thread: an addition [flushDelay] after the first change, a removal after
  * [urgentFlushDelay] so that the window in which a revoked contact could come back after a crash is small. Writes are
  * limited by [writeBudget]; what exceeds it stays pending. A change of the recency order alone is written with the
- * next change and by [close], never on its own. Deleting the file or restoring an old copy is not detected, and
- * whoever holds the disk and the identity key can read everything.
+ * next change and by [close], never on its own. This store itself does not detect a deleted file or a restored old
+ * copy (`RollbackWatermarkService` warns about some of these, see its limits), and whoever holds the disk and the
+ * identity key can read everything.
  *
  * Only counts and exception class names are logged: never keys, fingerprints or paths.
  */

@@ -393,6 +393,96 @@ function renderElectrumStatus(electrum) {
   target.textContent = text;
 }
 
+// Rollback check of the data directory. Fixed texts only: the node sends numbers and fixed identifiers, the
+// identifiers are mapped to the labels below, and everything is written through textContent.
+const INTEGRITY_CATEGORY_LABELS = {
+  "contacts": "accepted contacts",
+  "dm-history": "message history",
+  "dm-sessions": "message sessions",
+  "dm-handshake": "message handshakes",
+  "prekeys": "prekeys",
+  "mail-inbox": "mail inbox",
+  "mail-sent": "sent mail",
+  "veritas-index": "trust ratings",
+  "ltr-index": "boost records",
+  "karma-index": "karma votes",
+  "post-index": "post index",
+  "ltr-chain": "boost checks",
+  "karma-anchors": "karma checks",
+  "ipns-high-water": "name records",
+  "guards": "guards",
+  "onion-keys": "relay keys",
+  "directory-mode": "publication mode",
+};
+
+function integrityNumber(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function integrityAlertText(integrity) {
+  const categories = (integrity.categories || [])
+    .map((id) => INTEGRITY_CATEGORY_LABELS[id] || "other")
+    .join(", ");
+  return "Possible rollback detected: " + integrityNumber(integrity.older) + " file(s) match an older state, " +
+    integrityNumber(integrity.missing) + " are missing, " + integrityNumber(integrity.reappeared) +
+    " deleted file(s) reappeared (" + categories + "). Nothing was deleted.";
+}
+
+function integrityAgeLine(integrity) {
+  if (integrity.anchor === "none") return "No time anchor configured, data age unknown.";
+  if (integrity.anchor === "blocked-by-anonymity") {
+    return "Time anchor blocked in anonymity mode, data age unknown.";
+  }
+  if (integrity.anchor === "pending") return "Time anchor check running; reload to see the data age.";
+  if (integrity.anchor === "failed") return "Time anchor not available, data age unknown.";
+  if (!Number.isInteger(integrity.ageBlocks)) return "Data age unknown: no earlier block height is recorded.";
+  const line = "Data last confirmed at block " + integrityNumber(integrity.confirmedHeight) + ", block " +
+    integrityNumber(integrity.currentHeight) + " at this start (\u2248 " +
+    Math.round(integrityNumber(integrity.ageBlocks) / 144) + " days).";
+  return integrity.longOffline
+    ? line + " Long offline or restored from a backup; these cannot be told apart."
+    : line;
+}
+
+function integrityStatusLine(integrity) {
+  if (integrity.state === "disabled") return "Rollback check is off: its file could not be used.";
+  if (integrity.state === "watermark-newer-format") {
+    return "Rollback check is off: its file was written by a newer version.";
+  }
+  const parts = [];
+  if (integrity.state === "baseline-new") parts.push("Rollback check started new; earlier changes cannot be seen.");
+  if (integrity.state === "watermark-unreadable") {
+    parts.push("Rollback check file was unreadable and was set aside; the check started new.");
+  }
+  if (integrityNumber(integrity.uncertain) > 0) {
+    parts.push(integrityNumber(integrity.uncertain) + " change(s) after an unclean stop could not be judged.");
+  }
+  parts.push(integrityAgeLine(integrity));
+  return parts.join(" ");
+}
+
+function renderStorageIntegrity(integrity) {
+  const alertEl = document.getElementById("integrity-alert");
+  const statusEl = document.getElementById("integrity-status");
+  if (!integrity) {
+    alertEl.hidden = true;
+    statusEl.textContent = "";
+    return;
+  }
+  const finding = integrity.state === "finding";
+  document.getElementById("integrity-alert-text").textContent = finding ? integrityAlertText(integrity) : "";
+  alertEl.hidden = !finding;
+  statusEl.textContent = integrityStatusLine(integrity);
+}
+
+document.getElementById("integrity-acknowledge").addEventListener("click", async () => {
+  try {
+    renderStorageIntegrity(await fetchJson("/api/node/integrity/acknowledge", { method: "POST" }));
+  } catch (error) {
+    document.getElementById("integrity-status").textContent = "Acknowledging failed; try again.";
+  }
+});
+
 // V0.9.15 status panel. Every value is written through textContent; the node only ever sends enum-like strings,
 // booleans and numbers here, never absolute paths.
 async function loadNodeStatus() {
@@ -407,6 +497,7 @@ async function loadNodeStatus() {
       ? (status.autoRelayRunning ? "running" : "enabled, not running") + " - " + status.relayReservations + " reservation(s)"
       : "off";
     document.getElementById("node-status-publish").textContent = status.publishRelayReliability ? "on" : "off";
+    renderStorageIntegrity(status.storageIntegrity);
     renderAnonymityStatus(status);
     renderElectrumStatus(status.electrum);
     document.getElementById("node-status-acceptance-text").textContent =

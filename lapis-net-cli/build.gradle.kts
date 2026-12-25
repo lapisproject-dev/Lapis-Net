@@ -24,4 +24,6 @@ dependencies {
     implementation(project(":lapis-net-onion"))
 
     runtimeOnly(rootProject.libs.logback.classic)
+    // the rollback-check test reads the log through a logback ListAppender
+    testImplementation(rootProject.libs.logback.classic)
 }

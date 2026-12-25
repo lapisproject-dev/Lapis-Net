@@ -106,6 +106,9 @@ import net.lapisphilosophorum.lapisnet.storage.EncryptedFileIpnsHighWaterStore
 import net.lapisphilosophorum.lapisnet.storage.IPNS_HIGH_WATER_FILE
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import net.lapisphilosophorum.lapisnet.storage.StorageNetworkMode
+import net.lapisphilosophorum.lapisnet.storage.integrity.AnchorState
+import net.lapisphilosophorum.lapisnet.storage.integrity.ChainTipSource
+import net.lapisphilosophorum.lapisnet.storage.integrity.RollbackWatermarkService
 import net.lapisphilosophorum.lapisnet.trust.TrustGraph
 import net.lapisphilosophorum.lapisnet.trust.VERITAS_INDEX_FILE
 import net.lapisphilosophorum.lapisnet.trust.VeritasGossip
@@ -301,7 +304,11 @@ class BrowserServer private constructor(
     private val anonymousAttachments: AnonymousAttachmentFetcher? = null,
     /** Wave Q21 - `null` unless `anonymity=on`: this node's ATTACHMENT service. Closed by the supervisor. */
     private val attachmentServer: OnionAttachmentServer? = null,
+    /** Rollback detection over the data directory; closed LAST in [stop], after every store has flushed. */
+    private val integrity: RollbackWatermarkService,
 ) {
+    internal val integrityForTesting: RollbackWatermarkService get() = integrity
+
     /** Test seam (wave Q21): `null` outside anonymity mode. */
     internal val anonymousAttachmentsForTesting: AnonymousAttachmentFetcher? get() = anonymousAttachments
 
@@ -527,6 +534,8 @@ class BrowserServer private constructor(
             runCatching { mailFolderStores?.close() }
             runCatching { acceptedContactsStore?.close() }
             runCatching { node.stop() }
+            // the final checkpoint: only now has everything been written
+            runCatching { integrity.close() }
         }
     }
 
@@ -642,6 +651,11 @@ class BrowserServer private constructor(
             // Local-API hardening: the data directory (and everything already in it) is owner-only before any store
             // opens. Counters only in the log, never a path.
             hardenDataDirectory(dataDirectory)
+            // Rollback detection: compares BEFORE any store opens, because loading a store can rewrite files.
+            val integrity = RollbackWatermarkService(dataDirectory, identity)
+            // first entry = last rollback action: the final checkpoint follows every store's close
+            cleanupOnFailure += { integrity.close() }
+            integrity.checkBeforeOpen()
             try {
                 // V0.10.0-J1a: effective values (anonymity mode switches DHT, auto-relay and publishing off)
                 val wiring = config.wiring.effective()
@@ -824,6 +838,14 @@ class BrowserServer private constructor(
                     cleanupOnFailure += { runCatching { (anchorSource as? AutoCloseable)?.close() } }
                 }
                 val karmaAnchorCache = KarmaAnchorCache(anchorSource, karmaVerifier)
+                // the data age anchor uses the same source, and only where Electrum connections are allowed at all
+                when (electrumMode) {
+                    ElectrumMode.CLEARNET, ElectrumMode.SOCKS ->
+                        integrity.attachTipSource(ChainTipSource { anchorSource.currentChainTipHeight() })
+                    ElectrumMode.BLOCKED_BY_ANONYMITY ->
+                        integrity.attachTipSource(null, AnchorState.BLOCKED_BY_ANONYMITY)
+                    ElectrumMode.NONE -> integrity.attachTipSource(null)
+                }
                 // V0.9.3 - InboxGossip.attach subscribes this identity's own inbox topic immediately,
                 // same "attach = subscribe now" contract as veritas/virtus/karma/posts above.
                 // MailSender/SentFolder are plain, resource-free objects - constructed here purely so
@@ -1488,6 +1510,7 @@ class BrowserServer private constructor(
                         anonymityLookupRelaysKnown = lookup.lookupRelaysKnown,
                         anonymityLookupRelaysOnBackoff = lookup.lookupRelaysOnBackoff,
                         callMedia = callMediaPolicy.wire,
+                        storageIntegrity = integrity.status().toResponse(),
                     )
                 }
                 val deps =
@@ -1514,6 +1537,7 @@ class BrowserServer private constructor(
                             ),
                         call = callDeps,
                         nodeStatus = nodeStatus,
+                        acknowledgeIntegrity = { integrity.acknowledge().toResponse() },
                         acceptedContacts = dmAcceptedContacts,
                         anonymityActive = anonymous,
                         anonymousAttachments = anonymousAttachments,
@@ -1539,6 +1563,7 @@ class BrowserServer private constructor(
                             .port
                     }
                 portRef.set(boundPort)
+                integrity.start()
 
                 logger.info {
                     "BrowserServer listening on http://$httpHost:$boundPort (peer ${node.peerId.toBase58()})"
@@ -1586,6 +1611,7 @@ class BrowserServer private constructor(
                     postBodyProviderJob = postBodyProviderJob,
                     anonymousAttachments = anonymousAttachments,
                     attachmentServer = attachmentServer,
+                    integrity = integrity,
                 )
             } catch (e: Exception) {
                 cleanupOnFailure.asReversed().forEach { action -> runCatching(action) }

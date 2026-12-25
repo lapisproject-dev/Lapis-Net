@@ -58,7 +58,8 @@ private val NAME_TAG_DOMAIN = "LapisNet:ipns-hw-tag:v1".toByteArray(Charsets.US_
  * atomic replace (temp file `0600`, fsync, atomic move, directory `0700` when created here).
  *
  * The file is NOT protected against somebody who can read the identity key (it lives next to it): they can decrypt it
- * and test candidate names. Deleting it or restoring an older copy weakens the protection without being detected.
+ * and test candidate names. Deleting it or restoring an older copy weakens the protection; this store does not detect
+ * that itself (`RollbackWatermarkService` warns about some of these cases, see its limits).
  */
 class EncryptedFileIpnsHighWaterStore(
     private val file: Path,

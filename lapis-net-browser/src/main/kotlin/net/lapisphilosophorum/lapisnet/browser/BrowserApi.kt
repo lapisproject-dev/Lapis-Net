@@ -42,6 +42,7 @@ import net.lapisphilosophorum.lapisnet.mail.MailSender
 import net.lapisphilosophorum.lapisnet.mail.SentFolder
 import net.lapisphilosophorum.lapisnet.networking.LapisNode
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
+import net.lapisphilosophorum.lapisnet.storage.integrity.StorageIntegrityStatus
 import net.lapisphilosophorum.lapisnet.trust.MAX_TRUST_MICROS
 import net.lapisphilosophorum.lapisnet.trust.MIN_TRUST_MICROS
 import net.lapisphilosophorum.lapisnet.trust.TrustGraph
@@ -279,6 +280,8 @@ class BrowserApiDependencies(
     val call: CallApiDependencies? = null,
     /** V0.9.15 - source of `GET /api/node/status`; `null` installs no such route (older fixtures stay unchanged). */
     val nodeStatus: (() -> NodeStatusResponse)? = null,
+    /** `POST /api/node/integrity/acknowledge`; `null` installs no such route. */
+    val acknowledgeIntegrity: (() -> StorageIntegrityResponse)? = null,
     /** V0.9.17 - an outbound mail marks its recipients accepted here (same instance as the DM side), so replies pass
      * the mail acceptance policy. `null` (the default) marks nobody. */
     val acceptedContacts: DmAcceptedContacts? = null,
@@ -401,7 +404,48 @@ data class NodeStatusResponse(
     val anonymityLookupRelaysKnown: Int = 0,
     val anonymityLookupRelaysOnBackoff: Int = 0,
     val electrum: ElectrumStatusResponse = ElectrumStatusResponse(),
+    /** Result of the rollback check of the data directory; `null` if this server has none. */
+    val storageIntegrity: StorageIntegrityResponse? = null,
 )
+
+/** Rollback check: numbers, booleans and fixed identifiers only (see `StorageIntegrityStatus`). */
+@Serializable
+data class StorageIntegrityResponse(
+    val state: String,
+    val older: Int,
+    val missing: Int,
+    val reappeared: Int,
+    val uncertain: Int,
+    val unknown: Int,
+    val metadataOnly: Int,
+    val untracked: Int,
+    val categories: List<String>,
+    val previousStop: String,
+    val anchor: String,
+    val confirmedHeight: Int?,
+    val currentHeight: Int?,
+    val ageBlocks: Int?,
+    val longOffline: Boolean,
+)
+
+internal fun StorageIntegrityStatus.toResponse(): StorageIntegrityResponse =
+    StorageIntegrityResponse(
+        state.wire,
+        older,
+        missing,
+        reappeared,
+        uncertain,
+        unknown,
+        metadataOnly,
+        untracked,
+        categories,
+        previousStop.wire,
+        anchor.wire,
+        confirmedHeight,
+        currentHeight,
+        ageBlocks,
+        longOffline,
+    )
 
 /** V0.9.20 - hole-punching state for the status panel: counters only, never addresses or peer ids. */
 @Serializable
@@ -479,6 +523,14 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
                 if (!call.requireLoopbackRequest()) return@get
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respond(status())
+            }
+        }
+
+        deps.acknowledgeIntegrity?.let { acknowledge ->
+            post("/api/node/integrity/acknowledge") {
+                if (!call.requireLoopbackRequest()) return@post
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respond(acknowledge())
             }
         }
 

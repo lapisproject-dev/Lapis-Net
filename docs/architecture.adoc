@@ -6501,6 +6501,70 @@ separate bounded maps, so cheap negative results cannot push verified ones out. 
 * Without a server, in anonymity mode without a SOCKS proxy, or with only one distinct server, foreign Karma counts as 0,
   and the Karma gates for direct messages and mail refuse those senders.
 
+== Rollback detection (Unreleased)
+
+`RollbackWatermarkService` (module `lapis-net-storage`, package `storage.integrity`) warns when parts of the data
+directory went back to an earlier state. It observes the directory and is not hooked into the write paths of the
+stores. It never deletes, repairs or refuses anything.
+
+=== Flow
+
+. At start, after the permissions of the data directory are tightened and *before any store opens* (loading a store
+  can rewrite files), all watched files are hashed and compared with the watermark. The result is written at once,
+  marked as "not cleanly stopped".
+. Every 60 seconds a checkpoint records what the node itself changed or deleted. It raises no alarm. Files whose key,
+  size and modification time are unchanged are not read again.
+. On stop, *after every store has flushed*, a final checkpoint marks the stop as clean.
+
+=== Format
+
+----
+"LNRW"(4) | version=1(1) | nonce(12) | AES-256-GCM(plain) + tag(16)
+AAD     = "LNRW" | 1 | SHA-256(identity secp256k1 public key)
+key     = HKDF-SHA256(identity secp256k1 private key, empty salt, "LapisNet:rollback-watermark:aead:v1")
+tagKey  = HKDF-SHA256(same, "LapisNet:rollback-watermark:name-tag:v1")
+nameTag = first 8 bytes of HMAC-SHA256(tagKey, "LapisNet:rw-tag:v1" | relative path)
+plain   = flags(u8, bit0 cleanShutdown) | maxTipSeen(i32) | confirmedHeight(i32)
+        | pendingOlder | pendingMissing | pendingReappeared | pendingCategoryMask | entryCount   (u32 each)
+        | entries: category(u8) | nameTag(i64) | status(u8) | n(u8) | n x digest(i64)
+digest  = first 8 bytes of SHA-256(file bytes as on disk)
+----
+
+The file is at most 2 MiB; decoding is strict. A damaged or foreign file is moved aside and the check starts new; a
+newer format version is never overwritten and turns the check off. Bounds: files up to 8 MiB and 512 MiB per scan are
+hashed (others are only checked for existence), per category a fixed number of present files (8000 mails, 4096
+conversations) plus at most 1024 remembered deletions (never more than the number of present files).
+
+=== Threat model
+
+Causes in scope: a sync tool (Syncthing, Dropbox) or a partial restore from a backup; somebody with write access to
+the data directory who does not have the identity key; while the node is stopped. Manipulating a running process is
+out of scope.
+
+Detected:
+
+* a single watched file has an older state that an earlier checkpoint saw;
+* a watched file is missing although it was there at the last checkpoint;
+* a file whose deletion the node saw is there again with exactly the old content;
+* the age of the data: current tip minus the last confirmed height, in blocks and roughly in days (information only,
+  "long offline" from 4320 blocks).
+
+Not detected:
+
+* a restore of the whole data directory including the watermark: the stored height goes back with it, which looks
+  like a long time offline;
+* a deleted watermark: indistinguishable from a directory that never had one; a new baseline is started and reported;
+* an attacker with the identity key (they can rewrite the watermark);
+* an older state that no checkpoint saw (between two checkpoints, or older than the remembered window): it counts as
+  unknown, that is, new. For busy files (history, sessions) the window covers only a short time;
+* a lying Electrum server: it distorts only the age display, and a too high height stays remembered;
+* a deletion shortly before an unclean stop: after an unclean stop a missing file is only reported as uncertain.
+  Whoever can kill the process therefore weakens this signal and the older-state signal of unencrypted files.
+
+Rare false positives: a power loss loses an atomic rename or a deletion that a checkpoint had already seen (the
+directory sync is best effort), and the file falls back to its predecessor. For unencrypted files, a return to an
+identical earlier content within the crash window is only reported as uncertain.
+
 == Diagrams
 
 Diagrams for this repository are authored in kUML and embedded via the

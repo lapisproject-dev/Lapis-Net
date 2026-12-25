@@ -39,10 +39,16 @@
 </header>
 
 <main>
+  <div id="integrity-alert" role="alert" hidden>
+    <p id="integrity-alert-text"></p>
+    <button type="button" id="integrity-acknowledge" class="btn-secondary">Acknowledged</button>
+  </div>
+
   <section id="node-status" aria-labelledby="node-status-title">
     <h2 id="node-status-title">Node status</h2>
     <p class="connect-notice">Read-only. These switches are set when the node starts (command line, environment or the settings file) and cannot be changed here.</p>
     <div id="anonymity-warning" role="status" hidden></div>
+    <p id="integrity-status" class="node-status-note" role="status"></p>
     <ul id="node-status-list">
       <li>DHT fallback: <strong id="node-status-dht">loading&hellip;</strong> <span id="node-status-dht-note" class="node-status-note"></span></li>
       <li>Reachability: <strong id="node-status-reachability">&hellip;</strong></li>
