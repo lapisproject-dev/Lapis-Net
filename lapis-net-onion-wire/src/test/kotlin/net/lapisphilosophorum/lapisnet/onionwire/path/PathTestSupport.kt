@@ -89,6 +89,24 @@ class SelectorFixture(
         a: Int,
         b: Int,
     ): OnionRelayDescriptor = locator.relayIn(a, b).also { relays += it }
+
+    /**
+     * A relay whose descriptor is valid for THIS fixture's [clock]. With a clock [EXPIRED_BINDING_AGE_SECONDS] in the
+     * past, its onion key binding is expired for the real clock of a circuit factory (a descriptor never outlives its
+     * binding, so both clocks must differ): the path is selectable but the circuit builder rejects it.
+     */
+    fun addAtClock(
+        a: Int,
+        b: Int,
+    ): OnionRelayDescriptor =
+        locator.put(syntheticDescriptor(nowEpochSecond = clock.millis() / 1000), v4(a, b)).also { relays += it }
 }
+
+/** Older than the seven day validity of a synthetic onion key binding. */
+const val EXPIRED_BINDING_AGE_SECONDS = 8 * 86_400L
+
+/** A fixture clock at which bindings are still valid that the real clock already considers expired. */
+fun expiredBindingClock(): WireTestClock =
+    WireTestClock(System.currentTimeMillis() - EXPIRED_BINDING_AGE_SECONDS * 1000)
 
 fun PathSelectionResult.hops(): List<OnionRelayDescriptor> = (this as PathSelectionResult.Selected).hops

@@ -32,6 +32,17 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
   (outbox selection) is still taken before the slot is claimed; a single publication still depends on slow peers
   until its timeout; a provider record already being sent cannot be recalled; Sybil and eclipse are unchanged. New:
   `DirectoryDhtPublishResult.skippedInFlight`; tests `DirectoryDhtPublishConcurrencyTest`, `BlockingIpnsValueStore`.
+* Warm circuit pool stall (network finding W3, 2026-12-24 review). A circuit build that threw before a future existed
+  (for example an expired onion key binding in a selected path) left `WarmCircuitPool` marked as building for ever and
+  kept the granted governor slot without any backoff: the pool stayed empty, and after four such events the governor
+  admitted no pooled circuit at all. Related: an exception inside a completion callback left the build future open, a
+  refused timer left a build without timeout, and cancellation or shutdown did not settle the slot. Now every granted
+  build is answered exactly once (built, failed or the new `CircuitBuildGovernor.onAbandoned` for cancellation and
+  shutdown: no failure count, no backoff); the build future always completes and never throws synchronously; local
+  failures back off and hand a primary probe back; cancelling a build closes its circuit; the warm pool does not exceed
+  its target on completion and cancels its build in flight when closed. No wire-format change, no migration. *Not
+  covered:* the build timeout still starts only after the link to the first hop exists (the dial itself is bounded by
+  `extendTimeout`). Tests `WarmCircuitPoolStallTest`, `OnionCircuitFactorySettlementTest`.
 * Local API access control: every `/api` route (identity, timeline, posts, votes, trust, mail, direct messages, peers,
   connect, LTR, node status) now needs the per-start token in the header `X-Lapis-Token`; only the static UI shell is
   public. Before, only `/api/call` had a token and a local process (`curl`) could read decrypted DMs and mail and send

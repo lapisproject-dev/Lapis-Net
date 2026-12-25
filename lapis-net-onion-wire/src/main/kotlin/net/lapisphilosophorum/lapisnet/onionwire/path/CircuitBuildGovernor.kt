@@ -141,7 +141,7 @@ class CircuitBuildGovernor(
             minOf(lookupBuildsPerMinute.toDouble(), lookupTokens + elapsed * lookupBuildsPerMinute / 60_000.0)
     }
 
-    /** Asks to start building a circuit for [purpose] towards [targetKey]. A `Granted` must be answered by [onBuilt] or [onFailed]. */
+    /** Asks to start building a circuit for [purpose] towards [targetKey]. A `Granted` must be answered by [onBuilt], [onFailed] or [onAbandoned]. */
     fun admit(
         purpose: CircuitPurpose?,
         targetKey: String,
@@ -216,7 +216,7 @@ class CircuitBuildGovernor(
     /**
      * Like [admit], but for a speculative build (the warm pool of wave V0.10.0-H): `true` only if the build is granted
      * RIGHT NOW (same bucket, backoff and pool bounds). Never delays, never queues. A `true` must be answered by
-     * [onBuilt] or [onFailed], exactly like a `Granted`.
+     * [onBuilt], [onFailed] or [onAbandoned], exactly like a `Granted`.
      */
     fun tryAdmitNow(
         purpose: CircuitPurpose?,
@@ -283,6 +283,22 @@ class CircuitBuildGovernor(
             val delay = minOf(backoffMax.inWholeMilliseconds, backoffMin.inWholeMilliseconds * factor)
             blockedUntilMillis = clock.millis() + delay
         }
+
+    /**
+     * A granted build ended without saying anything about the network (cancelled by its caller, factory or pool
+     * shutdown): frees the pending slot; no failure count, no backoff.
+     */
+    fun onAbandoned(purpose: CircuitPurpose?) =
+        synchronized(lock) {
+            if (isPool(purpose) && pendingPool > 0) pendingPool--
+            if (purpose == CircuitPurpose.LOOKUP && pendingLookup > 0) pendingLookup--
+        }
+
+    /** Pool builds that were granted and not yet settled (tests). */
+    internal fun pendingPoolForTest(): Int = synchronized(lock) { pendingPool }
+
+    /** Lookup builds that were granted and not yet settled (tests). */
+    internal fun pendingLookupForTest(): Int = synchronized(lock) { pendingLookup }
 
     fun onClosed(handle: Any) {
         synchronized(lock) { open.removeAll { it.handle === handle } }

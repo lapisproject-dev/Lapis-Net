@@ -26,6 +26,8 @@ import java.time.Clock
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -313,6 +315,47 @@ internal class CircuitPolicy(
     val unbuiltPath: (List<OnionRelayDescriptor>) -> Unit = {},
 )
 
+/** The one answer a granted build owes its [governor]: exactly one of [built], [failed] or [abandoned] has an effect. */
+private class GrantSettlement(
+    private val governor: CircuitBuildGovernor,
+    private val purpose: CircuitPurpose?,
+    private val target: String,
+) {
+    private val done = AtomicBoolean(false)
+
+    fun built(circuit: OnionClientCircuit): Boolean {
+        if (!done.compareAndSet(false, true)) return false
+        governor.onBuilt(circuit, purpose, target, circuit.isClosed)
+        // closed between the read above and the registration: take the handle out again
+        if (circuit.isClosed) governor.onClosed(circuit)
+        return true
+    }
+
+    fun failed(): Boolean {
+        if (!done.compareAndSet(false, true)) return false
+        governor.onFailed(purpose)
+        return true
+    }
+
+    fun abandoned(): Boolean {
+        if (!done.compareAndSet(false, true)) return false
+        governor.onAbandoned(purpose)
+        return true
+    }
+}
+
+/** Runs a callback that must never keep a build future from completing. Logs the exception class only. */
+private inline fun safely(
+    what: String,
+    block: () -> Unit,
+) {
+    try {
+        block()
+    } catch (e: Exception) {
+        logger.debug { "$what failed: ${e.javaClass.simpleName}" }
+    }
+}
+
 /**
  * Builds [OnionClientCircuit]s over a path of relay descriptors. Without a [CircuitPolicy] it performs no path
  * selection and no policy (the paths come from an injected [OnionPathProvider]); with one, every build is admitted by
@@ -362,8 +405,8 @@ internal class OnionCircuitFactory(
         val p = policy ?: return buildNow(path, timeout, null, purpose, "")
         if (path.size < PathPolicy.PRODUCTION_PATH_LENGTH) {
             val e = CircuitAdmissionException(CircuitAdmissionException.Kind.PATH_TOO_SHORT)
-            runCatching { p.unbuiltPath(path) }
-            p.onError(e)
+            safely("unbuiltPath") { p.unbuiltPath(path) }
+            safely("onError") { p.onError(e) }
             return CompletableFuture.failedFuture(e)
         }
         return admitted(p, path, timeout, purpose, 0L)
@@ -387,8 +430,8 @@ internal class OnionCircuitFactory(
 
         fun refuse(kind: CircuitAdmissionException.Kind): CompletableFuture<OnionClientCircuit> {
             val e = CircuitAdmissionException(kind)
-            runCatching { p.unbuiltPath(path) }
-            p.onError(e)
+            safely("unbuiltPath") { p.unbuiltPath(path) }
+            safely("onError") { p.onError(e) }
             return CompletableFuture.failedFuture(e)
         }
         return when (val a = p.governor.admit(purpose, target)) {
@@ -409,32 +452,51 @@ internal class OnionCircuitFactory(
                     return refuse(CircuitAdmissionException.Kind.RATE_LIMITED)
                 }
                 val result = CompletableFuture<OnionClientCircuit>()
-                links.schedule(wait) {
-                    if (closed) {
-                        result.completeExceptionally(IllegalStateException("closed"))
-                    } else {
-                        admitted(p, path, timeout, purpose, waitedMillis + wait).whenComplete { c, e ->
-                            if (e != null) result.completeExceptionally(e) else result.complete(c)
+                val handle =
+                    links.schedule(wait) {
+                        try {
+                            if (result.isDone) return@schedule
+                            if (closed) {
+                                result.completeExceptionally(IllegalStateException("closed"))
+                            } else {
+                                val next = admitted(p, path, timeout, purpose, waitedMillis + wait)
+                                result.whenComplete { _, _ -> if (result.isCancelled) next.cancel(false) }
+                                next.whenComplete { c, e ->
+                                    if (e != null) result.completeExceptionally(e) else result.complete(c)
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            // an exception would vanish in the timer and leave the future open forever
+                            result.completeExceptionally(t)
+                            if (t is VirtualMachineError) throw t
                         }
                     }
-                }
+                // no timer (shutting down): no slot is held yet, so refuse instead of never completing
+                if (handle == null) return refuse(CircuitAdmissionException.Kind.RATE_LIMITED)
                 result
             }
         }
     }
 
     /**
-     * Builds a circuit whose admission was already granted by [CircuitBuildGovernor.tryAdmitNow] (the warm pool). The
-     * granted slot is answered by the usual `onBuilt`/`onFailed`.
+     * Builds a circuit whose admission was already granted by [grantedBy] ([CircuitBuildGovernor.tryAdmitNow], the warm
+     * pool). This method takes over the granted slot on every path: it is answered by exactly one of `onBuilt`,
+     * `onFailed` or `onAbandoned` of [grantedBy].
      */
     fun buildGranted(
         path: List<OnionRelayDescriptor>,
         timeout: Duration,
+        grantedBy: CircuitBuildGovernor,
     ): CompletableFuture<OnionClientCircuit> {
-        val p = policy ?: return CompletableFuture.failedFuture(IllegalStateException("no policy"))
         if (closed) {
-            p.governor.onFailed(null)
+            grantedBy.onAbandoned(null)
             return CompletableFuture.failedFuture(IllegalStateException("closed"))
+        }
+        val p = policy
+        if (p == null || p.governor !== grantedBy || path.isEmpty()) {
+            grantedBy.onFailed(null)
+            if (p != null) safely("unbuiltPath") { p.unbuiltPath(path) }
+            return CompletableFuture.failedFuture(IllegalStateException("granted build refused"))
         }
         val target =
             path
@@ -444,6 +506,11 @@ internal class OnionCircuitFactory(
         return buildNow(path, timeout, p, null, target)
     }
 
+    /**
+     * Never throws for an [Exception]: every failure completes the returned future. With a policy the granted slot is
+     * answered exactly once. Cancelling the future abandons the build (no failure count, no backoff) and closes the
+     * circuit.
+     */
     private fun buildNow(
         path: List<OnionRelayDescriptor>,
         timeout: Duration,
@@ -451,50 +518,136 @@ internal class OnionCircuitFactory(
         purpose: CircuitPurpose?,
         target: String,
     ): CompletableFuture<OnionClientCircuit> {
-        val builder = ClientCircuitBuilder(path.map { it.onionKeyBinding }, random, clock)
+        val settlement = p?.let { GrantSettlement(it.governor, purpose, target) }
         val result = CompletableFuture<OnionClientCircuit>()
-        val first = path[0]
-        val addresses = peerDirectory?.lookup(first.identity, clock.millis() / 1000)?.addresses.orEmpty()
-        links.linkTo(first.peerId, addresses).whenComplete { linkId, error ->
-            if (error != null || linkId == null || closed) {
-                builder.close()
-                val cause = error ?: IllegalStateException("no link")
-                if (p != null) {
-                    p.governor.onFailed(purpose)
-                    if (!closed) p.firstHopResult(first.identity, false)
-                    p.onError(cause)
-                }
-                result.completeExceptionally(cause)
-                return@whenComplete
+        val routeRef = AtomicReference<OnionClientCircuit?>(null)
+        result.whenComplete { _, _ ->
+            if (result.isCancelled) {
+                settlement?.abandoned()
+                routeRef.get()?.let { safely("circuit close") { it.close() } }
             }
-            lateinit var route: OnionClientCircuit
-            route =
-                OnionClientCircuit(links, linkId, builder, random) {
-                    routes.remove(it.linkId.value to it.circuitId, it)
-                    p?.governor?.onClosed(it)
-                }
-            val firstCell = builder.start()
-            routes[linkId.value to builder.firstLinkCircuitId] = route
-            route.built.whenComplete { c, e ->
-                // a build ended by the shutdown of this factory says nothing about the guard and must not be recorded
-                if (p != null && !closed) {
-                    if (e != null) {
-                        p.governor.onFailed(purpose)
-                        p.firstHopResult(first.identity, route.progressed)
-                        p.onError(e)
+        }
+        var builder: ClientCircuitBuilder? = null
+        try {
+            val b = ClientCircuitBuilder(path.map { it.onionKeyBinding }, random, clock)
+            builder = b
+            val first = path[0]
+            val addresses = peerDirectory?.lookup(first.identity, clock.millis() / 1000)?.addresses.orEmpty()
+            links.linkTo(first.peerId, addresses).whenComplete { linkId, error ->
+                try {
+                    if (result.isDone) {
+                        // abandoned while dialling: no CREATE goes out
+                        b.close()
+                    } else if (error != null || linkId == null || closed) {
+                        b.close()
+                        val cause = error ?: IllegalStateException("no link")
+                        if (closed) {
+                            // a build ended by the shutdown of this factory says nothing about the guard
+                            settlement?.abandoned()
+                        } else if (p != null && settlement?.failed() == true) {
+                            safely("firstHopResult") { p.firstHopResult(first.identity, false) }
+                            safely("onError") { p.onError(cause) }
+                        }
+                        result.completeExceptionally(cause)
                     } else {
-                        p.governor.onBuilt(c, purpose, target, c.isClosed)
-                        // closed between the read above and the registration: take the handle out again
-                        if (c.isClosed) p.governor.onClosed(c)
-                        p.firstHopResult(first.identity, true)
+                        startRoute(path, timeout, p, settlement, linkId, b, routeRef, result)
                     }
+                } catch (t: Throwable) {
+                    failLocally(path, p, settlement, b, routeRef.get(), result, t)
                 }
-                if (e != null) result.completeExceptionally(e) else result.complete(c)
             }
-            route.armTimeout(links.schedule(timeout.inWholeMilliseconds) { route.timedOut() })
-            if (!links.send(linkId, firstCell)) route.linkLost()
+        } catch (t: Throwable) {
+            failLocally(path, p, settlement, builder, routeRef.get(), result, t)
         }
         return result
+    }
+
+    /** The link to the first hop is there: registers the route and sends the CREATE. */
+    private fun startRoute(
+        path: List<OnionRelayDescriptor>,
+        timeout: Duration,
+        p: CircuitPolicy?,
+        settlement: GrantSettlement?,
+        linkId: LinkId,
+        builder: ClientCircuitBuilder,
+        routeRef: AtomicReference<OnionClientCircuit?>,
+        result: CompletableFuture<OnionClientCircuit>,
+    ) {
+        val first = path[0]
+        val route =
+            OnionClientCircuit(links, linkId, builder, random) {
+                routes.remove(it.linkId.value to it.circuitId, it)
+                p?.governor?.onClosed(it)
+            }
+        val firstCell = builder.start()
+        routes[linkId.value to builder.firstLinkCircuitId] = route
+        // published before anything else can fail: a local failure or a cancellation must take the route out again
+        routeRef.set(route)
+        route.built.whenComplete { c, e ->
+            try {
+                if (closed) {
+                    // a build ended by the shutdown of this factory says nothing about the guard
+                    settlement?.abandoned()
+                } else if (p != null && settlement != null) {
+                    if (e != null) {
+                        if (settlement.failed()) {
+                            safely("firstHopResult") { p.firstHopResult(first.identity, route.progressed) }
+                            safely("onError") { p.onError(e) }
+                        }
+                    } else if (settlement.built(c)) {
+                        safely("firstHopResult") { p.firstHopResult(first.identity, true) }
+                    }
+                }
+            } finally {
+                if (e != null) {
+                    result.completeExceptionally(e)
+                } else if (closed) {
+                    c.close()
+                    result.completeExceptionally(IllegalStateException("closed"))
+                } else if (!result.complete(c)) {
+                    // cancelled meanwhile: nobody owns this circuit
+                    c.close()
+                }
+            }
+        }
+        if (result.isCancelled) {
+            route.close()
+            return
+        }
+        // without a timer the build could hang for ever; fail before anything is sent
+        val handle = checkNotNull(links.schedule(timeout.inWholeMilliseconds) { route.timedOut() }) { "no timer" }
+        route.armTimeout(handle)
+        if (!links.send(linkId, firstCell)) route.linkLost()
+    }
+
+    /**
+     * A failure of this side before the first hop could answer: no first-hop result, the path counts as not built (a
+     * primary probe on it goes back), the governor backs off so a broken path cannot cause a hot loop.
+     */
+    private fun failLocally(
+        path: List<OnionRelayDescriptor>,
+        p: CircuitPolicy?,
+        settlement: GrantSettlement?,
+        builder: ClientCircuitBuilder?,
+        route: OnionClientCircuit?,
+        result: CompletableFuture<OnionClientCircuit>,
+        cause: Throwable,
+    ) {
+        logger.debug { "circuit build failed locally: ${cause.javaClass.simpleName}" }
+        if (closed) {
+            settlement?.abandoned()
+        } else if (p != null && settlement?.failed() == true) {
+            safely("unbuiltPath") { p.unbuiltPath(path) }
+            safely("onError") { p.onError(cause) }
+        }
+        // completed before the route is closed, so that the caller sees the real cause
+        result.completeExceptionally(cause)
+        if (route != null) {
+            safely("circuit close") { route.close() }
+        } else {
+            safely("builder close") { builder?.close() }
+        }
+        if (cause is VirtualMachineError) throw cause
     }
 
     override fun close() {

@@ -13,7 +13,8 @@ import net.lapisphilosophorum.lapisnet.onionwire.path.OnionPathSelector
 import net.lapisphilosophorum.lapisnet.onionwire.path.PathConflictException
 import net.lapisphilosophorum.lapisnet.onionwire.path.PathSelectionResult
 import java.time.Clock
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -49,9 +50,14 @@ internal class WarmCircuitPool(
         require(target in 0..governor.maxOpenClientCircuits / 2) { "the warm target is at most half of the pool" }
     }
 
+    /** The one build slot of the pool; released by identity, so an old build never frees the slot of a newer one. */
+    private class Reservation {
+        @Volatile var future: CompletableFuture<OnionClientCircuit>? = null
+    }
+
     private val lock = Any()
     private val idle = ArrayList<Prebuilt>()
-    private val building = AtomicBoolean(false)
+    private val inFlight = AtomicReference<Reservation?>(null)
 
     @Volatile private var closed = false
     private var buildsStarted = 0L
@@ -59,7 +65,7 @@ internal class WarmCircuitPool(
     fun size(): Int = synchronized(lock) { idle.count { !it.circuit.isClosed } }
 
     /** `true` while a started build has not completed yet (test seam: lets a test wait for quiescence). */
-    internal fun buildInFlight(): Boolean = building.get()
+    internal fun buildInFlight(): Boolean = inFlight.get() != null
 
     /** Builds started so far (tests, rate checks). */
     fun buildsStarted(): Long = synchronized(lock) { buildsStarted }
@@ -79,8 +85,9 @@ internal class WarmCircuitPool(
         stale.forEach { runCatching { it.circuit.close() } }
         if (target == 0 || governor.isLocked()) return
         if (synchronized(lock) { idle.size } >= target) return
-        if (!building.compareAndSet(false, true)) return
-        var started = false
+        val reservation = Reservation()
+        if (!inFlight.compareAndSet(null, reservation)) return
+        var handedOff = false
         try {
             val endpoint = selector.selectEndpoint(emptySet()) ?: return
             val selected =
@@ -93,40 +100,62 @@ internal class WarmCircuitPool(
             val key =
                 endpoint.identity.bytes
                     .joinToString("") { "%02x".format(it) }
-            // answered by onBuilt/onFailed inside the factory; a refused build hands a primary probe back unused
+            // answered inside the factory (built, failed or abandoned); a refused build hands a primary probe back unused
             if (!governor.tryAdmitNow(null, key)) {
                 selector.releaseUnusedPath(selected)
                 return
             }
-            started = true
             synchronized(lock) { buildsStarted++ }
-            factory.buildGranted(path, buildTimeout).whenComplete { circuit, error ->
+            val future =
                 try {
-                    if (error != null || circuit == null) {
-                        logger.debug { "warm circuit build failed" }
-                    } else if (closed || circuit.isClosed) {
-                        runCatching { circuit.close() }
-                    } else {
-                        val keep =
-                            synchronized(lock) {
-                                if (closed) {
-                                    false
-                                } else {
-                                    idle += Prebuilt(circuit, endpoint, clock.millis())
-                                    true
-                                }
-                            }
-                        if (!keep) runCatching { circuit.close() }
-                    }
+                    factory.buildGranted(path, buildTimeout, governor)
+                } catch (t: Throwable) {
+                    // contract violation (the factory reports failures through the future): free the slot and back off
+                    governor.onFailed(null)
+                    selector.releaseUnusedPath(selected)
+                    throw t
+                }
+            reservation.future = future
+            handedOff = true
+            future.whenComplete { circuit, error ->
+                try {
+                    onWarmBuild(circuit, error, endpoint)
                 } finally {
-                    building.set(false)
+                    release(reservation)
                 }
             }
+            // close() ran before the future was visible to it
+            if (closed) future.cancel(false)
         } catch (e: RuntimeException) {
             logger.debug { "warm circuit preparation failed: ${e.javaClass.simpleName}" }
         } finally {
-            if (!started) building.set(false)
+            if (!handedOff) release(reservation)
         }
+    }
+
+    private fun release(reservation: Reservation) {
+        inFlight.compareAndSet(reservation, null)
+    }
+
+    private fun onWarmBuild(
+        circuit: OnionClientCircuit?,
+        error: Throwable?,
+        lastHop: OnionRelayDescriptor,
+    ) {
+        if (error != null || circuit == null) {
+            logger.debug { "warm circuit build failed" }
+            return
+        }
+        val keep =
+            synchronized(lock) {
+                if (closed || circuit.isClosed || idle.size >= target) {
+                    false
+                } else {
+                    idle += Prebuilt(circuit, lastHop, clock.millis())
+                    true
+                }
+            }
+        if (!keep) runCatching { circuit.close() }
     }
 
     /**
@@ -176,6 +205,8 @@ internal class WarmCircuitPool(
                 idle.toList().also { idle.clear() }
             }
         all.forEach { runCatching { it.circuit.close() } }
+        // outside the lock: cancelling abandons the build (no backoff) and closes its circuit
+        inFlight.getAndSet(null)?.future?.cancel(false)
     }
 
     companion object {
