@@ -15,6 +15,8 @@ import net.lapisphilosophorum.lapisnet.storage.NabuStorageException
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private val logger = KotlinLogging.logger {}
 
@@ -58,6 +60,8 @@ data class DirectoryDhtPublishResult(
     val outboxEntriesOmitted: Int = 0,
     /** Recipients for whom a rendezvous provider record was sent to at least one peer (delivery is unconfirmed). */
     val rendezvousAnnounced: Int = 0,
+    /** Another publication of this instance was still on the network; nothing was published. Retry later. */
+    val skippedInFlight: Boolean = false,
 )
 
 /**
@@ -147,9 +151,33 @@ class DirectoryDht internal constructor(
                 size > limits.resolveTrackerCapacity
         }
 
-    private val publishLock = Any()
+    /**
+     * Guards the publication state below. Held only for short bookkeeping, NEVER over a call into [values] or
+     * [rendezvous] (finding W2, 2026-12-24): a slow or hostile peer must not queue up further publications.
+     * At most one [publishOwn] and one [publishTombstone] are on the network at the same time.
+     */
+    private val publishState = ReentrantLock()
+
+    /** Signalled when [tombstoneInFlight] is cleared. */
+    private val tombstoneIdle = publishState.newCondition()
+
+    /** Guarded by [publishState]. */
     private var lastPublishAtNanos: Long? = null
+
+    /** Guarded by [publishState]. */
     private var lastSequence: Long = -1
+
+    /** A [publishOwn] is on the network. Guarded by [publishState]. */
+    private var ownInFlight = false
+
+    /** A [publishTombstone] is on the network. Guarded by [publishState]. */
+    private var tombstoneInFlight = false
+
+    /** Counts the tombstones started; a [publishOwn] overtaken by one announces nothing. Guarded by [publishState]. */
+    private var tombstoneGeneration = 0L
+
+    /** Guarded by [publishState]. */
+    private var lastOnionAnnounceAtNanos: Long? = null
 
     /**
      * The last identity the previous [catchUp] actually asked; the next one continues after it in the order of the
@@ -159,7 +187,7 @@ class DirectoryDht internal constructor(
 
     private val consumers = ConcurrentHashMap<OutboxEntryKind, OutboxEntryConsumer>()
 
-    /** Recipients a rendezvous record was recently announced for (LRU), guarded by [publishLock]. */
+    /** Recipients a rendezvous record was recently announced for (LRU), guarded by [publishState]. */
     private val rendezvousAnnounced =
         object : LinkedHashMap<Secp256k1PublicKey, Long>(16, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Secp256k1PublicKey, Long>): Boolean =
@@ -169,7 +197,6 @@ class DirectoryDht internal constructor(
     private val discoveryLock = Any()
     private var lastDiscoveryAtNanos: Long? = null
     private var lastOnionDiscoveryAtNanos: Long? = null
-    private var lastOnionAnnounceAtNanos: Long? = null
 
     /**
      * Registers the consumer for entries of [kind] addressed to the local identity. One per kind.
@@ -196,6 +223,12 @@ class DirectoryDht internal constructor(
      *
      * At most one network publication per [DirectoryDhtLimits.minRepublishInterval] (monotonic); a call
      * inside the window changes nothing and reports `skippedByRateLimit`.
+     *
+     * A call never waits for another publication: while a [publishOwn] or [publishTombstone] of this instance
+     * is still on the network it changes nothing and returns at once with `skippedInFlight`. A
+     * [publishTombstone] started while this call is running supersedes it: no further provider record is
+     * announced (one already being sent cannot be recalled), and if the tombstone's record is stored first,
+     * this call fails with [NabuStorageException] because a newer record is already held.
      *
      * Since V0.9.14 the value also carries the selected entries of the [DhtOutbox] this instance was attached
      * with (see [DirectoryDhtValue]); after the IPNS publication a rendezvous provider record is announced for a
@@ -319,8 +352,10 @@ class DirectoryDht internal constructor(
                 now.plus(minOf(limits.maxRecordValidity, values.maxRecordValidity ?: limits.maxRecordValidity)),
             )
 
-        synchronized(publishLock) {
-            val deadlineNanos = clock() + timeout.toNanos()
+        val sequence: Long
+        val startGeneration: Long
+        val deadlineNanos: Long
+        publishState.withLock {
             val last = lastPublishAtNanos
             if (last != null && clock() - last < limits.minRepublishInterval.toNanos()) {
                 return DirectoryDhtPublishResult(
@@ -331,9 +366,24 @@ class DirectoryDht internal constructor(
                         selection.entries.size + selection.omitted,
                 )
             }
-            val sequence = maxOf(lastSequence + 1, now.toEpochMilli())
+            if (ownInFlight || tombstoneInFlight) {
+                logger.debug { "DHT publication skipped: another publication of this node is still in flight" }
+                return DirectoryDhtPublishResult(
+                    0,
+                    0,
+                    skippedByRateLimit = false,
+                    outboxEntriesOmitted = selection.entries.size + selection.omitted,
+                    skippedInFlight = true,
+                )
+            }
+            sequence = maxOf(lastSequence + 1, now.toEpochMilli())
             // advanced before the network call: a failed attempt must not be retried with the same sequence
             lastSequence = sequence
+            startGeneration = tombstoneGeneration
+            deadlineNanos = clock() + timeout.toNanos()
+            ownInFlight = true
+        }
+        try {
             val result =
                 values.publish(
                     identity.deriveLibp2pPrivKey(),
@@ -343,10 +393,16 @@ class DirectoryDht internal constructor(
                     IPNS_TTL,
                     timeout,
                 )
-            lastPublishAtNanos = clock()
-            val announced =
-                announceRendezvous(selection.entries, deadlineNanos) +
-                    announceOnionRelay(onionRelayDescriptor != null, deadlineNanos)
+            val plan =
+                publishState.withLock {
+                    lastPublishAtNanos = clock()
+                    if (tombstoneGeneration == startGeneration) {
+                        reserveAnnouncements(selection.entries, onionRelayDescriptor != null, deadlineNanos)
+                    } else {
+                        null
+                    }
+                }
+            val announced = plan?.let { performAnnouncements(it, startGeneration, deadlineNanos) } ?: 0
             return DirectoryDhtPublishResult(
                 result.acknowledged,
                 result.attempted,
@@ -355,6 +411,8 @@ class DirectoryDht internal constructor(
                 outboxEntriesOmitted = selection.omitted,
                 rendezvousAnnounced = announced,
             )
+        } finally {
+            publishState.withLock { ownInFlight = false }
         }
     }
 
@@ -365,8 +423,13 @@ class DirectoryDht internal constructor(
      * the identity-to-IP link is public in normal mode up to this moment anyway. Not rate limited (a mode switch is
      * rare and must not be skipped), but it shares the sequence counter with [publishOwn].
      *
+     * It never waits for a [publishOwn]: it supersedes an in-flight one with a higher sequence and stops that
+     * call's announcements. It waits only for another tombstone, interruptibly and within [timeout]; the time
+     * waited counts against [timeout].
+     *
      * @throws IllegalArgumentException if the record is foreign, invalid, carries addresses or is already expired.
-     * @throws NabuStorageException if the DHT layer fails.
+     * @throws NabuStorageBusyException if another tombstone did not finish within [timeout] (nothing was sent).
+     * @throws NabuStorageException if the DHT layer fails or the calling thread is interrupted.
      */
     fun publishTombstone(
         identity: DualKeyIdentity,
@@ -398,15 +461,65 @@ class DirectoryDht internal constructor(
                 Instant.ofEpochSecond(tombstone.notValidAfterEpochSecond),
                 now.plus(minOf(limits.maxRecordValidity, values.maxRecordValidity ?: limits.maxRecordValidity)),
             )
-        synchronized(publishLock) {
-            val sequence = maxOf(lastSequence + 1, now.toEpochMilli())
-            lastSequence = sequence
+        val slot = claimTombstone(now, timeout)
+        try {
             val result =
-                values.publish(identity.deriveLibp2pPrivKey(), encoded, sequence, notValidAfter, IPNS_TTL, timeout)
-            lastPublishAtNanos = clock()
+                values.publish(
+                    identity.deriveLibp2pPrivKey(),
+                    encoded,
+                    slot.sequence,
+                    notValidAfter,
+                    IPNS_TTL,
+                    slot.timeout,
+                )
+            publishState.withLock { lastPublishAtNanos = clock() }
             return DirectoryDhtPublishResult(result.acknowledged, result.attempted, skippedByRateLimit = false)
+        } finally {
+            publishState.withLock {
+                tombstoneInFlight = false
+                tombstoneIdle.signalAll()
+            }
         }
     }
+
+    private class TombstoneSlot(
+        val sequence: Long,
+        val timeout: Duration,
+    )
+
+    /**
+     * Waits until no other tombstone is on the network and claims the slot. The wait uses real time (not
+     * [clock]), is interruptible and bounded by [timeout]; what is left of it is what the publication gets.
+     */
+    private fun claimTombstone(
+        now: Instant,
+        timeout: Duration,
+    ): TombstoneSlot =
+        try {
+            publishState.lockInterruptibly()
+            try {
+                var remaining = timeout
+                if (tombstoneInFlight) {
+                    var remainingNanos = timeout.toNanos()
+                    while (tombstoneInFlight) {
+                        if (remainingNanos <= 0) throw NabuStorageBusyException()
+                        remainingNanos = tombstoneIdle.awaitNanos(remainingNanos)
+                    }
+                    if (remainingNanos <= 0) throw NabuStorageBusyException()
+                    remaining = Duration.ofNanos(remainingNanos)
+                }
+                val sequence = maxOf(lastSequence + 1, now.toEpochMilli())
+                lastSequence = sequence
+                tombstoneInFlight = true
+                tombstoneGeneration++
+                TombstoneSlot(sequence, remaining)
+            } finally {
+                publishState.unlock()
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw NabuStorageException("interrupted while waiting to publish", e)
+        }
 
     /**
      * Looks [identity] up in the DHT and takes what is valid into the gossip indexes. [peerIdHint] is the
@@ -575,32 +688,6 @@ class DirectoryDht internal constructor(
     }
 
     /**
-     * Announces this node as an onion relay under the fixed [OnionRelayRendezvous] key (at most once per
-     * `rendezvousReannounceInterval`). The key is public and the provider set is eclipse-prone: the result
-     * is a discovery HINT, never a trust anchor - every descriptor found through it is fully verified.
-     */
-    private fun announceOnionRelay(
-        hasDescriptor: Boolean,
-        deadlineNanos: Long,
-    ): Int {
-        val store = rendezvous
-        if (anonymityMode == DirectoryAnonymityMode.ON) return 0
-        if (!hasDescriptor || !limits.rendezvousEnabled || store == null) return 0
-        val now = clock()
-        val previous = lastOnionAnnounceAtNanos
-        if (previous != null && now - previous < limits.rendezvousReannounceInterval.toNanos()) return 0
-        val remaining = deadlineNanos - clock()
-        if (remaining <= 0) return 0
-        lastOnionAnnounceAtNanos = now
-        return try {
-            if (store.provide(OnionRelayRendezvous.cid(), Duration.ofNanos(remaining)) > 0) 1 else 0
-        } catch (e: RuntimeException) {
-            logger.debug { "onion relay rendezvous announcement failed: ${e.javaClass.simpleName}" }
-            0
-        }
-    }
-
-    /**
      * Finds onion relays WITHOUT gossip: looks up the providers of the fixed rendezvous key (at most
      * `maxRendezvousProviders`, so one call yields at most that many relays), resolves each provider's
      * directory value and ingests its verified descriptor into the configured index. Rate-limited by
@@ -652,31 +739,95 @@ class DirectoryDht internal constructor(
         return OnionRelayDiscoveryReport(providers.size, resolved, accepted, skipped, throttled = false)
     }
 
-    /** Announces rendezvous provider records; failures are isolated per recipient. Called under [publishLock]. */
-    private fun announceRendezvous(
+    /** What one publication is going to announce, reserved in the timers before anything is sent. */
+    private class AnnouncementPlan(
+        val recipients: List<Secp256k1PublicKey>,
+        /** The reservation stamp; a reservation that is not used is taken back only if it still carries it. */
+        val stamp: Long,
+        val onionRelay: Boolean,
+        val previousOnionStamp: Long?,
+    )
+
+    /**
+     * Picks what is due and marks it as announced BEFORE the attempt (a failing recipient must not be hammered
+     * on every publication). Must be called while holding [publishState].
+     *
+     * The onion relay announcement goes under the fixed [OnionRelayRendezvous] key (at most once per
+     * `rendezvousReannounceInterval`). That key is public and the provider set is eclipse-prone: the result
+     * is a discovery HINT, never a trust anchor - every descriptor found through it is fully verified.
+     */
+    private fun reserveAnnouncements(
         entries: List<OutboxEntry>,
+        hasDescriptor: Boolean,
+        deadlineNanos: Long,
+    ): AnnouncementPlan? {
+        // provider records carry peer ID and addresses
+        if (anonymityMode == DirectoryAnonymityMode.ON) return null
+        if (!limits.rendezvousEnabled || rendezvous == null || deadlineNanos - clock() <= 0) return null
+        val now = clock()
+        val interval = limits.rendezvousReannounceInterval.toNanos()
+        val due = ArrayList<Secp256k1PublicKey>()
+        for (recipient in entries.map { it.recipient }.distinct()) {
+            if (due.size >= limits.maxRendezvousAnnouncesPerPublish) break
+            val previous = rendezvousAnnounced[recipient]
+            if (previous != null && now - previous < interval) continue
+            rendezvousAnnounced[recipient] = now
+            due += recipient
+        }
+        val previousOnion = lastOnionAnnounceAtNanos
+        val onion = hasDescriptor && (previousOnion == null || now - previousOnion >= interval)
+        if (onion) lastOnionAnnounceAtNanos = now
+        return AnnouncementPlan(due, now, onion, previousOnion)
+    }
+
+    /**
+     * Sends the planned provider records without holding any lock; failures are isolated per recipient.
+     * Stops when the deadline has passed or a tombstone has started since the publication began, and takes
+     * back the reservations of what was not attempted.
+     */
+    private fun performAnnouncements(
+        plan: AnnouncementPlan,
+        startGeneration: Long,
         deadlineNanos: Long,
     ): Int {
-        val store = rendezvous
-        if (anonymityMode == DirectoryAnonymityMode.ON) return 0 // provider records carry peer ID and addresses
-        if (!limits.rendezvousEnabled || store == null || entries.isEmpty()) return 0
-        val now = clock()
-        val recipients = entries.map { it.recipient }.distinct()
+        val store = rendezvous ?: return 0
         var announced = 0
-        var attempts = 0
-        for (recipient in recipients) {
-            if (attempts >= limits.maxRendezvousAnnouncesPerPublish) break
-            val previous = rendezvousAnnounced[recipient]
-            if (previous != null && now - previous < limits.rendezvousReannounceInterval.toNanos()) continue
-            val remaining = deadlineNanos - clock()
-            if (remaining <= 0) break
-            attempts++
-            // recorded before the attempt: a failing recipient must not be hammered on every publication
-            rendezvousAnnounced[recipient] = now
-            try {
-                if (store.provide(MessagingRendezvous.cidFor(recipient), Duration.ofNanos(remaining)) > 0) announced++
-            } catch (e: RuntimeException) {
-                logger.debug { "rendezvous announcement failed: ${e.javaClass.simpleName}" }
+        var attempted = 0
+        var onionAttempted = false
+
+        fun remainingIfAllowed(): Long =
+            if (publishState.withLock { tombstoneGeneration != startGeneration }) 0 else deadlineNanos - clock()
+
+        try {
+            for (recipient in plan.recipients) {
+                val remaining = remainingIfAllowed()
+                if (remaining <= 0) break
+                attempted++
+                try {
+                    if (store.provide(MessagingRendezvous.cidFor(recipient), Duration.ofNanos(remaining)) > 0) {
+                        announced++
+                    }
+                } catch (e: RuntimeException) {
+                    logger.debug { "rendezvous announcement failed: ${e.javaClass.simpleName}" }
+                }
+            }
+            val remaining = if (plan.onionRelay) remainingIfAllowed() else 0
+            if (remaining > 0) {
+                onionAttempted = true
+                try {
+                    if (store.provide(OnionRelayRendezvous.cid(), Duration.ofNanos(remaining)) > 0) announced++
+                } catch (e: RuntimeException) {
+                    logger.debug { "onion relay rendezvous announcement failed: ${e.javaClass.simpleName}" }
+                }
+            }
+        } finally {
+            publishState.withLock {
+                for (recipient in plan.recipients.drop(attempted)) {
+                    rendezvousAnnounced.remove(recipient, plan.stamp)
+                }
+                if (plan.onionRelay && !onionAttempted && lastOnionAnnounceAtNanos == plan.stamp) {
+                    lastOnionAnnounceAtNanos = plan.previousOnionStamp
+                }
             }
         }
         return announced

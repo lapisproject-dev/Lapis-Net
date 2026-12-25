@@ -178,7 +178,8 @@ internal class SelfRecordRepublisher(
      * Only a publication that at least one DHT peer acknowledged counts as done: with an empty routing table the value
      * is held locally only (0 attempted, 0 acknowledged), and must be retried after [minDhtAttemptInterval].
      */
-    private fun DirectoryDhtPublishResult.reachedPeers(): Boolean = !skippedByRateLimit && acknowledged > 0
+    private fun DirectoryDhtPublishResult.reachedPeers(): Boolean =
+        !skippedByRateLimit && !skippedInFlight && acknowledged > 0
 
     companion object {
         /** One-time prekeys carried by the DHT copy of the bundle. */

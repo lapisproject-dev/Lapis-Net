@@ -516,7 +516,7 @@ internal class HeadlessSelfPublisher(
                 try {
                     val result = dht.publishOwn(identity, record, null, onionRelayDescriptor = descriptor)
                     // no acknowledging DHT peer (e.g. empty routing table) = held locally only: retry later
-                    if (!result.skippedByRateLimit && result.acknowledged > 0) {
+                    if (!result.skippedByRateLimit && !result.skippedInFlight && result.acknowledged > 0) {
                         dhtAddresses = current
                         dhtDescriptorSequence = descriptor?.sequenceNumber
                         dhtDoneAt = now

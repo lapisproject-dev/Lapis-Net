@@ -52,10 +52,14 @@ internal class FakeRendezvousStore : RendezvousStore {
     var failFind: Boolean = false
     var provideResult: Int = 3
 
+    /** Runs first in every [provide], e.g. to hold the call on a latch. */
+    var onProvide: ((Cid) -> Unit)? = null
+
     override fun provide(
         cid: Cid,
         timeout: java.time.Duration,
     ): Int {
+        onProvide?.invoke(cid)
         if (cid in failProvideFor) throw NabuStorageException("provide failed")
         provided += cid
         providers.getOrPut(cid) { HashSet() }

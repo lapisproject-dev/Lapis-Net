@@ -20,6 +20,18 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
   covered:* Sybil or eclipse by many colluding responders, or ID-grinding responders that each answer plausibly; no
   disjoint paths (S/Kademlia); the distance of a `closerPeers` entry is not checked against the responder's own
   (libp2p does not guarantee it). New: `WalkCandidates`; tests `WalkCandidatesTest`, `DhtWalkCrowdingTest`.
+* DHT publish lock (network finding W2, 2026-12-24 review). `DirectoryDht.publishOwn` and `publishTombstone` held one
+  lock over the IPNS publication (and `publishOwn` also over its provider announcements). A slow or hostile peer
+  therefore queued up all further publications and the tombstone; the waiting time did not count against their
+  timeout and could not be interrupted. Now the publication state (sequence, rate limit, announcement timers) is
+  locked only for short bookkeeping, never over network I/O. At most one `publishOwn` and one tombstone are on the
+  network at a time; a concurrent `publishOwn` returns at once with the new field `skippedInFlight`. A tombstone
+  never waits for a `publishOwn`: it overtakes it with a higher sequence and stops the announcements not yet sent
+  (the overtaken call may fail with "a newer record is already held"). A second tombstone waits interruptibly and
+  within its own timeout. No wire-format change, no new limit, no migration. *Not covered:* the content of a value
+  (outbox selection) is still taken before the slot is claimed; a single publication still depends on slow peers
+  until its timeout; a provider record already being sent cannot be recalled; Sybil and eclipse are unchanged. New:
+  `DirectoryDhtPublishResult.skippedInFlight`; tests `DirectoryDhtPublishConcurrencyTest`, `BlockingIpnsValueStore`.
 * Local API access control: every `/api` route (identity, timeline, posts, votes, trust, mail, direct messages, peers,
   connect, LTR, node status) now needs the per-start token in the header `X-Lapis-Token`; only the static UI shell is
   public. Before, only `/api/call` had a token and a local process (`curl`) could read decrypted DMs and mail and send
