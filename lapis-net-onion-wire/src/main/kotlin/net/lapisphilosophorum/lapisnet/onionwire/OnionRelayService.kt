@@ -222,6 +222,25 @@ class OnionRelayService private constructor(
         }
     }
 
+    /**
+     * Replies are produced on pool threads (sink calls) as well as on event loops. [OnionRelay.reply] wraps the message
+     * under the circuit's lock with a stateful backward cipher, but the resulting cell is written here, outside that
+     * lock: two concurrent replies on one circuit could be wrapped in one order and written in the other, and the
+     * client then fails the integrity check of the reordered cell and destroys the circuit (observed with the four
+     * replies of a four-item mailbox publication). Wrapping and writing therefore happen under one lock per circuit
+     * handle (striped, so unrelated circuits do not wait for each other).
+     */
+    private inline fun executeReply(
+        handle: Long,
+        build: () -> List<RelayAction>,
+    ) {
+        synchronized(replyLocks[(handle xor (handle ushr 32)).toInt() and (REPLY_LOCK_STRIPES - 1)]) {
+            execute(build())
+        }
+    }
+
+    private val replyLocks = Array(REPLY_LOCK_STRIPES) { Any() }
+
     private fun execute(actions: List<RelayAction>) {
         for (action in actions) {
             when (action) {
@@ -291,7 +310,7 @@ class OnionRelayService private constructor(
                     RelayMessage(RelayCommand.END, action.message.streamId, ByteArray(0))
                 else -> null
             }
-        if (reply != null) execute(relay.reply(action.circuitHandle, reply))
+        if (reply != null) executeReply(action.circuitHandle) { relay.reply(action.circuitHandle, reply) }
     }
 
     /**
@@ -376,7 +395,7 @@ class OnionRelayService private constructor(
         body: ByteArray,
     ) {
         if (closed) return
-        execute(relay.replyLookupFragment(handle, body))
+        executeReply(handle) { relay.replyLookupFragment(handle, body) }
     }
 
     private fun replyMailbox(
@@ -384,7 +403,9 @@ class OnionRelayService private constructor(
         status: Byte,
     ) {
         if (closed) return
-        execute(relay.reply(handle, RelayMessage(RelayCommand.MAILBOX_PUBLISHED, 0, StatusBody.encode(status))))
+        executeReply(handle) {
+            relay.reply(handle, RelayMessage(RelayCommand.MAILBOX_PUBLISHED, 0, StatusBody.encode(status)))
+        }
     }
 
     private fun replyPublished(
@@ -392,7 +413,9 @@ class OnionRelayService private constructor(
         status: Byte,
     ) {
         if (closed) return
-        execute(relay.reply(handle, RelayMessage(RelayCommand.DIRECTORY_PUBLISHED, 0, StatusBody.encode(status))))
+        executeReply(handle) {
+            relay.reply(handle, RelayMessage(RelayCommand.DIRECTORY_PUBLISHED, 0, StatusBody.encode(status)))
+        }
     }
 
     // ---- keys and descriptor ---------------------------------------------------------------------
@@ -465,6 +488,8 @@ class OnionRelayService private constructor(
     }
 
     companion object {
+        private const val REPLY_LOCK_STRIPES = 64
+
         /**
          * Starts relay mode: loads or creates the onion keys, registers the protocol handler on the host, starts the sweep,
          * rotation and republish jobs on [supervisor] and announces the first descriptor. Everything is undone if a step throws.

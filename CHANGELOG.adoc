@@ -93,6 +93,11 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 === Fixed
 
+* Onion relay: replies on one circuit are wrapped and written under one per-circuit lock. The four acknowledgements
+  of a four-item mailbox publication are produced concurrently on pool threads; `OnionRelay.reply` wrapped them in one
+  order but the cells could be written in another, so the client failed the integrity check of the reordered cell,
+  destroyed the circuit and published the same items through a second relay (sporadic failure of
+  `OnionMailboxPublisherTest`). No wire format change.
 * Test only, `NabuStorageLookupRelayTest`: `provide()` announces with fire-and-forget `ADD_PROVIDER` messages, so on a
   loaded runner the relay's single provider lookup could run before the DHT peer stored the record. The test now waits
   (bounded, with re-announcing) until the DHT peer holds the record and uses a 40 s fetch budget. Not reproduced locally
