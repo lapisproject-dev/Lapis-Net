@@ -13,7 +13,6 @@ import org.peergos.PeerAddresses
 import org.peergos.protocol.dht.Kademlia
 import org.peergos.protocol.dht.KademliaController
 import org.peergos.protocol.dht.pb.Dht
-import java.math.BigInteger
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
@@ -69,16 +68,8 @@ internal class DhtWalker(
         val responded: Int,
     )
 
-    private enum class State { PENDING, RESPONDED, FAILED }
-
-    private class Candidate(
-        val peer: WalkPeer,
-        val distance: BigInteger,
-        var state: State = State.PENDING,
-    )
-
     private class WalkOutcome(
-        val candidates: List<Candidate>,
+        val peers: List<WalkPeer>,
         val queried: Int,
         val responded: Int,
     )
@@ -88,7 +79,9 @@ internal class DhtWalker(
     /**
      * The up to [count] peers closest to [key] that this node could find before [deadlineNanos].
      * Peers that failed or timed out are NOT in the result, so a silent peer does not consume a slot
-     * of a later announcement; peers that were never queried (lookup ended first) are.
+     * of a later announcement. Peers that ANSWERED come first; peers that were never queried (lookup
+     * ended first) only fill up what is left, so a responder cannot push honest peers out of the
+     * result by naming many unqueried ones.
      */
     fun closestPeers(
         key: ByteArray,
@@ -97,12 +90,7 @@ internal class DhtWalker(
     ): ClosestResult {
         val outcome =
             walk(key, Dht.Message.MessageType.FIND_NODE, count, deadlineNanos, onReply = {}, satisfied = { false })
-        val peers =
-            outcome.candidates
-                .filter { it.state != State.FAILED }
-                .take(count)
-                .map { it.peer }
-        return ClosestResult(peers, outcome.queried, outcome.responded)
+        return ClosestResult(outcome.peers, outcome.queried, outcome.responded)
     }
 
     /**
@@ -254,15 +242,11 @@ internal class DhtWalker(
         satisfied: () -> Boolean,
     ): WalkOutcome {
         val alpha = limits.walkParallelism
-        val seen = HashSet<PeerId>().apply { add(host.peerId) }
-        val candidates = ArrayList<Candidate>()
-
-        fun add(peer: WalkPeer) {
-            if (seen.add(peer.peerId)) candidates += Candidate(peer, keyDistance(key, peer.peerId.bytes))
-        }
+        val candidates =
+            WalkCandidates(key, host.peerId, count, alpha, minOf(limits.maxCloserPeersPerResponse, count))
         for (local in engine.getKClosestPeers(key, maxOf(count, alpha))) {
             val id = runCatching { PeerId(local.peerId.toBytes()) }.getOrNull() ?: continue
-            add(WalkPeer(id, local.addresses))
+            candidates.addLocal(WalkPeer(id, local.addresses))
         }
 
         val request =
@@ -273,6 +257,8 @@ internal class DhtWalker(
                 .build()
         var queried = 0
         var responded = 0
+        var unroutable = 0
+        var overBudget = 0
         var round = 0
         while (round < limits.maxWalkRounds &&
             !satisfied() &&
@@ -280,48 +266,40 @@ internal class DhtWalker(
             System.nanoTime() < deadlineNanos
         ) {
             round++
-            candidates.sortBy { it.distance }
-            // Bounded candidate set: whatever is further away than 2 x count can no longer matter.
-            while (candidates.size > 2 * count) candidates.removeAt(candidates.size - 1)
-            val batch =
-                candidates
-                    .asSequence()
-                    .filter { it.state != State.FAILED }
-                    .take(count)
-                    .filter { it.state == State.PENDING }
-                    .take(alpha)
-                    .toList()
+            var batch = candidates.nextBatch()
+            // Candidates without any route fail without a query and cost no round.
+            while (batch.isNotEmpty()) {
+                val dead = batch.filter { !hasRoute(it.peer) }
+                if (dead.isEmpty()) break
+                dead.forEach { candidates.markFailed(it) }
+                unroutable += dead.size
+                batch = candidates.nextBatch()
+            }
             if (batch.isEmpty()) break
             val futures =
-                batch.map {
-                    rpc(it.peer, request, deadlineNanos).handle { reply, t ->
-                        if (t ==
-                            null
-                        ) {
-                            reply
-                        } else {
-                            null
-                        }
-                    }
-                }
+                batch.map { rpc(it.peer, request, deadlineNanos).handle { reply, t -> if (t == null) reply else null } }
             await(futures, deadlineNanos)
             queried += batch.size
             // Collected here, on the calling thread only.
             for ((candidate, future) in batch.zip(futures)) {
                 val reply = if (future.isDone) future.getNow(null) else null
                 if (reply == null) {
-                    candidate.state = State.FAILED
+                    candidates.markFailed(candidate)
                     continue
                 }
-                candidate.state = State.RESPONDED
+                candidates.markResponded(candidate)
                 responded++
                 learnAddresses(candidate.peer.peerId, verifiedAddresses(candidate.peer))
                 onReply(reply)
-                parsePeerList(reply.closerPeersList).forEach { add(it) }
+                val closer = parsePeerList(reply.closerPeersList)
+                overBudget += closer.size - candidates.addFromResponse(candidate.peer.peerId, closer)
             }
         }
-        candidates.sortBy { it.distance }
-        return WalkOutcome(candidates, queried, responded)
+        logger.debug {
+            "walk: $queried queried, $responded responded, $overBudget closer-peer entries over budget, " +
+                "$unroutable unroutable"
+        }
+        return WalkOutcome(candidates.result(), queried, responded)
     }
 
     /**
@@ -405,7 +383,7 @@ internal class DhtWalker(
     }
 
     private fun dialOrNull(peer: WalkPeer): StreamPromise<out KademliaController>? {
-        val connected = host.network.connections.any { it.secureSession().remoteId == peer.peerId }
+        val connected = isConnected(peer)
         val addresses = if (connected) peer.addresses else peer.addresses.ifEmpty { knownAddresses(peer.peerId) }
         if (!connected && addresses.isEmpty()) return null
         return try {
@@ -415,6 +393,13 @@ internal class DhtWalker(
             null
         }
     }
+
+    private fun isConnected(peer: WalkPeer): Boolean =
+        host.network.connections.any { it.secureSession().remoteId == peer.peerId }
+
+    /** Whether [dialOrNull] could dial [peer]: reads the connections and the address book, never dials. */
+    private fun hasRoute(peer: WalkPeer): Boolean =
+        isConnected(peer) || peer.addresses.isNotEmpty() || knownAddresses(peer.peerId).isNotEmpty()
 
     /** Addresses this node already has on file for [peerId] (explicit or earlier learned, both capped). */
     private fun knownAddresses(peerId: PeerId): List<Multiaddr> {

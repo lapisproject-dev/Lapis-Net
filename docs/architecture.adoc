@@ -456,7 +456,13 @@ the keyspace Nabu's responder hashes - not `cid.toBytes()`, which would place a 
 the same content at different keys. The walk is the standard iterative Kademlia lookup: seed from the
 local routing table, query the closest `walkParallelism` unqueried candidates per round, merge what
 they return, stop when every candidate in the closest `provideFanout` has been queried, the round cap
-is hit, the deadline passes or `stop()` is called. The candidate set is bounded to twice the window.
+is hit, the deadline passes or `stop()` is called. The candidate set is bounded to twice the window, and a
+single responder cannot crowd out the others (`WalkCandidates`): failed candidates are removed at once and
+free their slot; of one response only the closest `min(maxCloserPeersPerResponse, window)` entries are
+admitted (self, the responder and already seen IDs do not use up that quota); the trim evicts fairly per
+introducer instead of by distance alone; a round queries at most one candidate per introducer while others
+are still pending; candidates without any known address are skipped without spending a round; and the
+result prefers peers that answered, never-queried ones only fill up what is left.
 
 `provide(cid, timeout)` and `findProviders(cid, timeout)` measure `timeout` from their first line. Every
 continuation that writes to a stream runs on a daemon pool via `thenComposeAsync`, never on the Netty

@@ -6,6 +6,20 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 === Security
 
+* DHT walk: one responder could empty a lookup or burn its round budget (finding W1, 2026-12-24). The candidate list
+  was sorted by distance and cut at twice the window BEFORE failed candidates were removed, and evicted peers stayed
+  in the seen set. A responder naming 20 near-key fake peers therefore pushed every honest, farther candidate (for
+  example the holder another responder had just named) out of the window, the fakes then failed or stalled, and
+  `resolveIpnsValue` returned nothing, `publishIpnsValue` acknowledged nothing and `provide` announced to fakes. Now:
+  failed candidates leave the list at once and free their slot; of one response only the closest
+  `min(maxCloserPeersPerResponse, window)` entries are admitted (self, the responder and seen IDs use no quota); the
+  trim evicts the farthest pending candidate of the introducer holding the most pending ones, not the farthest
+  overall; a round queries at most one candidate per introducer while others are pending (also from outside the
+  window); candidates without any known address are skipped without costing a round; `closestPeers` returns peers that
+  answered first and never-queried ones only to fill up. No wire-format change, no new limit, no migration. *Not
+  covered:* Sybil or eclipse by many colluding responders, or ID-grinding responders that each answer plausibly; no
+  disjoint paths (S/Kademlia); the distance of a `closerPeers` entry is not checked against the responder's own
+  (libp2p does not guarantee it). New: `WalkCandidates`; tests `WalkCandidatesTest`, `DhtWalkCrowdingTest`.
 * Local API access control: every `/api` route (identity, timeline, posts, votes, trust, mail, direct messages, peers,
   connect, LTR, node status) now needs the per-start token in the header `X-Lapis-Token`; only the static UI shell is
   public. Before, only `/api/call` had a token and a local process (`curl`) could read decrypted DMs and mail and send
