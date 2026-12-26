@@ -96,8 +96,10 @@ class DmHistoryRetentionApiTest :
         test("the DM page shows fixed texts with the right roles and writes them as text only") {
             val html = resource("dm.html")
             html shouldContain """<div id="dm-history-alert" role="alert" hidden>"""
-            html shouldContain """<div id="dm-history-notice" role="status" hidden>"""
-            html shouldContain """<p id="dm-history-retention" class="node-status-note" role="status"></p>"""
+            html shouldContain
+                """<div id="dm-history-notice" role="region" aria-label="Message history notice" hidden>"""
+            html shouldContain """<p id="dm-history-notice-error" role="alert"></p>"""
+            html shouldContain """<p id="dm-history-retention" class="node-status-note"></p>"""
             html shouldContain
                 """<button type="button" class="btn-secondary" id="dm-history-acknowledge">Acknowledged</button>"""
             val js = resource("dm.js")
