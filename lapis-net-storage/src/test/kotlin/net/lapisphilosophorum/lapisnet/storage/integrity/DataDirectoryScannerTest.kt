@@ -35,6 +35,13 @@ class DataDirectoryScannerTest :
                 )
         }
 
+        test("the key file of the DM history is watched, its temporary and set-aside copies are not") {
+            val directory = newDirectory()
+            listOf("dm-history/keys.bin", "dm-history/keys.bin.tmp", "dm-history/keys.bin.unreadable", "keys.bin")
+                .forEach { write(directory, it, "x") }
+            scanner(directory).scan().files.map { it.category } shouldBe listOf(IntegrityCategory.DM_HISTORY_KEYS)
+        }
+
         test("a file over the per-file limit or the budget is only known to exist, in name order") {
             val directory = newDirectory()
             write(directory, "mail-inbox/a.lmi", "1234")

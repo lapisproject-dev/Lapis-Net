@@ -17,6 +17,11 @@ private val logger = KotlinLogging.logger {}
 
 /** At most this many servers are asked for a candidate; more would only lengthen the wait. */
 private const val MAX_SERVERS_ASKED = 8
+private const val BLOCK_HEADER_BYTES = 80
+private const val HEADER_TIME_OFFSET = 68
+
+/** The time of the Bitcoin genesis block; no header can be older. */
+private const val GENESIS_EPOCH_SECOND = 1_231_006_505L
 
 /**
  * Finds the CANDIDATE anchor of this node's own identity: the first outgoing Bitcoin transaction and a tip height.
@@ -149,6 +154,28 @@ class ElectrumTimeAnchorSource(
             }
         }
         return lowest ?: throw ElectrumRpcException("Electrum chain-tip lookup failed")
+    }
+
+    /**
+     * The timestamp in the header at [currentChainTipHeight], from the first server that delivers a plausible one.
+     *
+     * @throws ElectrumRpcException (fixed text) if no server did
+     */
+    override fun currentChainTipEpochSecond(): Long {
+        val tip = currentChainTipHeight()
+        for (rpc in rpcs.take(MAX_SERVERS_ASKED)) {
+            try {
+                val header = rpc.blockHeaders(tip, 1).singleOrNull()
+                if (header == null || header.size != BLOCK_HEADER_BYTES) continue
+                var time = 0L
+                // little-endian u32
+                for (i in 3 downTo 0) time = (time shl 8) or (header[HEADER_TIME_OFFSET + i].toLong() and 0xFF)
+                if (time >= GENESIS_EPOCH_SECOND) return time
+            } catch (e: ElectrumRpcException) {
+                logger.warn(e) { "Electrum header lookup failed on one server while reading the chain time" }
+            }
+        }
+        throw ElectrumRpcException("Electrum chain time lookup failed")
     }
 
     /**

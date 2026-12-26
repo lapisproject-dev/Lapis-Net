@@ -4,6 +4,7 @@ import net.lapisphilosophorum.lapisnet.chain.ElectrumServerConfig
 import net.lapisphilosophorum.lapisnet.chain.ElectrumTransportPolicy
 import net.lapisphilosophorum.lapisnet.chain.SocksProxyConfig
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptancePolicy
+import net.lapisphilosophorum.lapisnet.dm.DmHistoryRetention
 import net.lapisphilosophorum.lapisnet.mail.MailAcceptanceGate
 import net.lapisphilosophorum.lapisnet.mail.MailAcceptancePolicy
 import net.lapisphilosophorum.lapisnet.networking.config.InvalidWiringOptionException
@@ -83,12 +84,18 @@ data class ElectrumSettings(
     val allowClearnetInAnonymity: Boolean = false,
 )
 
+/** How long the direct message history is kept; 90 days by default. */
+data class DmHistorySettings(
+    val retention: DmHistoryRetention = DmHistoryRetention.DEFAULT,
+)
+
 /** The complete operator configuration of one browser process: shared wiring options plus acceptance gates. */
 data class BrowserConfig(
     val wiring: NodeWiringOptions = NodeWiringOptions(),
     val acceptance: DmAcceptanceSettings = DmAcceptanceSettings(),
     val mailAcceptance: MailAcceptanceSettings = MailAcceptanceSettings(),
     val electrum: ElectrumSettings = ElectrumSettings(),
+    val dmHistory: DmHistorySettings = DmHistorySettings(),
 ) {
     companion object {
         val DEFAULT = BrowserConfig()
@@ -110,6 +117,8 @@ data class BrowserConfig(
         private const val KEY_ELECTRUM_CLEARNET = "electrum-allow-clearnet-in-anonymity"
         private val ELECTRUM_KEYS = setOf(KEY_ELECTRUM_SERVERS, KEY_ELECTRUM_SOCKS, KEY_ELECTRUM_CLEARNET)
         private const val MAX_ELECTRUM_SERVERS = 8
+        private const val KEY_DM_HISTORY_RETENTION = "dm-history-retention-days"
+        private val HISTORY_KEYS = setOf(KEY_DM_HISTORY_RETENTION)
 
         private val ACCEPTANCE_KEYS =
             setOf(
@@ -142,6 +151,7 @@ data class BrowserConfig(
                 "electrumServers" to KEY_ELECTRUM_SERVERS,
                 "electrumSocksProxy" to KEY_ELECTRUM_SOCKS,
                 "electrumAllowClearnetInAnonymity" to KEY_ELECTRUM_CLEARNET,
+                "dmHistory.retentionDays" to KEY_DM_HISTORY_RETENTION,
             )
 
         /** The Lapis Net home directory: `$LAPISNET_HOME`, else `~/.lapisnet`. */
@@ -174,19 +184,33 @@ data class BrowserConfig(
                 resolveDmAcceptance(merged),
                 resolveMailAcceptance(merged),
                 resolveElectrum(merged),
+                resolveDmHistory(merged),
             )
         }
 
         private fun validateLayer(layer: Map<String, String>) {
             NodeWiringOptions.validateValues(layer.filterKeys { it in NodeWiringOptions.KNOWN_KEYS })
             for (key in layer.keys) {
-                if (key !in NodeWiringOptions.KNOWN_KEYS && key !in ACCEPTANCE_KEYS && key !in ELECTRUM_KEYS) {
+                if (key !in NodeWiringOptions.KNOWN_KEYS &&
+                    key !in ACCEPTANCE_KEYS &&
+                    key !in ELECTRUM_KEYS &&
+                    key !in HISTORY_KEYS
+                ) {
                     throw InvalidWiringOptionException("unknown option --$key")
                 }
             }
             resolveDmAcceptance(layer)
             resolveMailAcceptance(layer)
             resolveElectrum(layer)
+            resolveDmHistory(layer)
+        }
+
+        private fun resolveDmHistory(raw: Map<String, String>): DmHistorySettings {
+            val value = raw[KEY_DM_HISTORY_RETENTION] ?: return DmHistorySettings()
+            val retention =
+                DmHistoryRetention.parse(value)
+                    ?: throw InvalidWiringOptionException("--$KEY_DM_HISTORY_RETENTION must be 30..3650 or never")
+            return DmHistorySettings(retention)
         }
 
         private fun resolveElectrum(raw: Map<String, String>): ElectrumSettings {
@@ -291,7 +315,7 @@ data class BrowserConfig(
 
         private fun readEnv(env: Map<String, String>): Map<String, String> {
             val result = LinkedHashMap(NodeWiringOptions.fromEnvironment(env))
-            for (key in ACCEPTANCE_KEYS + ELECTRUM_KEYS) {
+            for (key in ACCEPTANCE_KEYS + ELECTRUM_KEYS + HISTORY_KEYS) {
                 env[NodeWiringOptions.envNameOf(key)]?.let { result[key] = it }
             }
             return result
@@ -332,6 +356,7 @@ data class BrowserConfig(
             |  --dm-veritas-gate=true|false      [false]   file key dmAcceptance.veritasGate
             |  --dm-karma-min-score=<number>     [off]     file key dmAcceptance.karmaMinScore (finite, >= 0)
             |  --dm-min-deposit-msat=<integer>   [1000000] file key dmAcceptance.minDepositMsat (>= 1)
+            |  --dm-history-retention-days=<30..3650|never> [90] file key dmHistory.retentionDays
             |  --mail-veritas-gate=true|false    [false]   file key mailAcceptance.veritasGate
             |  --mail-karma-min-score=<number>   [off]     file key mailAcceptance.karmaMinScore (finite, >= 0)
             |  --mail-min-deposit-msat=<integer> [1000000] file key mailAcceptance.minDepositMsat (>= 1; no effect yet)

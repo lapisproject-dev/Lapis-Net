@@ -6,6 +6,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.serialization.json.Json
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
+import net.lapisphilosophorum.lapisnet.storage.integrity.FileMatch
 import net.lapisphilosophorum.lapisnet.storage.integrity.IntegrityCategory
 import net.lapisphilosophorum.lapisnet.storage.integrity.IntegrityLocations
 import net.lapisphilosophorum.lapisnet.storage.integrity.IntegrityState
@@ -126,6 +127,9 @@ class BrowserServerRollbackDetectionTest :
             fun location(category: IntegrityCategory) = IntegrityLocations.DEFAULT.first { it.category == category }
             location(IntegrityCategory.CONTACTS).subdirectory shouldBe DM_ACCEPTED_CONTACTS_DIRECTORY
             location(IntegrityCategory.DM_HISTORY).subdirectory shouldBe DM_HISTORY_DIRECTORY
+            location(IntegrityCategory.DM_HISTORY_KEYS).subdirectory shouldBe DM_HISTORY_DIRECTORY
+            location(IntegrityCategory.DM_HISTORY_KEYS).match shouldBe FileMatch.Exact("keys.bin")
+            IntegrityCategory.DM_HISTORY_KEYS.id shouldBe "dm-history-keys"
             location(IntegrityCategory.MAIL_INBOX).subdirectory shouldBe MAIL_INBOX_DIRECTORY
             location(IntegrityCategory.MAIL_SENT).subdirectory shouldBe MAIL_SENT_DIRECTORY
         }

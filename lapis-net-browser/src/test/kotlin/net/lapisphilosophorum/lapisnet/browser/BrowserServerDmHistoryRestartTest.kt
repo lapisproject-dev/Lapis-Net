@@ -9,6 +9,7 @@ import net.lapisphilosophorum.lapisnet.dm.DmAttachmentCipher
 import net.lapisphilosophorum.lapisnet.dm.DmAttachmentRef
 import net.lapisphilosophorum.lapisnet.dm.DmContent
 import net.lapisphilosophorum.lapisnet.dm.DmDeliveryState
+import net.lapisphilosophorum.lapisnet.dm.DmHistoryRetention
 import net.lapisphilosophorum.lapisnet.dm.DmInboundMessage
 import net.lapisphilosophorum.lapisnet.dm.DmRoute
 import net.lapisphilosophorum.lapisnet.dm.EncryptedDmAttachmentBlobCodec
@@ -35,6 +36,20 @@ private fun get(
     val (status, body) = rawHttp(server.boundPort, "GET", path, mapOf("Host" to "127.0.0.1:${server.boundPort}"))
     status shouldBe 200
     return body
+}
+
+/** Retries [assertion] until the first retention run of a fresh start has happened. */
+private fun eventually(assertion: () -> Unit) {
+    val deadline = System.nanoTime() + 30_000_000_000L
+    while (true) {
+        try {
+            assertion()
+            return
+        } catch (e: AssertionError) {
+            if (System.nanoTime() > deadline) throw e
+            Thread.sleep(50)
+        }
+    }
 }
 
 /** The DM history of a [BrowserServer] across restarts on the same data directory. */
@@ -148,6 +163,62 @@ class BrowserServerDmHistoryRestartTest :
             }
         }
 
+        test("the configured retention reaches the history; a shorter one is deferred and a clock jump pauses") {
+            val identity = DualKeyIdentity.generate()
+            val dataDirectory = Files.createTempDirectory("dm-history-retention")
+            val peer = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+            val now = Instant.now().epochSecond
+
+            fun status(server: BrowserServer): DmHistoryRetentionResponse {
+                val own = "127.0.0.1:${server.boundPort}"
+                val (code, body) =
+                    rawHttp(
+                        server.boundPort,
+                        "GET",
+                        "/api/dm/history-retention",
+                        mapOf("Host" to own, "Origin" to "http://$own"),
+                    )
+                code shouldBe 200
+                return json.decodeFromString(body)
+            }
+
+            val first = startWiredTestServer(identity, dataDirectory = dataDirectory, dmHistoryWallClock = { now })
+            try {
+                first.dmStoreForTesting.recordOutbound(peer, DmContent("kept"), DmDeliveryState.SENT)
+                status(first).retentionDays shouldBe 90
+            } finally {
+                first.stop()
+            }
+            val shorter = BrowserConfig(dmHistory = DmHistorySettings(DmHistoryRetention.Days(30)))
+            val second =
+                startWiredTestServer(
+                    identity,
+                    config = shorter,
+                    dataDirectory = dataDirectory,
+                    dmHistoryWallClock = { now + 60 },
+                )
+            try {
+                eventually { status(second).state shouldBe "deferred-change" }
+                status(second).retentionDays shouldBe 30
+            } finally {
+                second.stop()
+            }
+            val third =
+                startWiredTestServer(
+                    identity,
+                    config = shorter,
+                    dataDirectory = dataDirectory,
+                    dmHistoryWallClock = { now + 400 * 86_400L },
+                )
+            try {
+                eventually { status(third).state shouldBe "paused-clock" }
+                status(third).pauseReason shouldBe "clock-ahead"
+                third.dmStoreForTesting.historyFor(peer).map { it.content.body } shouldBe listOf("kept")
+            } finally {
+                third.stop()
+            }
+        }
+
         test("another identity on the same data directory starts empty and leaves the history untouched") {
             val identity = DualKeyIdentity.generate()
             val dataDirectory = Files.createTempDirectory("dm-history-foreign")
@@ -160,7 +231,8 @@ class BrowserServerDmHistoryRestartTest :
             }
             val history = dataDirectory.resolve(DM_HISTORY_DIRECTORY)
             val before = contentsOf(history)
-            before.size shouldBe 2
+            // owner marker, key file and one conversation
+            before.size shouldBe 3
 
             // fresh directory state for everything else would be another node; only the DM history is shared here
             val other = Files.createTempDirectory("dm-history-foreign-other")

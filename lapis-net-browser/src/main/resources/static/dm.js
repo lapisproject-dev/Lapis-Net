@@ -45,6 +45,18 @@ const DM_ATTACHMENT_DOWNLOAD_REFUSED =
   "The download was refused: this node could not verify where the request came from. Please use a current browser.";
 const DM_ATTACHMENT_DOWNLOAD_PENDING = "fetching through circuits…";
 const DM_ERROR_FALLBACK = "The message could not be sent.";
+
+// Expiry of the stored history. Fixed texts; only numbers and dates from the server are inserted.
+const DM_HISTORY_KEY_TEXTS = {
+  "keys-unreadable":
+    "Not saved: the stored message history of this node cannot be read. Nothing is deleted, but new messages are lost when the node stops.",
+  "keys-missing":
+    "Not saved: the key file of the message history is missing. Nothing is deleted, but new messages are lost when the node stops. Restore keys.bin from a backup, or delete the dm-history directory while the node is stopped.",
+  "keys-newer-format":
+    "Not saved: the message history was written by a newer version of Lapis Net. Nothing is deleted, but new messages are lost when the node stops.",
+};
+const DM_HISTORY_UNAVAILABLE = "The retention status of the message history is not available.";
+const DM_HISTORY_ACKNOWLEDGE_FAILED = "Acknowledging failed; try again.";
 const DM_DELIVERY_TEXTS = {
   direct: { SENT: "SENT", QUEUED_FOR_PICKUP: "QUEUED_FOR_PICKUP" },
   circuit: {
@@ -92,6 +104,108 @@ const DM_FORWARD_NOTE_CIRCUIT =
   "Attachments that are not on this node are fetched from the original sender through circuits first. The original sender can notice the fetch.";
 const DM_FORWARD_CLIENT_TIMEOUT_MS = 300000;
 const DM_FORWARD_MARKER = "---------- Forwarded message ----------";
+
+/** "7 January 2027" for "2027-01-07"; "" for anything else. */
+function dmHistoryDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  return new Date(value + "T00:00:00Z").toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+/** "December 2026" for "2026-12"; "" for anything else. */
+function dmHistoryMonth(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}$/.test(value)) return "";
+  return new Date(value + "-01T00:00:00Z").toLocaleDateString("en-GB", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function dmHistoryDays(value) {
+  return Number.isInteger(value) ? value + " days" : "";
+}
+
+function dmHistoryPausedText(retention) {
+  const ahead = Number.isInteger(retention.clockAheadDays) ? retention.clockAheadDays : 0;
+  if (retention.pauseReason === "clock-implausible") {
+    return "Paused: the system clock shows a date before this version of Lapis Net existed. Nothing is deleted until the clock is correct.";
+  }
+  if (retention.pauseReason === "anchor-mismatch") {
+    return "Paused: the system clock differs from the Bitcoin chain time by " + ahead +
+      " days. Nothing is deleted while they disagree. Correct the clock if it is wrong.";
+  }
+  return "Paused: the clock is " + ahead +
+    " days ahead of the last time this node ran. Nothing is deleted until the node has run for 72 hours. Correct the clock if it is wrong.";
+}
+
+function dmHistoryStatusText(retention) {
+  if (retention.state === "paused-clock") return dmHistoryPausedText(retention);
+  const next = retention.nextDeletionMonth
+    ? " Next: messages stored in " + dmHistoryMonth(retention.nextDeletionMonth) + " are deleted on " +
+      dmHistoryDate(retention.nextDeletionDate) + " (or at the next start after that day)."
+    : "";
+  if (retention.state === "never") return "Messages on this node are kept until you delete them.";
+  if (retention.state === "deferred-change") {
+    const value = Number.isInteger(retention.retentionDays) ? dmHistoryDays(retention.retentionDays) : "";
+    return "The shorter retention time of " + value + " applies from " +
+      dmHistoryDate(retention.deferredUntilDate) + ". Until then the previous one applies." + next;
+  }
+  return "Messages on this node are deleted " + dmHistoryDays(retention.retentionDays) +
+    " after the end of the month they were stored in." + next;
+}
+
+function dmHistoryNoticeText(retention) {
+  const month = dmHistoryMonth(retention.migrationMonth);
+  const stored = "Your existing message history now counts as stored in " + month + ".";
+  if (!Number.isInteger(retention.retentionDays)) return stored + " It is kept until you delete it.";
+  return stored + " Messages are now deleted " + dmHistoryDays(retention.retentionDays) +
+    " after the end of their month. To keep them, set the retention to never and restart the node. " +
+    "Deletion does not reach backups, attachments or the other side.";
+}
+
+function renderDmHistoryRetention(retention) {
+  const alertEl = document.getElementById("dm-history-alert");
+  const noticeEl = document.getElementById("dm-history-notice");
+  const statusEl = document.getElementById("dm-history-retention");
+  const unusable = Object.prototype.hasOwnProperty.call(DM_HISTORY_KEY_TEXTS, retention.state);
+  setText(document.getElementById("dm-history-alert-text"), unusable ? DM_HISTORY_KEY_TEXTS[retention.state] : "");
+  alertEl.hidden = !unusable;
+  setText(statusEl, unusable ? "" : dmHistoryStatusText(retention));
+  const notice = !unusable && retention.showNotice === true;
+  setText(document.getElementById("dm-history-notice-text"), notice ? dmHistoryNoticeText(retention) : "");
+  noticeEl.hidden = !notice;
+}
+
+function loadDmHistoryRetention() {
+  LapisAuth.apiFetch("/api/dm/history-retention")
+    .then((response) => {
+      if (!response.ok) throw new Error("status");
+      return response.json();
+    })
+    .then(renderDmHistoryRetention)
+    .catch(() => setText(document.getElementById("dm-history-retention"), DM_HISTORY_UNAVAILABLE));
+}
+
+document.getElementById("dm-history-acknowledge").addEventListener("click", () => {
+  LapisAuth.apiFetch("/api/dm/history-retention/acknowledge", { method: "POST" })
+    .then((response) => {
+      if (!response.ok) throw new Error("acknowledge");
+      return response.json();
+    })
+    .then((retention) => {
+      renderDmHistoryRetention(retention);
+      // the focused button is gone now
+      const statusEl = document.getElementById("dm-history-retention");
+      statusEl.tabIndex = -1;
+      statusEl.focus();
+    })
+    .catch(() => setText(document.getElementById("dm-history-notice-text"), DM_HISTORY_ACKNOWLEDGE_FAILED));
+});
 
 function dmForwardErrorText(error) {
   const code = error && error.message;
@@ -835,3 +949,5 @@ function applyAnonymityMode() {
 
 loadIdentity();
 applyAnonymityMode().then(() => loadConversationList());
+
+loadDmHistoryRetention();

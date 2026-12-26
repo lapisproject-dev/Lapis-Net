@@ -54,7 +54,13 @@ interface DmHistorySink {
 
     /** [peer] was evicted: there is no history of it any more. */
     fun markRemoved(peer: Secp256k1PublicKey)
+
+    /** The month index an entry recorded now is stored under; must not block. */
+    fun storageMonth(): Int = UNTRACKED_MONTH
 }
+
+/** The month of an entry whose storage month is not known (no sink, or restored without months). */
+internal const val UNTRACKED_MONTH: Int = Int.MIN_VALUE
 
 /**
  * Bounded, per-peer conversation history. Bounded on THREE axes: entries per peer
@@ -82,6 +88,9 @@ class DmStore(
     private class PeerHistory {
         val entries = ArrayDeque<DmHistoryEntry>()
         private val sizes = ArrayDeque<Long>()
+
+        /** The storage month of every entry, never decreasing. */
+        val months = ArrayDeque<Int>()
         var bytes = 0L
             private set
         private var outbound = 0
@@ -91,19 +100,40 @@ class DmStore(
 
         fun add(
             entry: DmHistoryEntry,
+            month: Int,
             maxEntries: Int,
             maxBytes: Long,
         ) {
             val size = DmHistoryFileCodec.entrySize(entry.content).toLong()
             entries.addLast(entry)
             sizes.addLast(size)
+            months.addLast(maxOf(month, months.lastOrNull() ?: UNTRACKED_MONTH))
             bytes += size
             if (entry is DmHistoryEntry.Outbound) outbound++
             // the newest entry is always kept
             while (entries.size > 1 && (entries.size > maxEntries || bytes > maxBytes)) {
                 if (entries.removeFirst() is DmHistoryEntry.Outbound) outbound--
                 bytes -= sizes.removeFirst()
+                months.removeFirst()
             }
+        }
+
+        /** Drops the entries of the tracked months up to [month]; returns how many. */
+        fun expireThrough(month: Int): Int {
+            var removed = 0
+            var index = 0
+            while (index < entries.size) {
+                val stored = months[index]
+                if (stored != UNTRACKED_MONTH && stored <= month) {
+                    if (entries.removeAt(index) is DmHistoryEntry.Outbound) outbound--
+                    bytes -= sizes.removeAt(index)
+                    months.removeAt(index)
+                    removed++
+                } else {
+                    index++
+                }
+            }
+            return removed
         }
     }
 
@@ -146,16 +176,61 @@ class DmStore(
      * the LRU order matches activity.
      */
     @Synchronized
-    fun restore(histories: List<List<DmHistoryEntry>>) {
+    fun restore(histories: List<List<DmHistoryEntry>>) =
+        restoreSegmented(histories.map { entries -> entries.map { UNTRACKED_MONTH to it } })
+
+    /** [restore] with the storage month of every entry. */
+    @Synchronized
+    internal fun restoreSegmented(histories: List<List<Pair<Int, DmHistoryEntry>>>) {
         check(untouched.isEmpty()) { "restore() must run on an empty store" }
         histories
             .filter { it.isNotEmpty() }
-            .sortedBy { it.last().epochSecond }
+            .sortedBy { it.last().second.epochSecond }
             .forEach { entries ->
-                val history = historyOf(entries.first().peer)
-                entries.forEach { history.add(it, maxHistoryPerPeer, maxHistoryBytesPerPeer) }
+                val history = historyOf(entries.first().second.peer)
+                entries.forEach { (month, entry) ->
+                    history.add(entry, month, maxHistoryPerPeer, maxHistoryBytesPerPeer)
+                }
                 evicted = null
             }
+    }
+
+    /** [snapshotWithoutTouch] with the storage month of every entry. */
+    @Synchronized
+    internal fun snapshotByMonthWithoutTouch(peer: Secp256k1PublicKey): List<Pair<Int, DmHistoryEntry>>? =
+        untouched[peer]?.let { history -> history.months.zip(history.entries) }
+
+    /** Every storage month an entry is held for. */
+    @Synchronized
+    internal fun trackedMonths(): Set<Int> =
+        untouched.values.flatMapTo(HashSet()) { it.months }.apply { remove(UNTRACKED_MONTH) }
+
+    internal class ExpiryCount(
+        val entries: Int,
+        val peers: Int,
+    )
+
+    /** Removes everything stored in [month] or before; a conversation left empty is forgotten. */
+    @Synchronized
+    internal fun expireThrough(month: Int): ExpiryCount {
+        var entries = 0
+        var peers = 0
+        val iterator = untouched.entries.iterator()
+        while (iterator.hasNext()) {
+            val (peer, history) = iterator.next()
+            val removed = history.expireThrough(month)
+            if (removed == 0) continue
+            entries += removed
+            peers++
+            if (history.entries.isEmpty()) {
+                iterator.remove()
+                historyByPeer.remove(peer)
+                sink?.markRemoved(peer)
+            } else {
+                sink?.markDirty(peer)
+            }
+        }
+        return ExpiryCount(entries, peers)
     }
 
     @Synchronized
@@ -180,7 +255,8 @@ class DmStore(
         val history = historyOf(entry.peer)
         evicted?.let { sink?.markRemoved(it) }
         evicted = null
-        history.add(entry, maxHistoryPerPeer, maxHistoryBytesPerPeer)
+        val month = sink?.storageMonth() ?: UNTRACKED_MONTH
+        history.add(entry, month, maxHistoryPerPeer, maxHistoryBytesPerPeer)
         sink?.markDirty(entry.peer)
     }
 

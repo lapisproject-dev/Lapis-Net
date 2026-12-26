@@ -448,4 +448,44 @@ class ElectrumTimeAnchorSourceTest :
                 shouldThrow<ElectrumRpcException> { ElectrumTimeAnchorSource(listOf(broken)).anchorTipHeight(0) }
             failure.message shouldBe "Electrum chain-tip lookup failed"
         }
+
+        test("the chain time is the little-endian timestamp at offset 68 of the tip header") {
+            fun header(
+                time: Long,
+                size: Int = 80,
+            ) = ByteArray(size).also { bytes ->
+                if (size >= 72) for (i in 0 until 4) bytes[68 + i] = (time shr (8 * i)).toByte()
+            }
+
+            fun serving(headers: List<ByteArray>) =
+                object : FailingTipRpc() {
+                    override fun tipHeight() = 900_000
+
+                    override fun blockHeaders(
+                        startHeight: Int,
+                        count: Int,
+                    ): List<ByteArray> {
+                        startHeight shouldBe 900_000
+                        count shouldBe 1
+                        return headers
+                    }
+                }
+
+            anchorSource(serving(listOf(header(1_800_000_000)))).currentChainTipEpochSecond() shouldBe 1_800_000_000L
+            // above Int.MAX_VALUE: unsigned
+            anchorSource(serving(listOf(header(4_000_000_000)))).currentChainTipEpochSecond() shouldBe 4_000_000_000L
+            // a broken server is skipped
+            ElectrumTimeAnchorSource(listOf(serving(emptyList()), serving(listOf(header(1_800_000_001)))))
+                .currentChainTipEpochSecond() shouldBe 1_800_000_001L
+            for (bad in listOf(
+                emptyList(),
+                listOf(header(1, 79)),
+                listOf(header(1_800_000_000, 81)),
+                listOf(header(5)),
+            )) {
+                val failure =
+                    shouldThrow<ElectrumRpcException> { anchorSource(serving(bad)).currentChainTipEpochSecond() }
+                failure.message shouldBe "Electrum chain time lookup failed"
+            }
+        }
     })

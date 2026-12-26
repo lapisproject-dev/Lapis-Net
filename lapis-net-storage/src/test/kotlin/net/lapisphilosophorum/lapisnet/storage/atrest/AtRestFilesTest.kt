@@ -14,6 +14,21 @@ private val posix = "posix" in FileSystems.getDefault().supportedFileAttributeVi
 
 class AtRestFilesTest :
     FunSpec({
+        test("a refusal before the rename keeps the old file and removes the temporary one") {
+            val dir = Files.createTempDirectory("atrest")
+            val file = dir.resolve("a.bin")
+            val tmp = dir.resolve("a.bin.tmp")
+            AtRestFiles.writeAtomically(file, byteArrayOf(1), "test")
+            shouldThrow<IllegalStateException> {
+                AtRestFiles.writeAtomically(file, byteArrayOf(2), "test", tmp) { written ->
+                    Files.readAllBytes(written).toList() shouldBe listOf<Byte>(2)
+                    error("no")
+                }
+            }
+            Files.readAllBytes(file).toList() shouldBe listOf<Byte>(1)
+            Files.exists(tmp) shouldBe false
+        }
+
         test("atomic write replaces the file, owner-only, without temporary leftovers") {
             val dir = Files.createTempDirectory("atrest").resolve("store")
             AtRestFiles.ensureOwnerOnlyDirectory(dir, "test")

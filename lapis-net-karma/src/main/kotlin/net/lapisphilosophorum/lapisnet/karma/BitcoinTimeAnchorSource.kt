@@ -24,6 +24,12 @@ interface BitcoinTimeAnchorSource {
     fun currentChainTipHeight(): Int
 
     /**
+     * The timestamp of the block at the chain tip, in epoch seconds. Unverified server data: only fit for a plausibility
+     * check of the local clock. Throws like [currentChainTipHeight]; by default it is not supported.
+     */
+    fun currentChainTipEpochSecond(): Long = throw UnsupportedOperationException("chain time is not available")
+
+    /**
      * The tip height this node writes into its own vote for a voter whose first outgoing transaction is at
      * [genesisHeight]. Default: [currentChainTipHeight]. [ElectrumTimeAnchorSource] lowers it to the height whose own
      * block already has the confirmations a verifier needs (see there), never below [genesisHeight].

@@ -4,6 +4,7 @@ package net.lapisphilosophorum.lapisnet.storage.integrity
 enum class TrackKind { SINGLE, MULTI_MUTABLE, WRITE_ONCE }
 
 private const val RING_SINGLE = 16
+private const val RING_KEYS = 32
 private const val RING_MULTI = 4
 private const val RING_WRITE_ONCE = 1
 private const val MAX_PEERS = 4096
@@ -44,6 +45,9 @@ enum class IntegrityCategory(
     GUARDS(15, "guards", TrackKind.SINGLE, true, RING_SINGLE, 1),
     ONION_KEYS(16, "onion-keys", TrackKind.SINGLE, true, RING_SINGLE, 1),
     DIRECTORY_MODE(17, "directory-mode", TrackKind.SINGLE, false, RING_SINGLE, 1),
+
+    /** The month keys of the DM history; a longer ring, so that an old copy is recognised for some months. */
+    DM_HISTORY_KEYS(18, "dm-history-keys", TrackKind.SINGLE, true, RING_KEYS, 1),
     ;
 
     internal val maskBit: Int get() = 1 shl (code - 1)
@@ -82,6 +86,7 @@ object IntegrityLocations {
         listOf(
             exact(IntegrityCategory.CONTACTS, "dm-accepted-contacts", "contacts.bin"),
             suffix(IntegrityCategory.DM_HISTORY, "dm-history", ".dmh"),
+            exact(IntegrityCategory.DM_HISTORY_KEYS, "dm-history", "keys.bin"),
             suffix(IntegrityCategory.DM_SESSIONS, "dm-sessions", ".lndm"),
             suffix(IntegrityCategory.DM_HANDSHAKE, "dm-sessions", ".lndm.x3dhinit"),
             suffix(IntegrityCategory.DM_HANDSHAKE, "dm-sessions", ".lndm.x3dhpending"),

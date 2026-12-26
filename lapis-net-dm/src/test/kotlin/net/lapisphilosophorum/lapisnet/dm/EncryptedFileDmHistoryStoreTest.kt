@@ -280,7 +280,8 @@ class EncryptedFileDmHistoryStoreTest :
         }
 
         test("a flipped byte in nonce, ciphertext or tag sets the file aside") {
-            for (position in listOf<(Int) -> Int>({ 6 }, { 20 }, { it - 1 })) {
+            // version 2 with one segment: segCount at 5, key id from 7, nonce from 27, ciphertext from 39
+            for (position in listOf<(Int) -> Int>({ 6 }, { 28 }, { 45 }, { it - 1 })) {
                 val (directory, identity, written) = writtenOnce()
                 val (peer, file) = written
                 val other = newPeer()
@@ -425,7 +426,7 @@ class EncryptedFileDmHistoryStoreTest :
         test("a file of a newer format is left in place and never overwritten") {
             val (directory, identity, written) = writtenOnce()
             val (peer, file) = written
-            val bytes = Files.readAllBytes(file).also { it[4] = 2 }
+            val bytes = Files.readAllBytes(file).also { it[4] = 3 }
             Files.write(file, bytes)
             val session = open(directory, identity)
             session.store.historyFor(peer) shouldBe emptyList()

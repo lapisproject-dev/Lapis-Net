@@ -31,6 +31,14 @@
 </header>
 
 <main id="dm-main">
+  <div id="dm-history-alert" role="alert" hidden>
+    <p id="dm-history-alert-text"></p>
+  </div>
+  <div id="dm-history-notice" role="status" hidden>
+    <p id="dm-history-notice-text"></p>
+    <button type="button" class="btn-secondary" id="dm-history-acknowledge">Acknowledged</button>
+  </div>
+
   <section class="dm-panel" id="dm-open-panel">
     <h2>Start / open a conversation</h2>
     <form id="dm-open-form">
@@ -41,6 +49,7 @@
 
   <section class="dm-panel" id="dm-conversation-panel">
     <h2>Conversations</h2>
+    <p id="dm-history-retention" class="node-status-note" role="status"></p>
     <button type="button" id="dm-refresh-button" class="btn-secondary">Refresh</button>
     <ul id="dm-conversation-list"></ul>
   </section>

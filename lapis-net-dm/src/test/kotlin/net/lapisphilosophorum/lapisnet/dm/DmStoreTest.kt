@@ -152,4 +152,69 @@ class DmStoreTest :
 
             store.historyFor(peer).map { it.content.body } shouldBe listOf("m2")
         }
+
+        test("storage months never decrease per peer and expiry removes exactly the expired ones") {
+            var month = 100
+            val sink =
+                object : DmHistorySink {
+                    val dirty = mutableListOf<Secp256k1PublicKey>()
+                    val removed = mutableListOf<Secp256k1PublicKey>()
+
+                    override fun markDirty(peer: Secp256k1PublicKey) {
+                        dirty += peer
+                    }
+
+                    override fun markRemoved(peer: Secp256k1PublicKey) {
+                        removed += peer
+                    }
+
+                    override fun storageMonth() = month
+                }
+            val store = DmStore()
+            store.attachSink(sink)
+            val mixed = Secp256k1KeyPair.generate().publicKey
+            val old = Secp256k1KeyPair.generate().publicKey
+            val young = Secp256k1KeyPair.generate().publicKey
+            store.recordOutbound(old, DmContent("old"), DmDeliveryState.SENT, epochSecond = 1)
+            store.recordOutbound(mixed, DmContent("sent long ago"), DmDeliveryState.SENT, epochSecond = 2)
+            month = 101
+            store.recordOutbound(young, DmContent("young"), DmDeliveryState.SENT, epochSecond = 3)
+            store.recordInbound(
+                DmInboundMessage(mixed, ByteArray(0), DmContent("newer"), false, ByteArray(32), 4),
+            )
+            month = 99
+            store.recordInbound(
+                DmInboundMessage(mixed, ByteArray(0), DmContent("clamped"), false, ByteArray(32), 5),
+            )
+            store.snapshotByMonthWithoutTouch(mixed)!!.map { it.first } shouldBe listOf(100, 101, 101)
+            store.trackedMonths() shouldBe setOf(100, 101)
+            store.weightWithoutTouch(mixed)!!.engaged shouldBe true
+            val bytesBefore = store.weightWithoutTouch(mixed)!!.bytes
+            sink.dirty.clear()
+
+            val count = store.expireThrough(100)
+
+            count.entries shouldBe 2
+            count.peers shouldBe 2
+            sink.removed shouldBe listOf(old)
+            sink.dirty shouldBe listOf(mixed)
+            store.peers() shouldBe listOf(mixed, young)
+            store.historyFor(mixed).map { it.content.body } shouldBe listOf("newer", "clamped")
+            // the only sent entry is gone
+            store.weightWithoutTouch(mixed)!!.engaged shouldBe false
+            (store.weightWithoutTouch(mixed)!!.bytes < bytesBefore) shouldBe true
+        }
+
+        test("restoreSegmented keeps the months, restore leaves them untracked and never expires them") {
+            val peer = Secp256k1KeyPair.generate().publicKey
+            val entry = DmHistoryEntry.Inbound(peer, DmContent("x"), 1)
+            val segmented = DmStore()
+            segmented.restoreSegmented(listOf(listOf(7 to entry, 9 to entry)))
+            segmented.snapshotByMonthWithoutTouch(peer)!!.map { it.first } shouldBe listOf(7, 9)
+            val plain = DmStore()
+            plain.restore(listOf(listOf(entry)))
+            plain.trackedMonths() shouldBe emptySet<Int>()
+            plain.expireThrough(Int.MAX_VALUE).entries shouldBe 0
+            plain.historyFor(peer).size shouldBe 1
+        }
     })

@@ -54,6 +54,11 @@ internal fun startWiredTestServer(
             .BlockProvideConfig(),
     persistMailFolders: Boolean = true,
     persistAcceptedContacts: Boolean = true,
+    dmHistoryWallClock: () -> Long = {
+        java.time.Instant
+            .now()
+            .epochSecond
+    },
 ): BrowserServer =
     registerForRawHttp(
         BrowserServer.start(
@@ -76,6 +81,7 @@ internal fun startWiredTestServer(
             acceptanceRefreshInterval = acceptanceRefreshInterval,
             autoRelayConfig = autoRelayConfig,
             karmaLookupOverride = karmaLookupOverride,
+            dmHistoryWallClock = dmHistoryWallClock,
             anonymityLocator = anonymityLocator,
             postBodyProvideConfig = postBodyProvideConfig,
             persistMailFolders = persistMailFolders,

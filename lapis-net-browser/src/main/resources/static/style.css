@@ -730,3 +730,20 @@ button:disabled { opacity: 0.5; cursor: default; }
 #integrity-acknowledge { min-width: 24px; min-height: 24px; color: var(--warn-fg); border-color: var(--warn-fg); }
 #integrity-acknowledge:hover { background: transparent; opacity: 0.8; }
 #integrity-acknowledge:focus-visible { outline: 2px solid var(--warn-fg); outline-offset: 2px; }
+
+/* Expiry of the DM history: the alert uses the warn colours of both schemes. */
+#dm-history-alert, #dm-history-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+}
+#dm-history-alert { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn); }
+#dm-history-notice { border: 1px solid var(--border); }
+#dm-history-alert[hidden], #dm-history-notice[hidden] { display: none; }
+#dm-history-alert p, #dm-history-notice p { flex: 1; min-width: 12rem; margin: 0; }
+#dm-history-acknowledge { min-width: 24px; min-height: 24px; }
+#dm-history-acknowledge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#dm-history-retention { margin-bottom: 0.5rem; }

@@ -6299,37 +6299,93 @@ _Status: implemented, released in `v0.13.0`; design Q21-A to Q21-I confirmed by 
 
 == Direct message history at rest (since `v0.16.0`)
 
-`DmStore` stays the in-memory history and does no I/O; it reports changes to a `DmHistorySink`. `EncryptedFileDmHistoryStore` (`lapis-net-dm`) is that sink in the browser node. It is restored into the store before the inbound listener is attached and before HTTP starts.
+`DmStore` stays the in-memory history and does no I/O; it reports changes to a `DmHistorySink` and asks it for the storage month of a new entry. `EncryptedFileDmHistoryStore` (`lapis-net-dm`) is that sink in the browser node. It is restored into the store before the inbound listener is attached and before HTTP starts. Since the monthly key rotation (Unreleased) the history expires; see below.
 
-=== Format
+=== Format (Unreleased; version 1 up to `v0.17.0`)
 
 ----
 <dataDir>/dm-history/            0700
   owner.bin                      "LNDO" | 1 | nonce(12) | AES-256-GCM("dm-history-owner") + tag(16)
                                  AAD = "LNDO" | 1 | SHA-256(own secp256k1 public key)
+  keys.bin                       0600
+                                 "LNDK" | 1 | nonce(12) | AES-256-GCM(keys) + tag(16)
+                                 AAD = "LNDK" | 1 | SHA-256(own secp256k1 public key)
   <nameTag hex>.dmh              0600
-                                 "LNDH" | 1 | nonce(12) | AES-256-GCM(plaintext) + tag(16)
-                                 AAD = "LNDH" | 1 | SHA-256(own secp256k1 public key) | nameTag(32)
-plaintext = peerKey(33) | count(u16) | entry*count
+                                 "LNDH" | 2 | segCount(u16) | keyId(16)*segCount
+                                 | (sealedLen u32 | nonce(12) | ciphertext + tag(16))*segCount
+                                 AAD(i) = "LNDH" | 2 | ownerHash | nameTag | segCount | all keyIds | i(u16)
+plaintext = peerKey(33) | count(u16) | entry*count          (one segment = one month)
 entry     = kind(1) | epochSecond(i64) | flags(1) | deliveryState(1) | route(1) | contentLen(u32) | DmContent
+keys      = destroyedThrough(i32) | highWater(i64) | migrationMonth(i32) | lastRetentionDays(i32)
+          | deferUntil(i64) | deferFromRetentionDays(i32) | pause(u8) | pauseStartWall(i64) | pauseLastWall(i64)
+          | pauseUptimeSeconds(i64) | noticeAcknowledged(u8)
+          | liveCount(u16) | (month(i32) | keyId(16) | key(32))* | destroyedCount(u16) | (month(i32) | keyId(16))*
 ----
 
-* *Keys:* `HKDF-SHA256(identity secp256k1 private key, empty salt, info)` with the own info strings `LapisNet:dm-history:aead:v1` and `LapisNet:dm-history:name-tag:v1`; `nameTag = HMAC-SHA256(tag key, "LapisNet:dm-history-tag:v1" | peer key)`. A fresh 96-bit random nonce for every write. The keys are zeroised on close.
-* *Binding:* the identity and the name tag are part of the AAD, and the peer key inside must hash to the file name, so files can not be swapped between conversations or identities.
+* *Keys:* each month has a random 32-byte key from `SecureRandom`, not derivable from the identity, known to the conversation files by a random 16-byte key id. `keys.bin` is wrapped under `HKDF-SHA256(identity secp256k1 private key, empty salt, "LapisNet:dm-history:keywrap:v1")`. `owner.bin`, the name tags and the reading of version 1 files still use `LapisNet:dm-history:aead:v1` and `LapisNet:dm-history:name-tag:v1`; `nameTag = HMAC-SHA256(tag key, "LapisNet:dm-history-tag:v1" | peer key)`. A fresh 96-bit random nonce for every seal. Keys are zeroised on close and after destruction.
+* *No month in the clear.* A segment header holds only the key id, because a plain month would show when each contact was active. Which conversations share a period, and how many periods a conversation has, stays visible.
+* *Binding:* identity, name tag, segment count, all key ids and the segment index are part of the AAD, so segments can not be removed, reordered or moved between files. The peer key inside must hash to the file name.
 * *Content:* `DmContentCodec`, re-validated on load. Lowering one of its limits later, or one of the per-conversation caps (500 entries, 4 MiB), makes older files that exceed it unreadable: they are set aside as damaged, not trimmed.
+* *Storage month:* the UTC month in which the node stored the entry (not the entry's time stamp), never earlier than the previous entry of the same conversation and never a destroyed month.
+
+=== Expiry
+
+A month expires `retention` days after its end (default 90, 30 to 3650, or never): December 2026 with 90 days on 1 April 2027. A run happens at start and every hour, on the writer thread. Per expired month, oldest first: (1) the entries leave memory, (2) the pending files are rewritten or deleted, ignoring the write budget, (3) the month key moves to the destroyed list in `keys.bin`. A new key is saved durably before the first data that needs it.
+
+[cols="1,2"]
+|===
+| Stop | Effect at the next start
+
+| between saving a new key and writing the data | an unused key, harmless
+| after (1) or (2) | the key still exists; the entries are loaded as far as still on disk and the next run finishes the expiry
+| after (3) | the month is unreadable; a segment left behind is dropped, a file with only such segments is deleted by the first run
+|===
+
+If a rewrite in (2) fails, the key is destroyed nevertheless. The order key-before-data relies on the directory fsync, which is best effort; on platforms without it (Windows) it is not guaranteed.
+
+*Shortened retention* (including from never to a number): the previous value applies for seven more days, counted from the first start with the new one. A longer one applies at once.
+
+*Clock guard* (`DmHistoryClockGuard`). `keys.bin` keeps a high-water mark of the believed time (written at most every seven days for its own sake). A wall clock more than 32 days ahead of it, including after more than 32 days switched off, pauses deletion until the node has run for 72 hours. So does a wall clock that, since the process started, has moved more than 32 days further than the monotonic clock, whether in one jump or in many small ones, including several suspends added up (a pause that ran its course starts this sum again, a clock that was corrected does not); time switched off or suspended does not count (the run time since the last run is saved at a clean stop), and a clock set back by more than an hour, or moving another 32 days ahead (added up since the pause began), restarts the count. New entries are stored in the month of the high-water mark meanwhile. A wall clock before 21 December 2026 deletes nothing. With a configured Electrum server, in clearnet or through SOCKS, the chain time at the tip is read during a pause; more than two days apart from the wall clock keeps the pause. It can only hold deletion back, never cause or hasten it, and an unavailable chain time is ignored. In anonymity mode without clearnet permission there is no anchor. Up to 32 days of forward movement are believed per process start, so deletion can happen that much too early. Time switched off cannot be told apart from a clock change: every restart believes up to 32 days beyond the high-water mark again, so someone who can set the clock and make the node restart repeatedly can bring deletion forward further, and after a 72-hour pause the time then shown is believed. A clock that once was far ahead and was believed leaves a high-water mark that stops deletion until real time catches up.
+
+=== States
+
+`GET /api/dm/history-retention` reports `active`, `never`, `paused-clock`, `deferred-change`, `keys-unreadable`, `keys-missing` or `keys-newer-format`. In the three `keys-*` states (`keys.bin` damaged and set aside, unreadable or not a regular file; missing although version 2 files exist; of a newer format) nothing is saved, deleted, migrated or renamed, apart from the usual set-aside of a version 1 file that does not authenticate and of the damaged key file; version 1 files are loaded read-only.
+
+=== Migration
+
+At the first start with version 1 files a key for the current month is saved, then each file is rewritten as version 2 with one segment: temporary file, read back and compared, atomic rename. A file that can not be migrated stays as it is, is loaded and tried again at the next start. A version 1 file found later (written after a downgrade) goes into a month not before its newest entry.
 
 === Behaviour
 
 * *Writes* are batched on one daemon thread, 5 seconds after the first change, state based (a flush writes what the store holds then, or deletes the file of an evicted conversation), atomic (temporary file `0600`, fsync, atomic move). A failed write is retried with a delay that doubles up to 5 minutes. A clean stop writes what is pending, conversations with own messages first, within a 10-second limit (see the budget below for what can stay unwritten).
 * *Write budget:* every change rewrites the whole file, and sender identities cost nothing, so rewrites are limited (`DmHistoryWriteBudget`). Conversations with at least one own (outbound) entry: 2 MiB/s, burst 64 MiB. All others together: 256 KiB/s, burst 16 MiB. A write counts at least 16 KiB. Each budget may be overdrawn by one file. What exceeds a budget stays pending and is written in the order it became dirty. Under a flood the conversations without own messages (quarantined ones included) can therefore lose far more than 5 seconds on a crash, and a clean stop may not finish writing them within its 10 second timeout.
-* *Unreadable files are never overwritten.* A damaged file (wrong magic, too long, failed authentication, invalid structure) is renamed to `.unreadable*`; a file of a newer format, a symlink or a directory is left in place and that conversation is kept in memory only. If `owner.bin` can not be decrypted (another identity), the directory is left alone completely.
+* *Unreadable files are never overwritten.* A damaged file (wrong magic, too long, failed authentication, invalid structure) is renamed to `.unreadable*`; a file of a newer format, a symlink, a directory or a file naming an unknown key is left in place and that conversation is kept in memory only (segments of known keys are shown). If `owner.bin` can not be decrypted (another identity), the directory is left alone completely.
 * *Caps:* 500 entries and 4 MiB of encoded entries per conversation, 4096 conversations (least recently used evicted, its file deleted). If there are more valid files than the cap, the most recently active ones are kept and the others deleted. The number of conversation files read by the directory scan (files set aside do not count, a warning is logged if the limit is hit) and the size of each file read are bounded.
 
 *Limit:* a peer can push other peers' history off the disk only through the 4096-conversation LRU cap, exactly as in memory; its own volume is bounded to 500 entries / 4 MiB in its own file.
 
-*Messages on disk weaken forward secrecy:* anyone who obtains the disk and the identity key (stored next to it, encrypted only if a keystore passphrase is set) can read the stored history, including attachment keys and first-contact deposit preimages. Double Ratchet forward secrecy protects the wire, not this file. Quarantined messages from strangers are persisted too. The number of files reveals the number of conversations. Accept decisions are persisted separately (see "Accepted contacts at rest" below). Deleting or restoring an old file is only partly detected (warning only, see "Rollback detection (Unreleased)"). No external review has taken place.
+=== Threat model
 
-The file primitives used here (key derivation, AES-GCM header, name tags, atomic owner-only writes, move-aside, owner marker, write budget) live in `net.lapisphilosophorum.lapisnet.storage.atrest` (`lapis-net-storage`) and are shared with the mail folders and the accepted contacts below; the DM format is unchanged and pinned by a golden test.
+Goal: whoever gets the disk and the identity key later can not read destroyed months. Months that are not destroyed are readable with both, including attachment keys and first-contact deposit preimages; Double Ratchet forward secrecy protects the wire, not these files. Still readable or visible after destruction:
+
+* backups and copies with an older `keys.bin`; restoring one brings destroyed keys back and makes old `.dmh` copies readable again,
+* version 1 files in backups and every `*.dmh.unreadable*` file of version 1: their key is derived from the identity, they stay readable for good,
+* remanence on SSDs and file systems: deleting and renaming is no secure overwrite, also for blocks of earlier rewrites,
+* the memory of the running process,
+* ratchet session files (`dm-sessions/`),
+* attachment blocks in the blockstore (their keys are destroyed with the entries, the blocks stay),
+* content forwarded as mail,
+* the other side and whatever it keeps,
+* the browser cache (`no-store` is set, without guarantee),
+* metadata: file size and modification time, the number of key periods per conversation and which conversations share one; no dates.
+
+Quarantined messages from strangers are persisted too. Accept decisions are persisted separately (see "Accepted contacts at rest" below). No external review has taken place.
+
+*Decision: mail is not rotated.* Inbox and sent folder are an archive the user keeps deliberately, one file per mail under a key derived from the identity; the expiry decision was made for direct messages only.
+
+*Rollback detection:* `keys.bin` is watched as `dm-history-keys` with a ring of 32 earlier states. At about four to five writes per month an older copy is recognised for roughly four to five months, older ones are "unknown" without a warning. A restore of the whole directory including the watermark is not detected. Expiry, migration and setting a key file aside raise nothing (see "Rollback detection (Unreleased)").
+
+The file primitives used here (key derivation, AES-GCM header, name tags, atomic owner-only writes, move-aside, owner marker, write budget) live in `net.lapisphilosophorum.lapisnet.storage.atrest` (`lapis-net-storage`) and are shared with the mail folders and the accepted contacts below. Golden tests pin version 2 and `keys.bin`, and that version 1 is still read.
 
 == Mail inbox and sent folder at rest (since `v0.16.0`)
 

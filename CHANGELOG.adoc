@@ -4,7 +4,29 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 == Unreleased
 
+=== Changed
+
+* *Direct message history expires.* The browser node deletes a calendar month (UTC) of stored DM history 90 days
+  after the month ended. `--dm-history-retention-days` (`LAPISNET_DM_HISTORY_RETENTION_DAYS`, file key
+  `dmHistory.retentionDays`) takes 30 to 3650 days or `never`. A shortened time applies seven days after the first
+  start with it, a longer one at once. The DM page shows the state (`GET /api/dm/history-retention`,
+  `POST /api/dm/history-retention/acknowledge`, API token required).
+* *Existing history counts as stored in the month of the update*, so the earliest deletion is the end of that month
+  plus the retention time; nothing is deleted at the first start.
+* New on-disk format of `dm-history/`: version 2 conversation files with one segment per month and a key file
+  `keys.bin`. Version 1 files are migrated at the first start. No wire format change.
+* Downgrade: `v0.17.0` leaves version 2 files alone and keeps those conversations in memory only. A later upgrade
+  migrates the version 1 files written in between into a month not before their newest entry.
+* Mail (inbox and sent folder) is not affected.
+* New integrity category `dm-history-keys` (the key file is watched by the rollback detection).
+
 === Security
+
+* *DM history keys are rotated monthly and destroyed.* Every month has its own random 256-bit key, stored only
+  wrapped under a key derived from the identity. Someone who later gets the disk and the identity key cannot read a
+  destroyed month from the node's own files. This does not reach backups and copies with an older `keys.bin`, version 1
+  files in backups or set aside as `.unreadable*`, remanence on the disk, the memory of the running process, ratchet
+  session files, attachment blocks, content forwarded as mail, or the other side. No external review.
 
 * Rollback detection for the data directory (warn only). The node keeps an encrypted watermark in
   `integrity/rollback-watermark.bin`: short digests of the states its mutable files went through (contacts, direct

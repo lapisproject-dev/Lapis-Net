@@ -4,6 +4,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import net.lapisphilosophorum.lapisnet.dm.DmHistoryRetention
 import net.lapisphilosophorum.lapisnet.networking.config.AnonymityMode
 import net.lapisphilosophorum.lapisnet.networking.config.DeclaredReachability
 import net.lapisphilosophorum.lapisnet.networking.config.InvalidWiringOptionException
@@ -213,6 +214,35 @@ class BrowserConfigTest :
             BrowserConfig.HELP_TEXT shouldContain "--mail-veritas-gate"
             BrowserConfig.HELP_TEXT shouldContain "--mail-karma-min-score"
             BrowserConfig.HELP_TEXT shouldContain "--mail-min-deposit-msat"
+        }
+
+        test("DM history retention: default 90, file, environment and arguments in this order, never") {
+            fun retention(
+                args: List<String> = emptyList(),
+                env: Map<String, String> = emptyMap(),
+                file: String? = null,
+            ) = BrowserConfig.load(args, env, homeWith(file)).dmHistory.retention
+
+            retention() shouldBe DmHistoryRetention.Days(90)
+            val file = "dmHistory.retentionDays=120\n"
+            val env = mapOf("LAPISNET_DM_HISTORY_RETENTION_DAYS" to "200")
+            retention(file = file) shouldBe DmHistoryRetention.Days(120)
+            retention(env = env, file = file) shouldBe DmHistoryRetention.Days(200)
+            retention(listOf("--dm-history-retention-days=30"), env, file) shouldBe DmHistoryRetention.Days(30)
+            retention(listOf("--dm-history-retention-days=3650")) shouldBe DmHistoryRetention.Days(3650)
+            retention(listOf("--dm-history-retention-days=NeVer")) shouldBe DmHistoryRetention.Never
+            retention(file = "dmHistory.retentionDays= never \n") shouldBe DmHistoryRetention.Never
+            for (bad in listOf("29", "3651", "90.5", "", "forever", "0", "-90")) {
+                shouldThrow<InvalidWiringOptionException> {
+                    retention(listOf("--dm-history-retention-days=$bad"))
+                }.message!! shouldContain "--dm-history-retention-days must be 30..3650 or never"
+            }
+            // invalid in the file, overridden by an argument: still aborts
+            shouldThrow<InvalidWiringOptionException> {
+                retention(listOf("--dm-history-retention-days=90"), file = "dmHistory.retentionDays=1\n")
+            }
+            BrowserConfig.HELP_TEXT shouldContain "--dm-history-retention-days=<30..3650|never> [90]"
+            BrowserConfig.HELP_TEXT shouldContain "dmHistory.retentionDays"
         }
 
         test("MailAcceptanceSettings validates its own invariants") {

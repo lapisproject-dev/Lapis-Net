@@ -33,6 +33,7 @@ import net.lapisphilosophorum.lapisnet.directory.PeerDirectoryGossip
 import net.lapisphilosophorum.lapisnet.directory.PeerRecord
 import net.lapisphilosophorum.lapisnet.directory.PrekeyBundleGossip
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptedContacts
+import net.lapisphilosophorum.lapisnet.dm.DmHistoryTimeAnchor
 import net.lapisphilosophorum.lapisnet.dm.DmSessionManager
 import net.lapisphilosophorum.lapisnet.dm.DmStore
 import net.lapisphilosophorum.lapisnet.dm.EncryptedFileDmAcceptedContactsStore
@@ -628,6 +629,14 @@ class BrowserServer private constructor(
             persistMailFolders: Boolean = PERSIST_MAIL_FOLDERS,
             /** Test seam: see [PERSIST_ACCEPTED_CONTACTS]. */
             persistAcceptedContacts: Boolean = PERSIST_ACCEPTED_CONTACTS,
+            /** Test seam: the wall clock of the DM history retention, in epoch seconds. */
+            dmHistoryWallClock: () -> Long = {
+                java.time.Instant
+                    .now()
+                    .epochSecond
+            },
+            /** Test seam: the monotonic clock of the DM history retention, in nanoseconds. */
+            dmHistoryMonoClock: () -> Long = System::nanoTime,
         ): BrowserServer {
             require(httpHost == "127.0.0.1") {
                 "BrowserServer must bind 127.0.0.1 only - refusing to start on '$httpHost' " +
@@ -1035,6 +1044,15 @@ class BrowserServer private constructor(
                         dataDirectory.resolve(DM_HISTORY_DIRECTORY),
                         identity,
                         dmStore,
+                        config.dmHistory.retention,
+                        // no anchor without Electrum, in particular none in anonymity mode unless allowed
+                        when (electrumMode) {
+                            ElectrumMode.CLEARNET, ElectrumMode.SOCKS ->
+                                DmHistoryTimeAnchor { anchorSource.currentChainTipEpochSecond() }
+                            ElectrumMode.BLOCKED_BY_ANONYMITY, ElectrumMode.NONE -> null
+                        },
+                        dmHistoryWallClock,
+                        dmHistoryMonoClock,
                     )
                 cleanupOnFailure += { runCatching { dmHistory.close() } }
                 val dmSessionManager =
@@ -1534,6 +1552,11 @@ class BrowserServer private constructor(
                                 dmStore,
                                 dmAcceptedContacts,
                                 anonymousAttachments = anonymousAttachments,
+                                historyRetention =
+                                    DmHistoryRetentionEndpoints(
+                                        dmHistory::retentionStatus,
+                                        dmHistory::acknowledgeNotice,
+                                    ),
                             ),
                         call = callDeps,
                         nodeStatus = nodeStatus,

@@ -395,9 +395,34 @@ function renderElectrumStatus(electrum) {
 
 // Rollback check of the data directory. Fixed texts only: the node sends numbers and fixed identifiers, the
 // identifiers are mapped to the labels below, and everything is written through textContent.
+// Fixed texts; the server only sends numbers, dates and identifiers.
+function dmHistorySummary(retention) {
+  const state = retention && retention.state;
+  if (state === "keys-unreadable" || state === "keys-missing" || state === "keys-newer-format") {
+    return "not saved, see the DM page";
+  }
+  if (state === "paused-clock") return "deletion paused, see the DM page";
+  const days = Number.isInteger(retention.retentionDays) ? retention.retentionDays : null;
+  const kept = days === null ? "never deleted" : "deleted " + days + " days after the end of its month";
+  return state === "deferred-change" ? kept + " (shorter time not yet in effect)" : kept;
+}
+
+function refreshDmHistoryStatus() {
+  const target = document.getElementById("node-status-dm-history-text");
+  fetchJson("/api/dm/history-retention")
+    .then((retention) => {
+      target.textContent = dmHistorySummary(retention);
+    })
+    .catch(() => {
+      target.textContent = "status not available";
+    });
+}
+refreshDmHistoryStatus();
+
 const INTEGRITY_CATEGORY_LABELS = {
   "contacts": "accepted contacts",
   "dm-history": "message history",
+  "dm-history-keys": "message history keys",
   "dm-sessions": "message sessions",
   "dm-handshake": "message handshakes",
   "prekeys": "prekeys",

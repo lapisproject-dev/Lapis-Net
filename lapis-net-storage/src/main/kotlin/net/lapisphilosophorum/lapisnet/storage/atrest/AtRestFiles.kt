@@ -28,13 +28,15 @@ object AtRestFiles {
 
     /**
      * [writeAtomically] through the caller's own temporary file [tmp]: concurrent writers of the same [file] need
-     * different names, or their `CREATE_NEW` collide.
+     * different names, or their `CREATE_NEW` collide. [beforeRename] sees the synced temporary file and may throw:
+     * [file] then stays as it was and the temporary file is removed.
      */
     fun writeAtomically(
         file: Path,
         content: ByteArray,
         what: String,
         tmp: Path,
+        beforeRename: ((Path) -> Unit)? = null,
     ) {
         try {
             Files.deleteIfExists(tmp)
@@ -51,6 +53,15 @@ object AtRestFiles {
                 val buffer = ByteBuffer.wrap(content)
                 while (buffer.hasRemaining()) it.write(buffer)
                 it.force(true)
+            }
+            if (beforeRename != null) {
+                var passed = false
+                try {
+                    beforeRename(tmp)
+                    passed = true
+                } finally {
+                    if (!passed) runCatching { Files.deleteIfExists(tmp) }
+                }
             }
             try {
                 Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

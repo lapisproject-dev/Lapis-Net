@@ -1,11 +1,13 @@
 package net.lapisphilosophorum.lapisnet.browser
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -22,6 +24,7 @@ import net.lapisphilosophorum.lapisnet.dm.DmContent
 import net.lapisphilosophorum.lapisnet.dm.DmContentCodec
 import net.lapisphilosophorum.lapisnet.dm.DmDeliveryState
 import net.lapisphilosophorum.lapisnet.dm.DmHistoryEntry
+import net.lapisphilosophorum.lapisnet.dm.DmHistoryRetentionStatus
 import net.lapisphilosophorum.lapisnet.dm.DmRoute
 import net.lapisphilosophorum.lapisnet.dm.DmSendOutcome
 import net.lapisphilosophorum.lapisnet.dm.DmSessionException
@@ -32,7 +35,9 @@ import net.lapisphilosophorum.lapisnet.dmonion.attachment.AnonymousAttachmentLim
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import net.lapisphilosophorum.lapisnet.storage.NabuStorage
 import java.util.Base64
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeoutException
 
 private val logger = KotlinLogging.logger {}
 
@@ -223,7 +228,54 @@ class DmApiDependencies(
     val dmAcceptedContacts: DmAcceptedContacts,
     /** Wave Q21: the anonymity-mode download of attachments that are not local; `null` outside anonymity mode. */
     val anonymousAttachments: AnonymousAttachmentFetcher? = null,
+    /** Expiry of the stored history; `null` installs no `/api/dm/history-retention` route. */
+    val historyRetention: DmHistoryRetentionEndpoints? = null,
 )
+
+/** What the history retention routes call. */
+class DmHistoryRetentionEndpoints(
+    val status: () -> DmHistoryRetentionStatus,
+    val acknowledge: () -> DmHistoryRetentionStatus,
+)
+
+/** `null` if the history writer was too busy or is shutting down. */
+internal fun acknowledgeUnlessBusy(acknowledge: () -> DmHistoryRetentionStatus): DmHistoryRetentionStatus? =
+    try {
+        acknowledge()
+    } catch (_: TimeoutException) {
+        null
+    } catch (_: RejectedExecutionException) {
+        null
+    }
+
+/** `GET /api/dm/history-retention`: numbers, dates and fixed identifiers only. */
+@Serializable
+data class DmHistoryRetentionResponse(
+    val state: String,
+    val retentionDays: Int?,
+    val nextDeletionMonth: String?,
+    val nextDeletionDate: String?,
+    val migrationMonth: String?,
+    val showNotice: Boolean,
+    val pausedSinceUptimeHours: Int?,
+    val pauseReason: String?,
+    val clockAheadDays: Int?,
+    val deferredUntilDate: String?,
+)
+
+internal fun DmHistoryRetentionStatus.toResponse() =
+    DmHistoryRetentionResponse(
+        state.wire,
+        retentionDays,
+        nextDeletionMonth,
+        nextDeletionDate,
+        migrationMonth,
+        showNotice,
+        pausedSinceUptimeHours,
+        pauseReason,
+        clockAheadDays,
+        deferredUntilDate,
+    )
 
 /** Wave Q21-DF: how many forwards may be in their network phase at once; more are answered `rate-limited`. */
 internal const val MAX_CONCURRENT_DM_FORWARDS = 2
@@ -302,6 +354,28 @@ internal fun Route.installDmRoutes(
     val anonymous = route == DmRoute.CIRCUIT
     // Wave Q21-DF: at most this many forwards use the network at once (normal mode has no fetch semaphore of its own).
     val forwardSlots = Semaphore(MAX_CONCURRENT_DM_FORWARDS)
+    // constant path segments win over "{peerHex}" in Ktor's routing
+    deps.historyRetention?.let { retention ->
+        get("/api/dm/history-retention") {
+            if (!call.requireLoopbackRequest()) return@get
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respond(retention.status().toResponse())
+        }
+        post("/api/dm/history-retention/acknowledge") {
+            if (!call.requireLoopbackRequest()) return@post
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            if (retention.status().state.keysUnusable) {
+                call.respond(HttpStatusCode.Conflict, ErrorResponse("history-keys-unusable"))
+                return@post
+            }
+            val acknowledged = acknowledgeUnlessBusy(retention.acknowledge)
+            if (acknowledged == null) {
+                call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("history-busy"))
+                return@post
+            }
+            call.respond(acknowledged.toResponse())
+        }
+    }
     get("/api/dm") {
         val conversations =
             deps.dmStore.peers().mapNotNull { peer ->
