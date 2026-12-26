@@ -464,6 +464,7 @@ function invalidateContactStatus() {
 }
 
 function loadConversationList() {
+  window.LapisBlockList.sync();
   conversationListEl.textContent = "";
   fetchJson("/api/dm")
     .then((conversations) => {
@@ -784,12 +785,14 @@ function openConversation(rawPeerHex) {
   }
   if (peerHex !== currentPeerHex) setText(document.getElementById("dm-block-status"), "");
   currentPeerHex = peerHex;
-  window.LapisAddressBook.renderKeyLabel(threadPeerEl, peerHex, peerHex);
+  window.LapisBlockList.sync();
+  const fingerprint = fingerprintByPeer.get(peerHex) || peerHex;
+  window.LapisAddressBook.renderKeyLabel(threadPeerEl, peerHex, fingerprint);
   window.LapisAddressBook.renderKeyLink(document.getElementById("dm-thread-name-link"), peerHex);
   window.LapisBlockList.closeActions(false);
   window.LapisBlockList.markBadge(document.getElementById("dm-block-badge"), peerHex);
   window.LapisBlockList.markBanner(document.getElementById("dm-block-banner"), peerHex);
-  window.LapisAddressBook.renderAriaLabel(muteButton, "Mute or block ", peerHex, peerHex, "");
+  window.LapisAddressBook.renderAriaLabel(muteButton, "Mute or block ", peerHex, fingerprint, "");
   threadPanel.hidden = false;
   loadThread(peerHex);
   loadConversationList();

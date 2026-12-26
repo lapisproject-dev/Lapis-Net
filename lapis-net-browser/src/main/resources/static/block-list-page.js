@@ -15,23 +15,27 @@
     BLOCK: { list: el("bl-blocked-list"), empty: el("bl-blocked-empty"), heading: el("bl-blocked-heading") },
     MUTE: { list: el("bl-muted-list"), empty: el("bl-muted-empty"), heading: el("bl-muted-heading") },
   };
-  const DAMAGED_ALERTS = {
+  // more detail than the other pages give; the other states use the shared text
+  const DAMAGED_CAUSES = {
     DAMAGED_SET_ASIDE:
       "Your mute and block list could not be read. It was renamed to a file ending in .unreadable " +
-      "(block-list.bin.unreadable, possibly with a number). Right now nobody is muted or blocked.",
-    DAMAGED_KEPT:
-      "Your mute and block list could not be read and could not be renamed; it is left in place. " +
-      "Right now nobody is muted or blocked.",
+      "(block-list.bin.unreadable, possibly with a number).",
+    DAMAGED_KEPT: "Your mute and block list could not be read and could not be renamed; it is left in place.",
   };
 
   let readOnly = false;
+  let painted = null;
 
   function setIfChanged(node, text) {
     if (node.textContent !== text) node.textContent = text;
   }
 
   function loadStateText(info) {
-    if (info.readOnly) return "Could not be read – set aside, nobody is muted or blocked";
+    if (info.readOnly) {
+      const where = info.loadState === "DAMAGED_KEPT" ? "left in place" : "set aside";
+      const effect = info.entries.length === 0 ? "nobody is muted or blocked" : "changes are disabled";
+      return "Could not be read – " + where + ", " + effect;
+    }
     if (info.loadState !== "OK") return "Storage unavailable – changes are not saved";
     return "Loaded";
   }
@@ -52,7 +56,7 @@
     button.type = "button";
     button.className = "btn-secondary";
     button.textContent = text;
-    button.disabled = readOnly;
+    button.disabled = readOnly || blockList.isUnknown();
     window.LapisAddressBook.renderAriaLabel(button, text + " ", entry.publicKeyHex, entry.fingerprint, "");
     button.addEventListener("click", () => action(button));
     return button;
@@ -86,35 +90,68 @@
     return item;
   }
 
-  /** Paints the page from the last answer of the node. */
-  function render() {
-    return blockList.load().then((info) => {
-      if (!info) {
-        setIfChanged(el("bl-load-state"), "The list could not be loaded.");
-        return;
-      }
+  function emptyText(state, info) {
+    if (info.loadState !== "OK") return "None in use. The saved list could not be used.";
+    return state === "BLOCK" ? "Nobody blocked." : "Nobody muted.";
+  }
+
+  function paint(info) {
+    const unknown = blockList.isUnknown();
+    if (!info && !unknown) {
+      setIfChanged(el("bl-load-state"), "The list could not be loaded.");
+      return;
+    }
+    if (unknown) {
+      setIfChanged(el("bl-load-state"), "The list could not be loaded.");
+    } else {
       readOnly = info.readOnly;
       setIfChanged(el("bl-load-state"), loadStateText(info));
-      setIfChanged(el("bl-load-alert"), DAMAGED_ALERTS[info.loadState] || "");
-      resetButton.hidden = !info.readOnly;
-      el("bl-reset-reason").hidden = !info.readOnly;
-      saveButton.disabled = info.readOnly;
+    }
+    setIfChanged(el("bl-load-alert"), blockList.warningText(info && DAMAGED_CAUSES[info.loadState]));
+    saveButton.disabled = unknown || readOnly;
+    resetButton.disabled = unknown;
+    if (unknown) {
+      // without a current answer an empty section would look like a reassurance
+      Object.keys(SECTIONS).forEach((state) => {
+        SECTIONS[state].empty.hidden = true;
+        SECTIONS[state].list.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      });
+      return;
+    }
+    resetButton.hidden = !info.readOnly;
+    el("bl-reset-reason").hidden = !info.readOnly;
+    // the lists are rebuilt only when something changed: a rebuild loses the focus and an open confirmation
+    const signature = JSON.stringify([info.loadState, info.readOnly, info.entries]);
+    if (signature !== painted) {
+      painted = signature;
       Object.keys(SECTIONS).forEach((state) => {
         const section = SECTIONS[state];
         section.list.textContent = "";
         const own = info.entries.filter((entry) => entry.state === state);
         own.forEach((entry) => section.list.appendChild(renderItem(entry)));
-        section.empty.hidden = own.length !== 0;
       });
-      el("bl-counter").textContent =
-        "Refused since start: " +
+    }
+    Object.keys(SECTIONS).forEach((state) => {
+      const section = SECTIONS[state];
+      setIfChanged(section.empty, emptyText(state, info));
+      section.empty.hidden = info.entries.some((entry) => entry.state === state);
+      section.list.querySelectorAll("button").forEach((b) => (b.disabled = readOnly));
+    });
+    setIfChanged(
+      el("bl-counter"),
+      "Refused delivery attempts since start: " +
         info.refused.dm +
         " direct messages, " +
         info.refused.mail +
         " mails, " +
         info.refused.call +
-        " calls";
-    });
+        " calls",
+    );
+  }
+
+  /** Paints the page from the last answer of the node. */
+  function render() {
+    return blockList.load().then(() => paint(blockList.info()));
   }
 
   function showKeyError(text) {
@@ -131,7 +168,7 @@
 
   el("bl-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (readOnly) return;
+    if (readOnly || blockList.isUnknown()) return;
     showKeyError("");
     const key = keyInput.value.trim().toLowerCase();
     if (!/^0[23][0-9a-f]{64}$/.test(key)) {
@@ -172,7 +209,7 @@
         statusEl.textContent = "Not reset.";
       })
       .then(() => {
-        resetButton.disabled = false;
+        resetButton.disabled = blockList.isUnknown();
       });
   });
 
@@ -185,5 +222,6 @@
       el("identity-fingerprint").textContent = "identity unavailable";
     });
 
+  blockList.subscribe(() => paint(blockList.info()));
   render();
 })();

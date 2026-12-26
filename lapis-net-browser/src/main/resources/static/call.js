@@ -265,11 +265,24 @@ function callsOfKind(kinds) {
     .filter((c) => kinds.indexOf(c.kind) >= 0);
 }
 
+/** An offer line the user is still busy with: open confirmation, pending change, Undo or the focus. */
+function offerLineInUse(line) {
+  return (
+    !!line.querySelector(".bl-actions, .bl-undo") || !!line.dataset.blPending || line.contains(document.activeElement)
+  );
+}
+
 /** After an incoming call: offer to block the caller. Never a button in the ringing panel. */
 function offerBlock(evt) {
-  const offer = el("call-block-offer");
+  const offers = el("call-block-offer");
   const verb = evt.reason === "DECLINED" ? "declined" : "ended";
-  window.LapisBlockList.closeActions(false);
+  Array.prototype.slice.call(offers.children).forEach((line) => {
+    if (!offerLineInUse(line)) offers.removeChild(line);
+  });
+  const offer = document.createElement("div");
+  offer.className = "bl-offer-line";
+  offer.setAttribute("tabindex", "-1");
+  offers.appendChild(offer);
   setText(offer, "Call from " + window.LapisAddressBook.textLabel(evt.peer, evt.peerFingerprint) + " " + verb + ". ");
   if (window.LapisBlockList.stateOf(evt.peer) === "BLOCK") return;
   const block = document.createElement("button");
@@ -285,6 +298,8 @@ function offerBlock(evt) {
       focusFallbackEl: offer,
     }),
   );
+  // several offers can be on the page: the accessible name says which caller each button is for
+  window.LapisAddressBook.renderAriaLabel(block, "Block this key… (", evt.peer, evt.peerFingerprint, ")");
   offer.appendChild(block);
 }
 
@@ -431,6 +446,7 @@ function render() {
       } else {
         setText(item.querySelector(".call-history-outcome"), OUTCOME_LABELS[row.outcome] || row.outcome);
       }
+      if (row.blockReason === "MUTED") item.querySelector(".call-history-outcome").setAttribute("lang", "en");
       setText(item.querySelector(".call-history-time"), formatClock(row.at));
       return item;
     }),
@@ -626,6 +642,7 @@ function openEventStream() {
     if (reconnected) {
       reconnected = false;
       loadStatus().catch(() => {});
+      window.LapisBlockList.sync();
     }
   };
   source.onerror = () => {
@@ -679,11 +696,13 @@ function installHandlers() {
       }
       return;
     }
+    // A held key is no new decision.
+    if (event.repeat) return;
     // With call media not clearly "direct" no shortcut may accept or reject a call: accepting needs the confirmation.
     if (effectiveMedia() !== "direct") return;
     const target = document.activeElement;
-    const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
-    if (tag === "input" || tag === "textarea" || tag === "button" || (target && target.isContentEditable)) return;
+    // Only with nothing focused: on a link, button, field or status line the key belongs to that element.
+    if (target && target !== document.body && target !== document.documentElement) return;
     const ringing = callsOfKind(["incoming"]);
     if (ringing.length !== 1) return;
     event.preventDefault();

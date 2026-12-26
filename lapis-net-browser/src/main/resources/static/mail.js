@@ -463,6 +463,7 @@ function renderMailItem(summary) {
 }
 
 function loadMailList() {
+  window.LapisBlockList.sync();
   mailListEl.textContent = "";
   const url = currentFolder === "sent" ? "/api/mail/sent" : "/api/mail";
   fetchJson(url)
@@ -521,6 +522,7 @@ function renderThreadNode(node) {
 }
 
 function loadThread(cid) {
+  window.LapisBlockList.sync();
   threadViewEl.textContent = "";
   threadViewEl.classList.add("visible");
   fetchJson(`/api/mail/thread/${encodeURIComponent(cid)}`)

@@ -46,10 +46,17 @@
     return "\u201c\u2068" + name + "\u2069\u201d";
   }
 
+  /** A key without a name: the node's fingerprint, or, if only the public key is at hand, one that says so. */
+  function unnamedLabel(fallback) {
+    const text = String(fallback || "");
+    if (KEY_PATTERN.test(text.toLowerCase())) return "public key " + shortFingerprint(text);
+    return shortFingerprint(text);
+  }
+
   /** One line of plain text, for places that cannot hold markup (aria-label). */
   function textLabel(publicKeyHex, fallbackFingerprint) {
     const entry = entryFor(publicKeyHex);
-    if (!entry) return shortFingerprint(fallbackFingerprint);
+    if (!entry) return unnamedLabel(fallbackFingerprint);
     const warning = warningText(entry);
     return quotedName(entry.name) + " " + entry.fingerprint + (warning ? " ⚠ " + warning : "");
   }
@@ -57,7 +64,7 @@
   /** The text of an option element: the fingerprint first, so that a narrow select can not cut it off. */
   function optionLabel(publicKeyHex, fallbackFingerprint) {
     const entry = entryFor(publicKeyHex);
-    if (!entry) return shortFingerprint(fallbackFingerprint);
+    if (!entry) return unnamedLabel(fallbackFingerprint);
     const warning = warningText(entry);
     return entry.fingerprint + " " + quotedName(entry.name) + (warning ? " ⚠ " + warning : "");
   }
@@ -191,15 +198,33 @@
     OWN_KEY: "Not changed: this is your own key.",
     INVALID_KEY: "Not changed: this is not a valid public key.",
   };
-  const DAMAGED_NOTICE = {
-    DAMAGED_SET_ASIDE:
-      "Your mute and block list could not be read and was set aside. Right now nobody is muted or blocked.",
-    DAMAGED_KEPT: "Your mute and block list could not be read. Right now nobody is muted or blocked.",
+  const UNKNOWN_TEXT = "Mute and block state unknown. Reload.";
+  const UNKNOWN_BANNER =
+    "Mute and block state unknown. This key was blocked when the list was last read. Reload.";
+  // a read that takes longer counts as failed
+  const READ_TIMEOUT_MS = 8000;
+  const MUTE_HINT =
+    "Mute: messages and mail are still stored and readable, calls do not ring, posts are hidden.";
+  // every load state but OK: the saved list is not in use, or changes to it do not reach the disk
+  const LOAD_CAUSES = {
+    DAMAGED_SET_ASIDE: "Your mute and block list could not be read and was set aside.",
+    DAMAGED_KEPT: "Your mute and block list could not be read.",
+    FOREIGN_FILE:
+      "Your mute and block list file cannot be used (for example, it is from a newer version) and was left alone.",
+    FOREIGN_DIRECTORY:
+      "The folder of your mute and block list belongs to another identity or format, or is not a folder. " +
+      "It was left alone.",
+    UNREADABLE: "Your mute and block list could not be read from disk.",
   };
 
   let entries = new Map();
   let info = null;
   let loading = null;
+  let inFlight = null;
+  let fetchSeq = 0;
+  // true after a failed read: what is shown is the last known state and nothing may be changed
+  let unknown = false;
+  const listeners = [];
   let busy = false;
   let openGroup = null;
   let groupCounter = 0;
@@ -235,7 +260,8 @@
     container.textContent = "";
     if (BADGE_TEXT[state]) {
       const kind = state === "BLOCK" ? "blocked" : "muted";
-      container.appendChild(element("span", "bl-badge bl-badge--" + kind, BADGE_TEXT[state]));
+      const text = BADGE_TEXT[state] + (unknown ? " (unconfirmed)" : "");
+      container.appendChild(element("span", "bl-badge bl-badge--" + kind, text));
     }
   }
 
@@ -249,7 +275,8 @@
   }
 
   function paintBanner(banner) {
-    const text = stateOf(banner.dataset.blBanner) === "BLOCK" ? BANNER_TEXT : "";
+    const blocked = stateOf(banner.dataset.blBanner) === "BLOCK";
+    const text = blocked ? (unknown ? UNKNOWN_BANNER : BANNER_TEXT) : "";
     if (banner.textContent !== text) banner.textContent = text;
   }
 
@@ -271,8 +298,31 @@
     paintBanner(banner);
   }
 
+  /**
+   * What a page has to warn about, empty if the list is in order. [cause] replaces the first sentence. The second
+   * one is worded by the number of entries in use: some states arise at write time, with entries still in memory.
+   */
+  function warningText(cause) {
+    if (unknown) return UNKNOWN_TEXT;
+    if (!info || info.loadState === "OK") return "";
+    const first = cause || LOAD_CAUSES[info.loadState] || "Your saved mute and block list is not in use.";
+    const count = entries.size;
+    if (count === 0) {
+      return first + " Right now nobody is muted or blocked." + (info.readOnly ? "" : " Changes are not saved.");
+    }
+    return (
+      first +
+      (count === 1 ? " 1 key is" : " " + count + " keys are") +
+      " muted or blocked for now. " +
+      (info.readOnly ? "Changes are disabled." : "Changes are not saved.")
+    );
+  }
+
   function paintPageNotice(notice) {
-    const text = info && DAMAGED_NOTICE[info.loadState];
+    const text = warningText();
+    // a live region: rewritten only when the text changes, so that it is not announced again
+    if ((notice.blText || "") === text) return;
+    notice.blText = text;
     notice.textContent = "";
     if (!text) return;
     notice.appendChild(element("span", "", text + " "));
@@ -287,22 +337,50 @@
     document.querySelectorAll("[data-bl-banner]").forEach(paintBanner);
     const notice = document.getElementById("bl-page-notice");
     if (notice) paintPageNotice(notice);
+    listeners.forEach((listener) => listener());
+  }
+
+  /** The body of the list, or null if it could not be read or did not arrive in time. */
+  function readList() {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        resolve(null);
+        if (controller) controller.abort();
+      }, READ_TIMEOUT_MS);
+      const done = (body) => {
+        clearTimeout(timer);
+        resolve(body);
+      };
+      api("/api/block-list", controller ? { signal: controller.signal } : {})
+        .then((response) => (response.ok ? response.json() : null))
+        .then(done, () => done(null));
+    });
   }
 
   function fetchList() {
     if (window.LapisAuth.token() === null) return Promise.resolve(null);
-    return api("/api/block-list")
-      .then((response) => (response.ok ? response.json() : null))
-      .then((body) => {
-        if (!body || !Array.isArray(body.entries)) return null;
-        const next = new Map();
-        body.entries.forEach((entry) => next.set(entry.publicKeyHex, entry));
-        entries = next;
-        info = body;
+    fetchSeq += 1;
+    const seq = fetchSeq;
+    const request = readList().then((body) => {
+      // an older answer must not overwrite the one of a later request
+      if (seq !== fetchSeq) return loading;
+      inFlight = null;
+      if (!body || !Array.isArray(body.entries)) {
+        unknown = true;
         repaint();
-        return body;
-      })
-      .catch(() => null);
+        return null;
+      }
+      const next = new Map();
+      body.entries.forEach((entry) => next.set(entry.publicKeyHex, entry));
+      entries = next;
+      info = body;
+      unknown = false;
+      repaint();
+      return body;
+    });
+    inFlight = request;
+    return request;
   }
 
   /** One shared load per page; resolves to the answer of the node or null. */
@@ -311,9 +389,15 @@
     return loading;
   }
 
+  /** A new request in any case: for use after a change. */
   function refresh() {
     loading = fetchList();
     return loading;
+  }
+
+  /** For "it may have changed elsewhere": joins a request that is already running. */
+  function sync() {
+    return inFlight !== null ? inFlight : refresh();
   }
 
   function label(target) {
@@ -336,14 +420,18 @@
     });
   }
 
+  /** "removed", "absent" (it was no contact) or "failed". */
   function removeContact(hex) {
     return api("/api/dm/" + encodeURIComponent(keyOf(hex)) + "/remove", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     })
-      .then((response) => response.ok)
-      .catch(() => false);
+      .then((response) => {
+        if (!response.ok) return "failed";
+        return response.json().then((body) => (body && body.removed === true ? "removed" : "absent"));
+      })
+      .catch(() => "failed");
   }
 
   /** Runs the page's own update, then puts the focus back on the trigger or, if that is gone, on the fallback. */
@@ -363,6 +451,51 @@
     return label(target) + " " + PAST[state] + ".";
   }
 
+  /** Says below the buttons of [statusEl], which stay, that nothing can be changed. */
+  function showUnknown(statusEl) {
+    if (!statusEl || statusEl.querySelector(".bl-unknown")) return;
+    statusEl.appendChild(element("span", "bl-unknown", " " + UNKNOWN_TEXT));
+  }
+
+  function change(target, state, opts) {
+    const before = entries.get(keyOf(target.hex));
+    const previous = before ? { state: before.state, since: before.sinceEpochSecond } : { state: null, since: null };
+    return send(target.hex, state, opts.restoreSince).then((response) =>
+      response
+        .json()
+        .catch(() => null)
+        .then((body) => {
+          // an entry that is already gone is what was asked for
+          if (!response.ok && !(state === null && response.status === 404)) {
+            show(target.statusEl, (body && ERRORS[body.code]) || "Not changed.");
+            return refresh().then(() => false);
+          }
+          const contact = opts.alsoRemoveContact ? removeContact(target.hex) : Promise.resolve(null);
+          return contact.then((removed) =>
+            refresh().then(() => {
+              let text = (opts.undone ? "Undone: " : "") + statusText(target, state);
+              if (body && body.persisted === false) text += " Kept only until the node stops.";
+              if (removed === "removed") text += " Removed from contacts (Undo does not restore the contact).";
+              if (removed === "absent") text += " It was not in your contacts.";
+              if (removed === "failed") text += " Could not be removed from contacts.";
+              // the change was accepted, but the list could not be read back
+              if (unknown) text += " State unconfirmed.";
+              show(target.statusEl, text);
+              if (!opts.undone && target.statusEl) {
+                target.statusEl.appendChild(document.createTextNode(" "));
+                const undo = button("Undo", () =>
+                  apply(target, previous.state, { restoreSince: previous.since, undone: true }),
+                );
+                undo.className = "btn-secondary bl-undo";
+                target.statusEl.appendChild(undo);
+              }
+              return finish(target).then(() => true);
+            }),
+          );
+        }),
+    );
+  }
+
   /**
    * Sets the state of target.hex to [state] (null removes the entry) and offers Undo in target.statusEl. [options]:
    * alsoRemoveContact, restoreSince, undone (this is the Undo itself).
@@ -371,46 +504,23 @@
     const opts = options || {};
     if (busy) return Promise.resolve(false);
     busy = true;
-    const before = entries.get(keyOf(target.hex));
-    const previous = before ? { state: before.state, since: before.sinceEpochSecond } : { state: null, since: null };
-    return send(target.hex, state, opts.restoreSince)
-      .then((response) =>
-        response
-          .json()
-          .catch(() => null)
-          .then((body) => {
-            // an entry that is already gone is what was asked for
-            if (!response.ok && !(state === null && response.status === 404)) {
-              show(target.statusEl, (body && ERRORS[body.code]) || "Not changed.");
-              return refresh().then(() => false);
-            }
-            const contact = opts.alsoRemoveContact ? removeContact(target.hex) : Promise.resolve(null);
-            return contact.then((removed) =>
-              refresh().then(() => {
-                let text = (opts.undone ? "Undone: " : "") + statusText(target, state);
-                if (body && body.persisted === false) text += " Kept only until the node stops.";
-                if (removed === true) text += " Removed from contacts (Undo does not restore the contact).";
-                if (removed === false) text += " Could not be removed from contacts.";
-                show(target.statusEl, text);
-                if (!opts.undone && target.statusEl) {
-                  target.statusEl.appendChild(document.createTextNode(" "));
-                  const undo = button("Undo", () =>
-                    apply(target, previous.state, { restoreSince: previous.since, undone: true }),
-                  );
-                  undo.className = "btn-secondary bl-undo";
-                  target.statusEl.appendChild(undo);
-                }
-                return finish(target).then(() => true);
-              }),
-            );
-          }),
-      )
+    // a page must not take this line away while the change is under way
+    if (target.statusEl) target.statusEl.dataset.blPending = "1";
+    return (unknown ? sync() : Promise.resolve())
+      .then(() => {
+        if (unknown) {
+          showUnknown(target.statusEl);
+          return false;
+        }
+        return change(target, state, opts);
+      })
       .catch(() => {
         show(target.statusEl, "Not changed.");
         return false;
       })
       .then((result) => {
         busy = false;
+        if (target.statusEl) delete target.statusEl.dataset.blPending;
         return result;
       });
   }
@@ -443,7 +553,27 @@
     return group;
   }
 
+  /** The focused button is about to go: keeps the focus in the status line instead of losing it to the page. */
+  function holdFocus(target) {
+    if (target.statusEl && target.statusEl.hasAttribute("tabindex")) target.statusEl.focus();
+  }
+
+  function showUnknownGroup(group) {
+    group.textContent = "";
+    group.setAttribute("aria-label", "Mute or block");
+    group.appendChild(element("p", "bl-confirm-text", UNKNOWN_TEXT));
+    const buttons = element("div", "bl-buttons");
+    const close = button("Close", () => closeActions(true));
+    buttons.appendChild(close);
+    group.appendChild(buttons);
+    close.focus();
+  }
+
   function showBlockConfirm(group, target) {
+    if (unknown) {
+      showUnknownGroup(group);
+      return;
+    }
     group.textContent = "";
     groupCounter += 1;
     const text = element(
@@ -453,7 +583,7 @@
         label(target) +
         "? New direct messages, mail and calls from this key are dropped without telling them. Earlier messages " +
         "are kept. Posts are only hidden. A blocked person can write from a new key. Messages refused while " +
-        "blocked cannot be recovered, not even by Undo.",
+        "blocked may be lost for good, even after Undo.",
     );
     text.id = "bl-confirm-text-" + groupCounter;
     group.setAttribute("aria-labelledby", text.id);
@@ -468,6 +598,7 @@
     const confirm = button("Block", () => {
       const remove = box.checked;
       closeActions(false);
+      holdFocus(target);
       apply(target, "BLOCK", { alsoRemoveContact: remove });
     });
     confirm.className = "btn-secondary bl-confirm-block";
@@ -481,7 +612,14 @@
 
   /** Opens the confirmation for blocking directly below [target.anchor]. */
   function confirmBlock(target) {
-    showBlockConfirm(insertGroup(target.anchor), target);
+    const open = () => {
+      if (document.body.contains(target.anchor)) showBlockConfirm(insertGroup(target.anchor), target);
+    };
+    if (unknown) {
+      sync().then(open);
+    } else {
+      open();
+    }
   }
 
   /** The inline actions of one key: { anchor, hex, fp, onChange, statusEl, focusFallbackEl }. */
@@ -490,8 +628,13 @@
       closeActions(true);
       return;
     }
-    load().then(() => {
+    sync().then(() => {
+      if (!document.body.contains(target.anchor)) return;
       const group = insertGroup(target.anchor);
+      if (unknown) {
+        showUnknownGroup(group);
+        return;
+      }
       group.setAttribute("aria-label", "Mute or block " + label(target));
       const state = stateOf(target.hex);
       const buttons = element("div", "bl-buttons");
@@ -499,6 +642,7 @@
         buttons.appendChild(
           button(text, () => {
             closeActions(false);
+            holdFocus(target);
             apply(target, next);
           }),
         );
@@ -515,6 +659,7 @@
         buttons.appendChild(block);
       }
       buttons.appendChild(button("Close", () => closeActions(true)));
+      if (state !== "BLOCK") group.appendChild(element("p", "bl-confirm-text bl-mute-hint", MUTE_HINT));
       group.appendChild(buttons);
       buttons.firstChild.focus();
     });
@@ -541,19 +686,43 @@
     return { visible: visible, hidden: listed };
   }
 
-  /** The counter line of the timeline; [note] stays in the page and is empty while there is nothing to say. */
-  function paintMutedNote(note, hidden, showing, onShow) {
-    note.textContent = "";
-    if (hidden === 0 || showing) return;
-    const text = hidden === 1 ? "1 post from a muted key is hidden." : hidden + " posts from muted keys are hidden.";
-    note.appendChild(element("span", "", text + " "));
-    note.appendChild(button("Show them", onShow));
+  /**
+   * The counter line of the timeline; [note] stays in the page and is empty while there is nothing to say. Its button
+   * shows and hides again and is kept, so that it does not lose the focus.
+   */
+  function paintMutedNote(note, hidden, showing, onToggle) {
+    if (hidden === 0) {
+      note.textContent = "";
+      return;
+    }
+    let text = note.querySelector("span");
+    let toggle = note.querySelector("button");
+    if (!toggle) {
+      note.textContent = "";
+      text = element("span", "");
+      toggle = button("", () => toggle.blToggle());
+      note.appendChild(text);
+      note.appendChild(toggle);
+    }
+    toggle.blToggle = onToggle;
+    const posts = hidden === 1 ? "1 post from a muted or blocked key is " : hidden + " posts from muted or blocked keys are ";
+    const line = posts + (showing ? "shown. " : "hidden. ");
+    const action = showing ? "Hide again" : "Show them";
+    if (text.textContent !== line) text.textContent = line;
+    if (toggle.textContent !== action) toggle.textContent = action;
   }
 
   window.LapisBlockList = {
     load: load,
     refresh: refresh,
+    sync: sync,
+    info: () => info,
+    isUnknown: () => unknown,
+    warningText: warningText,
+    subscribe: (listener) => listeners.push(listener),
+    unknownText: UNKNOWN_TEXT,
     stateOf: stateOf,
+    listedKeys: () => Array.from(entries.keys()).sort().join(),
     apply: apply,
     renderBadge: renderBadge,
     markBadge: markBadge,
@@ -567,6 +736,11 @@
     splitHidden: splitHidden,
     paintMutedNote: paintMutedNote,
   };
+
+  // the list may have been changed in another tab while this one was in the background
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && loading !== null) sync();
+  });
 
   load();
 })();

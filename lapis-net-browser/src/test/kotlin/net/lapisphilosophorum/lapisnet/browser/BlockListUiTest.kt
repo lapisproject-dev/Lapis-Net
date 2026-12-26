@@ -222,7 +222,8 @@ class BlockListUiTest :
                 page.press("#bl-status", "Undo")
                 web.waitUntil("back") { page.text("#bl-muted-list").contains("Muted") }
                 server.state(key) shouldBe BlockState.MUTE
-                page.text("#bl-counter") shouldBe "Refused since start: 0 direct messages, 0 mails, 0 calls"
+                page.text("#bl-counter") shouldBe
+                    "Refused delivery attempts since start: 0 direct messages, 0 mails, 0 calls"
             } finally {
                 web.close()
                 server.stop()
@@ -261,6 +262,160 @@ class BlockListUiTest :
             }
         }
 
+        test("a list of a newer version: every page warns, by the number of entries in use").config(
+            timeout = 120.seconds,
+        ) {
+            val identity = DualKeyIdentity.generate()
+            val directory = Files.createTempDirectory("block-list-ui-foreign")
+            startWiredTestServer(identity, dataDirectory = directory).also {
+                runBlocking { it.blockListForTesting.put(newKey(), BlockState.BLOCK) }
+                it.stop()
+            }
+            Files.write(
+                directory.resolve(BLOCK_LIST_DIRECTORY).resolve(BLOCK_LIST_FILE),
+                "LNBL".toByteArray() + byteArrayOf(2, 0, 0, 0),
+            )
+            val server = startWiredTestServer(identity, dataDirectory = directory)
+            val web = client()
+            try {
+                val page = server.page(web, "block-list.html")
+                web.waitUntil("loaded") { page.text("#bl-load-state") != "Loading…" }
+                page.text("#bl-load-alert") shouldContain "left alone. Right now nobody is muted or blocked."
+                page.text("#bl-blocked-empty") shouldNotContain "Nobody blocked"
+                for (name in listOf("dm.html", "mail.html", "call.html")) {
+                    val other = server.page(web, name)
+                    web.waitUntil("notice on $name") { other.text("#bl-page-notice").contains("left alone") }
+                }
+                runBlocking { server.blockListForTesting.put(newKey(), BlockState.BLOCK) }
+                val dm = server.page(web, "dm.html")
+                web.waitUntil("count") { dm.text("#bl-page-notice").contains("1 key is muted or blocked for now") }
+            } finally {
+                web.close()
+                server.stop()
+            }
+        }
+
+        test("a failed read says so and disables changes; a change elsewhere arrives with the next look").config(
+            timeout = 120.seconds,
+        ) {
+            val server = startWiredTestServer()
+            val web = client()
+            try {
+                val key = newKey()
+                runBlocking { server.blockListForTesting.put(key, BlockState.BLOCK) }
+                val page = server.page(web, "block-list.html")
+                web.waitUntil("loaded") { page.text("#bl-blocked-list").contains("Blocked") }
+                page.ev(
+                    "var realFetch = window.fetch; window.fetch = function () { " +
+                        "return Promise.reject(new Error('offline')); }; window.LapisBlockList.refresh(); ''",
+                )
+                web.waitUntil("unknown") { page.text("#bl-load-alert") == "Mute and block state unknown. Reload." }
+                page.ev("document.getElementById('bl-save').disabled") shouldBe "true"
+                page.ev("document.querySelector('#bl-blocked-list button').disabled") shouldBe "true"
+                page.ev("document.getElementById('bl-muted-empty').hidden") shouldBe "true"
+
+                runBlocking { server.blockListForTesting.remove(key) }
+                page.ev("window.fetch = realFetch; document.dispatchEvent(new Event('visibilitychange')); ''")
+                web.waitUntil("current again") { page.text("#bl-load-alert") == "" }
+                web.waitUntil("removed") { !page.text("#bl-blocked-list").contains("Blocked") }
+                page.ev("document.getElementById('bl-save').disabled") shouldBe "false"
+            } finally {
+                web.close()
+                server.stop()
+            }
+        }
+
+        test("a read without an answer is unknown; a change that cannot be read back says so").config(
+            timeout = 120.seconds,
+        ) {
+            val server = startWiredTestServer()
+            val web = client()
+            try {
+                val page = server.page(web, "block-list.html")
+                web.waitUntil("loaded") { page.text("#bl-load-state") == "Loaded" }
+                page.ev(
+                    "var realFetch = window.fetch; " +
+                        "window.fetch = function () { return new Promise(function () {}); }; " +
+                        "window.LapisBlockList.refresh(); ''",
+                )
+                web.waitUntil("timed out") { page.text("#bl-load-alert") == "Mute and block state unknown. Reload." }
+
+                page.ev("window.fetch = realFetch; window.LapisBlockList.refresh(); ''")
+                web.waitUntil("current again") { page.text("#bl-load-alert") == "" }
+                // the change goes through, the read after it fails
+                page.ev(
+                    "window.fetch = function (url, options) { " +
+                        "if (url === '/api/block-list') return Promise.reject(new Error('offline')); " +
+                        "return realFetch(url, options); }; " +
+                        "document.getElementById('bl-key').value = '${hexOfKey(newKey())}'; " +
+                        "document.getElementById('bl-save').click(); ''",
+                )
+                web.waitUntil("unconfirmed") { page.text("#bl-status").contains("muted. State unconfirmed.") }
+            } finally {
+                web.close()
+                server.stop()
+            }
+        }
+
+        test("the timeline is split again when the listed keys change") {
+            val app = static("app.js")
+            app shouldContain "window.LapisBlockList.subscribe("
+            app shouldContain "window.LapisBlockList.listedKeys() !== splitKeys) renderTimelinePosts(lastPosts)"
+        }
+
+        test("call page: a later call keeps an open confirmation and Enter there accepts nothing").config(
+            timeout = 120.seconds,
+        ) {
+            val server = startWiredTestServer()
+            val web = client()
+            try {
+                val first = newKey()
+                val second = newKey()
+                val page = server.page(web, "call.html")
+                web.waitForBackgroundJavaScript(3_000)
+
+                fun offer(key: Secp256k1PublicKey) =
+                    page.ev(
+                        "offerBlock({ peer: '${hexOfKey(key)}', peerFingerprint: '${key.fingerprint()}', " +
+                            "reason: 'DECLINED' }); ''",
+                    )
+                offer(first)
+                page.press("#call-block-offer", "Block this key…")
+                offer(second)
+                page.ev("document.querySelectorAll('#call-block-offer .bl-offer-line').length") shouldBe "2"
+                page.ev("document.querySelector('#call-block-offer .bl-confirm-block') !== null") shouldBe "true"
+
+                page.ev(
+                    "var acted = 0; callAction = function () { acted++; }; state.callMedia = 'direct'; " +
+                        "state.calls = { x: { callId: 'x', kind: 'incoming' } }; " +
+                        "function enter() { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); } ''",
+                )
+                page.ev("document.querySelector('.bl-offer-line').focus(); enter(); acted") shouldBe "0"
+                page.ev(
+                    "var a = document.createElement('a'); a.href = '/block-list.html'; " +
+                        "document.getElementById('bl-page-notice').appendChild(a); a.focus(); enter(); acted",
+                ) shouldBe "0"
+                page.ev("document.activeElement.blur(); enter(); acted") shouldBe "1"
+                listOf(first, second).forEachIndexed { index, caller ->
+                    page.ev(
+                        "document.querySelectorAll('#call-block-offer .bl-trigger')[$index].getAttribute('aria-label')",
+                    ) shouldBe "Block this key… (${caller.fingerprint()})"
+                }
+
+                page.press("#call-block-offer", "Block")
+                web.waitUntil("blocked") { page.text("#call-block-offer").contains("Undo") }
+                offer(newKey())
+                page.ev("document.querySelector('#call-block-offer .bl-undo') !== null") shouldBe "true"
+            } finally {
+                web.close()
+                server.stop()
+            }
+        }
+
+        test("the mail actions wrap, so that the mute actions get a row of their own") {
+            static("style.css") shouldContain Regex("\\.mail-actions \\{[^}]*flex-wrap: wrap; align-items: flex-start;")
+        }
+
         test("timeline helpers: hidden posts are counted and Show them is not stored").config(timeout = 90.seconds) {
             val server = startWiredTestServer()
             val web = client()
@@ -279,7 +434,9 @@ class BlockListUiTest :
                         "window.LapisBlockList.paintMutedNote(n, 2, false, function () { shown++; }); " +
                         "var t = n.textContent; n.querySelector('button').click(); " +
                         "window.LapisBlockList.paintMutedNote(n, 2, true, null); t + '|' + shown + '|' + n.textContent",
-                ) shouldBe "2 posts from muted keys are hidden. Show them|1|"
+                ) shouldBe
+                    "2 posts from muted or blocked keys are hidden. Show them|1|" +
+                    "2 posts from muted or blocked keys are shown. Hide again"
             } finally {
                 web.close()
                 server.stop()

@@ -572,7 +572,7 @@ function timelineBodyText(post) {
   return post.text;
 }
 
-// Posts of muted and blocked keys are not rendered. "Show them" holds for this view only and is stored nowhere.
+// Posts of muted and blocked keys are not rendered. "Show them" (undone by "Hide again") holds for this view only and is stored nowhere.
 let showMutedPosts = false;
 let ownFingerprint = null;
 const timelineMutedNoteEl = document.getElementById("timeline-muted-note");
@@ -681,30 +681,45 @@ function renderTimelineItem(post) {
   return fragment;
 }
 
+// the posts of the last load and the listed keys they were split by, to split them again when the list changes
+let lastPosts = null;
+let splitKeys = "";
+
+function renderTimelinePosts(posts) {
+  splitKeys = window.LapisBlockList.listedKeys();
+  const split = window.LapisBlockList.splitHidden(posts, (post) => post.authorPublicKeyHex, showMutedPosts);
+  timelineListEl.textContent = "";
+  window.LapisBlockList.paintMutedNote(timelineMutedNoteEl, split.hidden, showMutedPosts, () => {
+    showMutedPosts = !showMutedPosts;
+    loadTimeline();
+  });
+  if (posts.length === 0) {
+    const empty = document.createElement("li");
+    empty.textContent = "No posts yet.";
+    timelineListEl.appendChild(empty);
+    return;
+  }
+  for (const post of split.visible) {
+    timelineListEl.appendChild(renderTimelineItem(post));
+  }
+}
+
+window.LapisBlockList.subscribe(() => {
+  if (lastPosts !== null && window.LapisBlockList.listedKeys() !== splitKeys) renderTimelinePosts(lastPosts);
+});
+
 async function loadTimeline() {
   const includeFiltered = includeFilteredCheckbox.checked;
   timelineListEl.textContent = "";
+  lastPosts = null;
   try {
     const posts = await fetchJson(`/api/timeline?includeFiltered=${includeFiltered}`);
     // read anew: the list may have been changed on another page
     await window.LapisBlockList.refresh();
     await identityLoaded;
-    const split = window.LapisBlockList.splitHidden(posts, (post) => post.authorPublicKeyHex, showMutedPosts);
-    // cleared again: a second load may have run while this one waited
-    timelineListEl.textContent = "";
-    window.LapisBlockList.paintMutedNote(timelineMutedNoteEl, split.hidden, showMutedPosts, () => {
-      showMutedPosts = true;
-      loadTimeline();
-    });
-    if (posts.length === 0) {
-      const empty = document.createElement("li");
-      empty.textContent = "No posts yet.";
-      timelineListEl.appendChild(empty);
-      return;
-    }
-    for (const post of split.visible) {
-      timelineListEl.appendChild(renderTimelineItem(post));
-    }
+    lastPosts = posts;
+    // clears the list again: a second load may have run while this one waited
+    renderTimelinePosts(posts);
   } catch (error) {
     const errorItem = document.createElement("li");
     errorItem.textContent = `failed to load timeline: ${error.message}`;

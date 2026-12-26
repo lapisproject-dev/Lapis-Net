@@ -665,7 +665,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   .compose-forwarded-note, #compose-forwarded legend { font-size: 0.85rem; color: var(--muted); }
   .compose-forwarded-note { margin: 0 0 0.4rem; }
   .mail-forwarded-size { color: var(--muted); font-size: 0.85rem; }
-  .mail-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+  .mail-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; margin-top: 0.5rem; }
   #mail-anonymity-notice { margin: 0; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 4px; font-size: 0.85rem; }
   #mail-anonymity-notice[hidden] { display: none; }
   .mail-decryption-failed { color: var(--badge-low-text); font-style: italic; }
@@ -911,7 +911,7 @@ main#ab-main { max-width: 760px; display: flex; flex-direction: column; gap: 1.2
 }
 .bl-actions button:focus-visible, .bl-buttons button:focus-visible, .bl-undo:focus-visible, .bl-trigger:focus-visible,
 .bl-panel input:focus-visible, .bl-actions input:focus-visible, #bl-reset:focus-visible, #bl-status:focus-visible,
-.bl-status:focus-visible, .bl-panel h2:focus-visible, #timeline-muted-note button:focus-visible,
+.bl-status:focus-visible, .bl-offer-line:focus-visible, .bl-panel h2:focus-visible, #timeline-muted-note button:focus-visible,
 #timeline-muted-note:focus-visible, #bl-nav a:focus-visible {
   outline: 2px solid var(--link);
   outline-offset: 2px;

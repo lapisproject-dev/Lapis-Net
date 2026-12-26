@@ -29,11 +29,12 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
   of previewed, a call is dropped silently and listed as "Missed (muted)".
 * Blocked, in addition: new direct messages are dropped after decryption, new mail is dropped after the signature check
   and before anything is stored, calls are only counted. Nothing is sent back, also not BUSY or REJECT. Earlier
-  messages are kept. What was refused does not come back after an unblock.
+  messages are kept. What was refused may be lost for good, even after an unblock.
 * Limits: keys are free, posts still pass through the node, Karma and Veritas of a blocked key still count, and your
   own messages and calls to a blocked key are not prevented.
 * Stored encrypted under `block-list/` in every mode, at most 1000 keys. A damaged file is renamed to `.unreadable`,
-  nobody is muted or blocked, the pages say so and the list is read-only until a new empty one is started.
+  nobody is muted or blocked, the pages say so and the list is read-only until a new empty one is started. The pages also warn
+  when the list is of a newer version, of another identity or unreadable, or when its state cannot be fetched.
 * Mail refused by the list is `Ignore` for GossipSub (no peer penalty), unlike a refusal by the acceptance gates.
 * New integrity category `block-list` (code 20). No wire format change. Downgrade: `v0.17.0` ignores `block-list/`; a
   build without the category discards the rollback watermark once it holds code 20.

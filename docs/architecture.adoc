@@ -6554,7 +6554,7 @@ The browser node keeps the owner's decision to mute or block a public key, in `l
 
 | Removing the entry
 | restores the earlier behaviour
-| as muted; refused messages and calls stay lost
+| as muted; refused messages and calls may be lost for good
 |===
 
 === What the other side can notice
