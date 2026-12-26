@@ -403,7 +403,7 @@ function dmHistorySummary(retention) {
   }
   if (state === "paused-clock") return "deletion paused, see the DM page";
   const days = Number.isInteger(retention.retentionDays) ? retention.retentionDays : null;
-  const kept = days === null ? "never deleted" : "deleted " + days + " days after the end of its month";
+  const kept = days === null ? "not deleted by age" : "deleted " + days + " days after the end of its month";
   return state === "deferred-change" ? kept + " (shorter time not yet in effect)" : kept;
 }
 

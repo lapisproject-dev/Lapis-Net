@@ -744,6 +744,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 #dm-history-notice { border: 1px solid var(--border); }
 #dm-history-alert[hidden], #dm-history-notice[hidden] { display: none; }
 #dm-history-alert p, #dm-history-notice p { flex: 1; min-width: 12rem; margin: 0; }
+#dm-history-notice #dm-history-notice-error { flex-basis: 100%; }
+#dm-history-notice #dm-history-notice-error:empty { display: none; }
 #dm-history-acknowledge { min-width: 24px; min-height: 24px; }
 #dm-history-acknowledge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 #dm-history-retention { margin-bottom: 0.5rem; }

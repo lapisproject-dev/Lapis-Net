@@ -51,10 +51,13 @@ const DM_HISTORY_KEY_TEXTS = {
   "keys-unreadable":
     "Not saved: the stored message history of this node cannot be read. Nothing is deleted, but new messages are lost when the node stops.",
   "keys-missing":
-    "Not saved: the key file of the message history is missing. Nothing is deleted, but new messages are lost when the node stops. Restore keys.bin from a backup, or delete the dm-history directory while the node is stopped.",
+    "Not saved: the key file of the message history is missing. Nothing is deleted, but new messages are lost when the node stops. Restore keys.bin from a backup. Only if you have none: stop the node and delete the dm-history directory. This permanently deletes the stored history.",
   "keys-newer-format":
     "Not saved: the message history was written by a newer version of Lapis Net. Nothing is deleted, but new messages are lost when the node stops.",
 };
+const DM_HISTORY_NOT_REACHED = " Attachments, backups and the other side's copy are not deleted.";
+// the caps of DmStore, which apply independently of the retention time
+const DM_HISTORY_LIMITS = "Only the newest 500 messages (at most 4 MiB) of each conversation are kept.";
 const DM_HISTORY_UNAVAILABLE = "The retention status of the message history is not available.";
 const DM_HISTORY_ACKNOWLEDGE_FAILED = "Acknowledging failed; try again.";
 const DM_DELIVERY_TEXTS = {
@@ -140,7 +143,7 @@ function dmHistoryPausedText(retention) {
       " days. Nothing is deleted while they disagree. Correct the clock if it is wrong.";
   }
   return "Paused: the clock is " + ahead +
-    " days ahead of the last time this node ran. Nothing is deleted until the node has run for 72 hours. Correct the clock if it is wrong.";
+    " days ahead of the last time this node ran. Deletion is paused for 72 hours of run time. After that the clock is taken as correct and messages that are expired by it are permanently deleted. Correct a wrong clock before then.";
 }
 
 function dmHistoryStatusText(retention) {
@@ -149,23 +152,28 @@ function dmHistoryStatusText(retention) {
     ? " Next: messages stored in " + dmHistoryMonth(retention.nextDeletionMonth) + " are deleted on " +
       dmHistoryDate(retention.nextDeletionDate) + " (or at the next start after that day)."
     : "";
-  if (retention.state === "never") return "Messages on this node are kept until you delete them.";
+  if (retention.state === "never") return "Messages are not deleted because of their age. " + DM_HISTORY_LIMITS;
   if (retention.state === "deferred-change") {
     const value = Number.isInteger(retention.retentionDays) ? dmHistoryDays(retention.retentionDays) : "";
     return "The shorter retention time of " + value + " applies from " +
-      dmHistoryDate(retention.deferredUntilDate) + ". Until then the previous one applies." + next;
+      dmHistoryDate(retention.deferredUntilDate) + ". Until then the previous one applies." + next + DM_HISTORY_NOT_REACHED;
   }
   return "Messages on this node are deleted " + dmHistoryDays(retention.retentionDays) +
-    " after the end of the month they were stored in." + next;
+    " after the end of the month they were stored in." + next + DM_HISTORY_NOT_REACHED;
 }
 
 function dmHistoryNoticeText(retention) {
   const month = dmHistoryMonth(retention.migrationMonth);
   const stored = "Your existing message history now counts as stored in " + month + ".";
-  if (!Number.isInteger(retention.retentionDays)) return stored + " It is kept until you delete it.";
+  if (!Number.isInteger(retention.retentionDays)) return stored + " It is not deleted because of its age.";
   return stored + " Messages are now deleted " + dmHistoryDays(retention.retentionDays) +
-    " after the end of their month. To keep them, set the retention to never and restart the node. " +
-    "Deletion does not reach backups, attachments or the other side.";
+    " after the end of their month. To stop deletion by age, set dmHistory.retentionDays=never in browser.properties " +
+    "(or --dm-history-retention-days=never) and restart the node. Deletion does not reach backups, attachments or the other side.";
+}
+
+// unchanged texts are left alone, so that a refresh does not announce the alert again
+function setTextIfChanged(el, value) {
+  if (el.textContent !== value) el.textContent = value;
 }
 
 function renderDmHistoryRetention(retention) {
@@ -173,11 +181,11 @@ function renderDmHistoryRetention(retention) {
   const noticeEl = document.getElementById("dm-history-notice");
   const statusEl = document.getElementById("dm-history-retention");
   const unusable = Object.prototype.hasOwnProperty.call(DM_HISTORY_KEY_TEXTS, retention.state);
-  setText(document.getElementById("dm-history-alert-text"), unusable ? DM_HISTORY_KEY_TEXTS[retention.state] : "");
+  setTextIfChanged(document.getElementById("dm-history-alert-text"), unusable ? DM_HISTORY_KEY_TEXTS[retention.state] : "");
   alertEl.hidden = !unusable;
-  setText(statusEl, unusable ? "" : dmHistoryStatusText(retention));
+  setTextIfChanged(statusEl, unusable ? "" : dmHistoryStatusText(retention));
   const notice = !unusable && retention.showNotice === true;
-  setText(document.getElementById("dm-history-notice-text"), notice ? dmHistoryNoticeText(retention) : "");
+  setTextIfChanged(document.getElementById("dm-history-notice-text"), notice ? dmHistoryNoticeText(retention) : "");
   noticeEl.hidden = !notice;
 }
 
@@ -192,6 +200,8 @@ function loadDmHistoryRetention() {
 }
 
 document.getElementById("dm-history-acknowledge").addEventListener("click", () => {
+  const errorEl = document.getElementById("dm-history-notice-error");
+  setText(errorEl, "");
   LapisAuth.apiFetch("/api/dm/history-retention/acknowledge", { method: "POST" })
     .then((response) => {
       if (!response.ok) throw new Error("acknowledge");
@@ -204,7 +214,7 @@ document.getElementById("dm-history-acknowledge").addEventListener("click", () =
       statusEl.tabIndex = -1;
       statusEl.focus();
     })
-    .catch(() => setText(document.getElementById("dm-history-notice-text"), DM_HISTORY_ACKNOWLEDGE_FAILED));
+    .catch(() => setText(errorEl, DM_HISTORY_ACKNOWLEDGE_FAILED));
 });
 
 function dmForwardErrorText(error) {
@@ -783,6 +793,7 @@ openForm.addEventListener("submit", (event) => {
 
 refreshButton.addEventListener("click", () => {
   loadConversationList();
+  loadDmHistoryRetention();
   if (currentPeerHex) loadThread(currentPeerHex);
 });
 

@@ -151,7 +151,7 @@ link:architecture.adoc[architecture.adoc].
 | ✅
 
 | v0.16.0 (DM history)
-| The direct-message history of the browser node, sent entries included, survives a restart: one encrypted, authenticated file per conversation under `dm-history/`, written in batches after 5 seconds, with a write budget that delays conversations the node never wrote in when flooded. On by default in every mode, anonymity mode included (confirmed by the user on 2026-12-15). Accept decisions are persisted in the "v0.16.0 (accepted contacts)" row. Stored messages are not protected by forward secrecy. Since Unreleased the history has monthly keys that are destroyed when a month expires (default 90 days; see `architecture.adoc`, "Direct message history at rest"). Verified by tests only, on loopback; the new texts of the DM page were rendered with fixed data, an independent review of the rendering is open
+| The direct-message history of the browser node, sent entries included, survives a restart: one encrypted, authenticated file per conversation under `dm-history/`, written in batches after 5 seconds, with a write budget that delays conversations the node never wrote in when flooded. On by default in every mode, anonymity mode included (confirmed by the user on 2026-12-15). Accept decisions are persisted in the "v0.16.0 (accepted contacts)" row. Stored messages are not protected by forward secrecy. Since Unreleased the history has monthly keys that are destroyed when a month expires (default 90 days; see `architecture.adoc`, "Direct message history at rest"). Verified by tests only, on loopback; the new texts of the DM page were rendered with fixed data and reviewed independently (real screen reader output not checked)
 | ✅ (tests only)
 
 | v0.16.0 (accepted contacts)
