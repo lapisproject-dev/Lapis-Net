@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lapis Net - Muted &amp; blocked</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-dunkel.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+</head>
+<body>
+<header id="identity-header">
+  <div class="brand">
+    <span class="brand-logo" role="img" aria-label="Lapis Net logo"></span>
+    <h1>Lapis Net Muted &amp; blocked</h1>
+    <p id="tagline">Who you do not want to hear from.</p>
+  </div>
+  <div id="identity-info">
+    <span id="identity-label">You:</span>
+    <span id="identity-fingerprint">loading identity&hellip;</span>
+  </div>
+  <nav id="bl-nav" class="page-nav">
+    <a href="/index.html">&larr; Timeline</a>
+    <a href="/dm.html">DM</a>
+    <a href="/mail.html">Mail</a>
+    <a href="/call.html">Calls</a>
+    <a href="/address-book.html">Address book</a>
+  </nav>
+</header>
+
+<main id="bl-main">
+  <section class="bl-panel">
+    <p id="bl-load-alert" class="ab-warning" role="alert"></p>
+    <p id="bl-hint" class="ab-muted">Only on this device. Never sent, published or shared. Keys are free: a blocked person can write from a new key. Posts still pass through your node and stay in the network. Existing messages are not deleted. Karma and Veritas of a blocked key still count.</p>
+    <p id="bl-load-state">Loading&hellip;</p>
+    <p id="bl-reset-reason" class="ab-muted" hidden>Changes are disabled until you start a new empty list. The unreadable file is kept.</p>
+    <button type="button" id="bl-reset" class="btn-secondary" hidden>Start a new empty list</button>
+    <div id="bl-status" role="status" tabindex="-1"></div>
+  </section>
+
+  <section class="bl-panel">
+    <h2 id="bl-blocked-heading" tabindex="-1">Blocked</h2>
+    <p id="bl-blocked-empty" class="ab-muted" hidden>Nobody blocked.</p>
+    <ul id="bl-blocked-list" class="bl-list"></ul>
+  </section>
+
+  <section class="bl-panel">
+    <h2 id="bl-muted-heading" tabindex="-1">Muted</h2>
+    <p id="bl-muted-empty" class="ab-muted" hidden>Nobody muted.</p>
+    <ul id="bl-muted-list" class="bl-list"></ul>
+  </section>
+
+  <section class="bl-panel">
+    <h2 id="bl-form-heading">Mute or block a key</h2>
+    <form id="bl-form" novalidate aria-labelledby="bl-form-heading">
+      <label for="bl-key">Public key (66 hex characters)</label>
+      <input id="bl-key" type="text" inputmode="text" autocomplete="off" spellcheck="false">
+      <p id="bl-key-error" class="ab-error" role="alert"></p>
+      <fieldset class="bl-choice">
+        <legend>What to do</legend>
+        <label><input type="radio" name="bl-state" id="bl-state-mute" value="MUTE" checked> Mute</label>
+        <label><input type="radio" name="bl-state" id="bl-state-block" value="BLOCK"> Block</label>
+      </fieldset>
+      <div class="bl-buttons">
+        <button type="submit" id="bl-save">Save</button>
+      </div>
+    </form>
+  </section>
+
+  <p id="bl-counter" class="ab-muted"></p>
+</main>
+
+<template id="bl-item-template">
+  <li class="bl-item">
+    <p class="bl-item-title"><span class="bl-item-label"></span> <span class="bl-item-badge"></span> <span class="bl-item-since"></span></p>
+    <div class="bl-buttons"></div>
+  </li>
+</template>
+
+<script src="/auth.js"></script>
+<script src="/addressbook.js"></script>
+<script src="/block-list-page.js"></script>
+</body>
+</html>

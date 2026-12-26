@@ -74,6 +74,7 @@ class InboxGossip private constructor(
     private val index: InboxIndex,
     private val subscription: PubsubSubscription?,
     private val acceptanceRef: AcceptanceRef,
+    private val refusalRef: RefusalRef,
 ) {
     /** The GossipSub topic this instance is subscribed to - [InboxTopics.forRecipient] applied to
      * the identity this instance was [attach]ed for. */
@@ -96,7 +97,7 @@ class InboxGossip private constructor(
      * fetcher so the policy cannot be wired differently for that path. See [checkEnvelope].
      */
     internal fun dhtCheckEnvelope(envelopeBytes: ByteArray): EnvelopeCheck =
-        checkEnvelope(envelopeBytes, localIdentity, acceptanceRef.value, null, "the DHT")
+        checkEnvelope(envelopeBytes, localIdentity, acceptanceRef.value, null, "the DHT", refusalRef.value)
 
     /**
      * Replaces the acceptance policy of BOTH entry paths (gossip validator and DHT fetcher) atomically; takes
@@ -104,6 +105,14 @@ class InboxGossip private constructor(
      */
     fun updateAcceptanceCheck(check: MailAcceptanceCheck?) {
         acceptanceRef.value = check
+    }
+
+    /**
+     * Replaces the sender refusal of all entry paths atomically; takes effect from the next message. `null` refuses
+     * nobody. To have no window without it, pass it to [attach]/[attachAnonymous] instead.
+     */
+    fun updateSenderRefusal(refusal: MailSenderRefusal?) {
+        refusalRef.value = refusal
     }
 
     /** The currently installed acceptance policy, or `null`. */
@@ -143,11 +152,19 @@ class InboxGossip private constructor(
                 logger.debug { "rejected structurally malformed mail frame from a circuit" }
                 return InboxIngestOutcome.INVALID to null
             }
-        val check = checkEnvelope(frame.envelopeBytes, localIdentity, acceptanceRef.value, frame.bodyBytes, "a circuit")
+        val check =
+            checkEnvelope(
+                frame.envelopeBytes,
+                localIdentity,
+                acceptanceRef.value,
+                frame.bodyBytes,
+                "a circuit",
+                refusalRef.value,
+            )
         val envelope =
             when (check) {
                 is EnvelopeCheck.Passed -> check.envelope
-                is EnvelopeCheck.Failed -> return InboxIngestOutcome.INVALID to null
+                is EnvelopeCheck.Failed, EnvelopeCheck.Refused -> return InboxIngestOutcome.INVALID to null
             }
         val outcome =
             ingestChecked(
@@ -172,24 +189,35 @@ class InboxGossip private constructor(
          * [onGossipMessage] for the validator. [acceptance] is `null` by default - see
          * [MailAcceptanceCheck]'s doc comment for what a non-null value opts into. [restore] fills the still empty
          * index (e.g. [EncryptedFileMailFolderStore.openAndRestoreInbox]) and runs BEFORE the subscription.
+         * [senderRefusal] is in force from the first message on.
          */
         fun attach(
             pubsub: GossipPubSub,
             storage: NabuStorage,
             localIdentity: Secp256k1PublicKey,
             acceptance: MailAcceptanceCheck? = null,
+            senderRefusal: MailSenderRefusal? = null,
             restore: ((InboxIndex) -> Unit)? = null,
         ): InboxGossip {
             val index = InboxIndex()
             restore?.invoke(index)
+            val refusalRef = RefusalRef(senderRefusal)
             val topic = InboxTopics.forRecipient(localIdentity)
             // Read on every message (never captured as a value): see updateAcceptanceCheck.
             val acceptanceRef = AcceptanceRef(acceptance)
             val subscription =
                 pubsub.subscribe(topic) { bytes, from ->
-                    onGossipMessage(bytes, from, storage, index, localIdentity, acceptanceRef.value)
+                    onGossipMessage(
+                        bytes,
+                        from,
+                        storage,
+                        index,
+                        localIdentity,
+                        acceptanceRef.value,
+                        refusalRef.value,
+                    )
                 }
-            return InboxGossip(pubsub, storage, localIdentity, index, subscription, acceptanceRef)
+            return InboxGossip(pubsub, storage, localIdentity, index, subscription, acceptanceRef, refusalRef)
         }
 
         /**
@@ -203,11 +231,20 @@ class InboxGossip private constructor(
             storage: NabuStorage,
             localIdentity: Secp256k1PublicKey,
             acceptance: MailAcceptanceCheck? = null,
+            senderRefusal: MailSenderRefusal? = null,
             restore: ((InboxIndex) -> Unit)? = null,
         ): InboxGossip {
             val index = InboxIndex()
             restore?.invoke(index)
-            return InboxGossip(pubsub, storage, localIdentity, index, null, AcceptanceRef(acceptance))
+            return InboxGossip(
+                pubsub,
+                storage,
+                localIdentity,
+                index,
+                null,
+                AcceptanceRef(acceptance),
+                RefusalRef(senderRefusal),
+            )
         }
 
         /**
@@ -268,6 +305,7 @@ class InboxGossip private constructor(
             index: InboxIndex,
             localIdentity: Secp256k1PublicKey,
             acceptance: MailAcceptanceCheck? = null,
+            refusal: MailSenderRefusal? = null,
         ): ValidationResult {
             val frame =
                 try {
@@ -280,11 +318,14 @@ class InboxGossip private constructor(
             // cidFor is a pure function of raw bytes - the content-CID binding is checked inside checkEnvelope
             // (given the body) at the same position in the order as ever: after the signature, before the policy.
             val check =
-                checkEnvelope(frame.envelopeBytes, localIdentity, acceptance, frame.bodyBytes, "peer $from")
+                checkEnvelope(frame.envelopeBytes, localIdentity, acceptance, frame.bodyBytes, "peer $from", refusal)
             val envelope =
                 when (check) {
                     is EnvelopeCheck.Passed -> check.envelope
                     is EnvelopeCheck.Failed -> return ValidationResult.Invalid
+                    // Ignore, not Invalid: the refusal is this owner's private choice, so a relaying peer must not be
+                    // penalised for it (the message is not forwarded either way).
+                    EnvelopeCheck.Refused -> return ValidationResult.Ignore
                 }
             return when (
                 ingestChecked(envelope, frame.envelopeBytes, frame.bodyBytes, storage, index, "peer $from", true)
@@ -299,7 +340,8 @@ class InboxGossip private constructor(
          * Everything that can be decided from the envelope alone (V0.9.14: shared by the gossip validator and
          * the DHT fetcher): decode -> reserved mode -> addressed to [localIdentity] -> signature -> (only when
          * [bodyBytes] is given) content-CID binding -> acceptance policy. The DHT path calls it without the
-         * body: the policy then runs BEFORE the body is ever fetched. No clock, no network.
+         * body: the policy then runs BEFORE the body is ever fetched. No clock, no network. [refusal] is asked right
+         * after the signature, before the CID binding and the policy (no deposit lookup, no reject notification).
          */
         internal fun checkEnvelope(
             envelopeBytes: ByteArray,
@@ -307,6 +349,7 @@ class InboxGossip private constructor(
             acceptance: MailAcceptanceCheck?,
             bodyBytes: ByteArray? = null,
             source: String = "unknown",
+            refusal: MailSenderRefusal? = null,
         ): EnvelopeCheck {
             val envelope =
                 try {
@@ -336,6 +379,9 @@ class InboxGossip private constructor(
                 logger.debug { "rejected signature-invalid envelope from $source" }
                 return EnvelopeCheck.Failed("signature invalid")
             }
+
+            // no log line: it would tie a message to the owner's block list
+            if (refusal?.refusesSafely(envelope.sender) == true) return EnvelopeCheck.Refused
 
             // Valid for BOTH EncryptionMode.NONE (a plaintext MessageBody blob) and
             // EncryptionMode.HYBRID_ECIES (a SealedBody blob): the binding it enforces is identical.
@@ -479,6 +525,11 @@ internal class AcceptanceRef(
     @Volatile var value: MailAcceptanceCheck?,
 )
 
+/** Holder for the live sender refusal; read once per message. */
+internal class RefusalRef(
+    @Volatile var value: MailSenderRefusal?,
+)
+
 /** Result of [InboxGossip.checkEnvelope]. */
 internal sealed interface EnvelopeCheck {
     data class Passed(
@@ -488,6 +539,9 @@ internal sealed interface EnvelopeCheck {
     data class Failed(
         val reason: String,
     ) : EnvelopeCheck
+
+    /** The sender is refused by [MailSenderRefusal]. */
+    data object Refused : EnvelopeCheck
 }
 
 /** Result of [InboxGossip.ingestChecked]. */

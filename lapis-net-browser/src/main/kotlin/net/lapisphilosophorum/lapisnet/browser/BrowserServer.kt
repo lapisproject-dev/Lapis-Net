@@ -11,7 +11,11 @@ import io.libp2p.core.multiformats.Multiaddr
 import kotlinx.coroutines.runBlocking
 import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookService
 import net.lapisphilosophorum.lapisnet.browser.addressbook.EncryptedFileAddressBookStore
+import net.lapisphilosophorum.lapisnet.browser.blocklist.BlockListService
+import net.lapisphilosophorum.lapisnet.browser.blocklist.BlockState
+import net.lapisphilosophorum.lapisnet.browser.blocklist.EncryptedFileBlockListStore
 import net.lapisphilosophorum.lapisnet.call.CallConfig
+import net.lapisphilosophorum.lapisnet.call.CallInboundFilter
 import net.lapisphilosophorum.lapisnet.call.CallManager
 import net.lapisphilosophorum.lapisnet.call.CallMediaEngine
 import net.lapisphilosophorum.lapisnet.call.CallMediaPolicy
@@ -75,6 +79,7 @@ import net.lapisphilosophorum.lapisnet.mail.InboxDhtFetcher
 import net.lapisphilosophorum.lapisnet.mail.InboxGossip
 import net.lapisphilosophorum.lapisnet.mail.InboxPayload
 import net.lapisphilosophorum.lapisnet.mail.MailSender
+import net.lapisphilosophorum.lapisnet.mail.MailSenderRefusal
 import net.lapisphilosophorum.lapisnet.mail.SentFolder
 import net.lapisphilosophorum.lapisnet.mailonion.AnonymityRuntimeMailPort
 import net.lapisphilosophorum.lapisnet.mailonion.AnonymousMailSubscriber
@@ -196,6 +201,18 @@ internal const val ADDRESS_BOOK_FILE = "address-book.bin"
  */
 internal const val PERSIST_ADDRESS_BOOK = true
 
+/** The directory of the encrypted mute and block list inside the data directory. */
+internal const val BLOCK_LIST_DIRECTORY = "block-list"
+
+/** The file of the mute and block list inside [BLOCK_LIST_DIRECTORY]. */
+internal const val BLOCK_LIST_FILE = "block-list.bin"
+
+/**
+ * Whether the mute and block list is kept on disk: in every mode, including anonymity mode, like the address book. A
+ * single place for a later operator setting; there is none yet.
+ */
+internal const val PERSIST_BLOCK_LIST = true
+
 /** How long a self [PeerRecord]/prekey-bundle publish stays valid for. Since V0.9.15 [SelfRecordRepublisher]
  * re-publishes it (on address changes and well before this expires), so this is no longer the dialability limit of a
  * long-running session. */
@@ -310,6 +327,8 @@ class BrowserServer private constructor(
     private val acceptedContactsStore: EncryptedFileDmAcceptedContactsStore?,
     private val addressBook: AddressBookService,
     private val addressBookStore: EncryptedFileAddressBookStore?,
+    private val blockList: BlockListService,
+    private val blockListStore: EncryptedFileBlockListStore?,
     private val httpEngine: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>,
     /** The HTTP port actually bound, resolved after [httpEngine] started - may differ from the
      * `httpPort` passed to [start] when that was `0` (OS-assigned). */
@@ -328,6 +347,9 @@ class BrowserServer private constructor(
 
     /** Test seam: the local address book. */
     internal val addressBookForTesting: AddressBookService get() = addressBook
+
+    /** Test seam: the local mute and block list. */
+    internal val blockListForTesting: BlockListService get() = blockList
 
     /** Test seam (wave Q21): `null` outside anonymity mode. */
     internal val anonymousAttachmentsForTesting: AnonymousAttachmentFetcher? get() = anonymousAttachments
@@ -540,6 +562,7 @@ class BrowserServer private constructor(
             runCatching { acceptedContactsStore?.close() }
             // HTTP is stopped, so no change is in flight; zeroes the key.
             runCatching { addressBookStore?.close() }
+            runCatching { blockListStore?.close() }
             posts.stop()
             karma.stop()
             virtus.stop()
@@ -556,6 +579,7 @@ class BrowserServer private constructor(
             runCatching { mailFolderStores?.close() }
             runCatching { acceptedContactsStore?.close() }
             runCatching { addressBookStore?.close() }
+            runCatching { blockListStore?.close() }
             runCatching { node.stop() }
             // the final checkpoint: only now has everything been written
             runCatching { integrity.close() }
@@ -653,6 +677,8 @@ class BrowserServer private constructor(
             persistAcceptedContacts: Boolean = PERSIST_ACCEPTED_CONTACTS,
             /** Test seam: see [PERSIST_ADDRESS_BOOK]. */
             persistAddressBook: Boolean = PERSIST_ADDRESS_BOOK,
+            /** Test seam: see [PERSIST_BLOCK_LIST]. */
+            persistBlockList: Boolean = PERSIST_BLOCK_LIST,
             /** Test seam: the wall clock of the DM history retention, in epoch seconds. */
             dmHistoryWallClock: () -> Long = {
                 java.time.Instant
@@ -911,6 +937,16 @@ class BrowserServer private constructor(
                     }
                 cleanupOnFailure += { runCatching { addressBookStore?.close() } }
                 val addressBook = AddressBookService(identity.secp256k1KeyPair.publicKey, addressBookStore)
+                // The mute and block list, read BEFORE anything that receives (inbox, mailbox, DM manager, calls)
+                // exists, so that there is no window in which a blocked key gets through.
+                val blockListStore =
+                    if (persistBlockList) {
+                        EncryptedFileBlockListStore(dataDirectory.resolve(BLOCK_LIST_DIRECTORY), identity)
+                    } else {
+                        null
+                    }
+                cleanupOnFailure += { runCatching { blockListStore?.close() } }
+                val blockList = BlockListService(identity.secp256k1KeyPair.publicKey, blockListStore)
                 val karmaLookupFactory: (TrustGraph) -> KarmaScoreLookup = { graph ->
                     karmaLookupOverride
                         ?: PostKarmaScoreLookup(
@@ -949,6 +985,16 @@ class BrowserServer private constructor(
                     if (persistMailFolders) MailFolderStores(dataDirectory, identity.secp256k1KeyPair) else null
                 cleanupOnFailure += { runCatching { mailFolderStores?.close() } }
                 val restoreInbox = mailFolderStores?.let { stores -> stores::restoreInbox }
+                // counted per delivery attempt (gossip and DHT count twice, like the other mail blocks)
+                val senderRefusal =
+                    MailSenderRefusal { sender ->
+                        val refused = blockList.isBlocked(sender)
+                        if (refused) {
+                            blockList.recordRefusedMail()
+                            acceptance.mailBlocks.record(MailBlockReason.BLOCK_LIST)
+                        }
+                        refused
+                    }
                 val mailInbox =
                     if (anonymousMail) {
                         InboxGossip.attachAnonymous(
@@ -956,6 +1002,7 @@ class BrowserServer private constructor(
                             storage,
                             identity.secp256k1KeyPair.publicKey,
                             acceptanceChecks.mail,
+                            senderRefusal,
                             restoreInbox,
                         )
                     } else {
@@ -964,6 +1011,7 @@ class BrowserServer private constructor(
                             storage,
                             identity.secp256k1KeyPair.publicKey,
                             acceptanceChecks.mail,
+                            senderRefusal,
                             restoreInbox,
                         )
                     }
@@ -1113,7 +1161,15 @@ class BrowserServer private constructor(
                         anonymous = anonymousDm,
                     )
                 cleanupOnFailure += { runCatching { dmSessionManager.stop() } }
-                dmSessionManager.addInboundListener { message -> dmStore.recordInbound(message) }
+                // A blocked sender's message was decrypted (the ratchet moves on, so the session stays usable after an
+                // unblock) and is dropped here: never stored, never shown.
+                dmSessionManager.addInboundListener { message ->
+                    if (blockList.isBlocked(message.sender)) {
+                        blockList.recordRefusedDm()
+                    } else {
+                        dmStore.recordInbound(message)
+                    }
+                }
                 // V0.9.15 - everything with a lifetime of its own hangs off ONE supervisor, so a stop (or a failed
                 // start) leaves no thread behind. Registered first, so the rollback stops it LAST of the
                 // supervised parts but BEFORE the earlier-attached layers they depend on (reverse attach order).
@@ -1478,14 +1534,28 @@ class BrowserServer private constructor(
 
                 val callMediaEngine = callMediaEngineFactory?.invoke()
                 cleanupOnFailure += { runCatching { callMediaEngine?.close() } }
-                val callManager = callMediaEngine?.let { CallManager.attach(dmSessionManager, it, effectiveCallConfig) }
+                val callManager =
+                    callMediaEngine?.let {
+                        CallManager.attach(dmSessionManager, it, effectiveCallConfig, inboundFilter = { sender ->
+                            when (blockList.stateOf(sender)) {
+                                BlockState.BLOCK -> CallInboundFilter.BLOCK
+                                BlockState.MUTE -> CallInboundFilter.MUTE
+                                null -> CallInboundFilter.NONE
+                            }
+                        })
+                    }
                 // callManager.stop() must run BEFORE callMediaEngine.close() (registered above, so
                 // reversed cleanup order gives exactly that).
                 cleanupOnFailure += { runCatching { callManager?.stop() } }
                 val callRemote = callRemoteOverride ?: callManager?.let { CallManagerRemote(it) }
                 val callEventHub =
                     callRemote?.let {
-                        CallEventHub(it, callConfig.autoRejectQuarantined, blockReasonOf = acceptance::blockReasonOf)
+                        CallEventHub(
+                            it,
+                            callConfig.autoRejectQuarantined,
+                            blockReasonOf = acceptance::blockReasonOf,
+                            onBlockListRefusal = blockList::recordRefusedCall,
+                        )
                     }
                 val portRef = AtomicInteger(0)
                 val callDeps =
@@ -1598,7 +1668,10 @@ class BrowserServer private constructor(
                         anonymityActive = anonymous,
                         anonymousAttachments = anonymousAttachments,
                         karmaStatus = karmaStatus,
-                    ).also { it.addressBook = addressBook }
+                    ).also {
+                        it.addressBook = addressBook
+                        it.blockList = blockList
+                    }
                 val httpEngine =
                     embeddedServer(Netty, port = httpPort, host = httpHost) {
                         installBrowserApi(deps)
@@ -1663,6 +1736,8 @@ class BrowserServer private constructor(
                     acceptedContactsStore,
                     addressBook,
                     addressBookStore,
+                    blockList,
+                    blockListStore,
                     httpEngine,
                     boundPort,
                     postBodyProvider = postBodyProvider,

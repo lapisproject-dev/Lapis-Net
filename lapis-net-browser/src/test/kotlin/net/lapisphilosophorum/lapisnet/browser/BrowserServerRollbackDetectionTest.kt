@@ -5,6 +5,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.serialization.json.Json
+import net.lapisphilosophorum.lapisnet.browser.blocklist.BlockState
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
 import net.lapisphilosophorum.lapisnet.storage.integrity.FileMatch
 import net.lapisphilosophorum.lapisnet.storage.integrity.IntegrityCategory
@@ -136,7 +137,45 @@ class BrowserServerRollbackDetectionTest :
             location(IntegrityCategory.ADDRESS_BOOK).subdirectory shouldBe ADDRESS_BOOK_DIRECTORY
             location(IntegrityCategory.ADDRESS_BOOK).match shouldBe FileMatch.Exact(ADDRESS_BOOK_FILE)
             IntegrityCategory.ADDRESS_BOOK.id shouldBe "address-book"
+            location(IntegrityCategory.BLOCK_LIST).subdirectory shouldBe BLOCK_LIST_DIRECTORY
+            location(IntegrityCategory.BLOCK_LIST).match shouldBe FileMatch.Exact(BLOCK_LIST_FILE)
+            IntegrityCategory.BLOCK_LIST.id shouldBe "block-list"
         }
+
+        test("mute, block, remove, damage and reset of the block list raise nothing over restarts")
+            .config(timeout = 150.seconds) {
+                val identity = DualKeyIdentity.generate()
+                val directory = Files.createTempDirectory("rollback-block-list")
+                val key = newContact()
+                val file = directory.resolve(BLOCK_LIST_DIRECTORY).resolve(BLOCK_LIST_FILE)
+                val steps: List<suspend (BrowserServer) -> Unit> =
+                    listOf(
+                        {},
+                        { it.blockListForTesting.put(key, BlockState.MUTE) },
+                        { it.blockListForTesting.put(key, BlockState.BLOCK) },
+                        { it.blockListForTesting.remove(key) },
+                        {},
+                    )
+
+                suspend fun startAndCheck(step: suspend (BrowserServer) -> Unit) {
+                    val server = startWiredTestServer(identity, dataDirectory = directory)
+                    try {
+                        val status = server.integrityForTesting.status()
+                        status.missing + status.older + status.reappeared + status.uncertain shouldBe 0
+                        (status.state == IntegrityState.FINDING) shouldBe false
+                        step(server)
+                    } finally {
+                        server.stop()
+                    }
+                }
+                for (step in steps) startAndCheck(step)
+                Files.write(file, ByteArray(10))
+                startAndCheck {}
+                startAndCheck {}
+                startAndCheck { it.blockListForTesting.reset() }
+                startAndCheck {}
+                startAndCheck {}
+            }
 
         test("an address book that is created, changed and emptied raises nothing over several restarts")
             .config(timeout = 120.seconds) {

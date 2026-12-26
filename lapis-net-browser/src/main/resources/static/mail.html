@@ -28,10 +28,12 @@
     <a href="/dm.html">DM &rarr;</a>
     <a href="/call.html">Calls &rarr;</a>
     <a href="/address-book.html">Address book &rarr;</a>
+    <a href="/block-list.html">Muted &amp; blocked</a>
   </nav>
 </header>
 
 <main id="mail-main">
+  <div id="bl-page-notice" class="bl-notice" role="status"></div>
   <section class="mail-panel" id="compose-panel">
     <h2>Compose</h2>
     <p id="mail-anonymity-notice" role="status" hidden></p>
@@ -94,6 +96,7 @@
 
   <section class="mail-panel" id="thread-panel">
     <h2>Thread</h2>
+    <div id="mail-block-status" class="bl-status" role="status" tabindex="-1"></div>
     <div id="thread-view"></div>
   </section>
 </main>
@@ -156,7 +159,10 @@
     <div class="mail-actions">
       <button type="button" class="btn-secondary mail-reply-button">Reply</button>
       <button type="button" class="btn-secondary mail-forward-button">Forward</button>
+      <span class="mail-block-badge"></span>
+      <button type="button" class="btn-secondary bl-trigger mail-mute-button" hidden>Mute or block&hellip;</button>
     </div>
+    <div class="bl-banner mail-block-banner"></div>
     <div class="thread-node-children"></div>
   </div>
 </template>

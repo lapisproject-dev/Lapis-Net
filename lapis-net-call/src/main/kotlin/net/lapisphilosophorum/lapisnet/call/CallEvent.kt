@@ -3,7 +3,15 @@ package net.lapisphilosophorum.lapisnet.call
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 
 /** Why an inbound call was suppressed without any reply. */
-enum class CallSuppressCause { ANONYMITY_MODE, }
+enum class CallSuppressCause {
+    ANONYMITY_MODE,
+
+    /** The owner muted the sender ([CallInboundFilter.MUTE]). */
+    MUTED,
+
+    /** The owner blocked the sender ([CallInboundFilter.BLOCK]). */
+    BLOCKED,
+}
 
 /** The local state of one call, as observed by a [CallManager] listener - a simplified projection of
  * `CallManager`'s own internal per-call state machine, exposed for a future UI (V0.8.7b, not this
@@ -44,8 +52,8 @@ sealed class CallEvent {
         val quarantined: Boolean,
     ) : CallEvent()
 
-    /** V0.10.0-G: an inbound `INVITE` was dropped silently because calls are off in anonymity mode
-     * ([CallMediaPolicy.DISABLED]). Nothing was sent back, no media session exists; the ONLY event for [callId]. */
+    /** V0.10.0-G: an inbound `INVITE` was dropped silently, because calls are off in anonymity mode
+     * ([CallMediaPolicy.DISABLED]) or because the owner muted or blocked the sender ([cause]). Nothing was sent back, no media session exists; the ONLY event for [callId]. */
     data class IncomingSuppressed(
         override val callId: CallId,
         override val peer: Secp256k1PublicKey,

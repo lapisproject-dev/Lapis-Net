@@ -23,6 +23,7 @@ const BLOCK_REASON_LABELS = {
   DEPOSIT_MISSING: "Blockiert – Lightning-Deposit fehlt",
   POLICY: "Blockiert – Annahmeregel",
   ANONYMITY_MODE: "Blockiert – Anrufe im Anonymitätsmodus aus",
+  MUTED: "Missed (muted)",
 };
 const BLOCK_FALLBACK_LABEL = "Blockiert – Annahmeregel";
 // A neutral (not red) crossed-out handset, drawn in the muted text colour.
@@ -202,6 +203,7 @@ function applyStatus(status) {
       fp: snapshot.peerFingerprint,
       kind: kind,
       unaccepted: known ? known.unaccepted : false,
+      incoming: known ? !!known.incoming : kind === "incoming",
       activeSince: kind === "active" ? (known && known.activeSince) || Date.now() : null,
       confirming: known ? !!known.confirming && kind === "incoming" : false,
     };
@@ -251,6 +253,7 @@ function applyEvent(evt) {
     fp: evt.peerFingerprint,
     kind: evt.type,
     unaccepted: !!evt.unaccepted || (existing ? existing.unaccepted : false),
+    incoming: evt.type === "incoming" || (existing ? !!existing.incoming : false),
     activeSince: evt.type === "active" ? (existing && existing.activeSince) || Date.now() : null,
     confirming: existing && evt.type === "incoming" ? !!existing.confirming : false,
   };
@@ -260,6 +263,29 @@ function callsOfKind(kinds) {
   return Object.keys(state.calls)
     .map((id) => state.calls[id])
     .filter((c) => kinds.indexOf(c.kind) >= 0);
+}
+
+/** After an incoming call: offer to block the caller. Never a button in the ringing panel. */
+function offerBlock(evt) {
+  const offer = el("call-block-offer");
+  const verb = evt.reason === "DECLINED" ? "declined" : "ended";
+  window.LapisBlockList.closeActions(false);
+  setText(offer, "Call from " + window.LapisAddressBook.textLabel(evt.peer, evt.peerFingerprint) + " " + verb + ". ");
+  if (window.LapisBlockList.stateOf(evt.peer) === "BLOCK") return;
+  const block = document.createElement("button");
+  block.type = "button";
+  block.className = "btn-secondary bl-trigger";
+  setText(block, "Block this key…");
+  block.addEventListener("click", () =>
+    window.LapisBlockList.confirmBlock({
+      anchor: block,
+      hex: evt.peer,
+      fp: evt.peerFingerprint,
+      statusEl: offer,
+      focusFallbackEl: offer,
+    }),
+  );
+  offer.appendChild(block);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -400,7 +426,8 @@ function render() {
           item.querySelector(".call-history-outcome"),
           (row.blockReason && BLOCK_REASON_LABELS[row.blockReason]) || BLOCK_FALLBACK_LABEL,
         );
-        item.querySelector(".call-history-settings").hidden = false;
+        // a muted caller has nothing to do with the acceptance rules
+        item.querySelector(".call-history-settings").hidden = row.blockReason === "MUTED";
       } else {
         setText(item.querySelector(".call-history-outcome"), OUTCOME_LABELS[row.outcome] || row.outcome);
       }
@@ -537,7 +564,9 @@ function closeAllConfirmations() {
 }
 
 function handleCallEvent(evt) {
+  const before = state.calls[evt.callId];
   applyEvent(evt);
+  if (evt.type === "ended" && before && before.incoming) offerBlock(evt);
   if (evt.type === "incoming") notifyIncoming(evt);
   render();
 }

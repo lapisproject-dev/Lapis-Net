@@ -184,6 +184,15 @@
       remove.focus();
     }
 
+    window.LapisBlockList.markBadge(item.querySelector(".ab-item-block"), entry.publicKeyHex);
+    const mute = item.querySelector(".ab-mute");
+    mute.setAttribute("aria-label", "Mute or block " + spoken);
+    window.LapisBlockList.bindTrigger(mute, () => ({
+      hex: entry.publicKeyHex,
+      fp: entry.fingerprint,
+      statusEl: el("ab-block-status"),
+      focusFallbackEl: el("ab-list-heading"),
+    }));
     edit.addEventListener("click", () => startEdit(entry));
     remove.addEventListener("click", () => {
       actions.hidden = true;

@@ -88,6 +88,31 @@ class RollbackWatermarkServiceTest :
             status.missing + status.older + status.reappeared + status.uncertain shouldBe 0
         }
 
+        test("an old copy of the block list is reported as older, its ordinary life is no finding") {
+            val directory = newDirectory()
+            run(directory, identity)
+            val list = directory.resolve("block-list/block-list.bin")
+            run(directory, identity) { write(directory, "block-list/block-list.bin", "one") }
+            run(directory, identity) { Files.writeString(list, "two") }
+            // emptied, then written again after a reset: always new bytes
+            run(directory, identity) { Files.writeString(list, "empty list, new nonce") }
+            run(directory, identity) {
+                Files.move(list, list.resolveSibling("block-list.bin.unreadable"))
+                it.checkpoint()
+            }
+            run(directory, identity).state shouldBe IntegrityState.OK
+            run(directory, identity) { write(directory, "block-list/block-list.bin", "after reset") }
+            val clean = run(directory, identity)
+            clean.state shouldBe IntegrityState.OK
+            clean.missing + clean.older + clean.reappeared + clean.uncertain shouldBe 0
+
+            Files.writeString(list, "two")
+            val status = run(directory, identity)
+            status.state shouldBe IntegrityState.FINDING
+            status.older shouldBe 1
+            status.categories shouldBe listOf("block-list")
+        }
+
         test("an unacknowledged finding survives a restart") {
             val directory = newDirectory()
             val contacts = write(directory, CONTACTS, "one")

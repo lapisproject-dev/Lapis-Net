@@ -866,3 +866,72 @@ main#ab-main { max-width: 760px; display: flex; flex-direction: column; gap: 1.2
   .call-card-actions { flex-basis: 100%; flex-wrap: wrap; }
   .call-card-peer .fp { display: block; }
 }
+
+/* ---- local mute and block list ---- */
+.bl-badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.75rem;
+  font-style: normal;
+  font-weight: 600;
+}
+.bl-badge--blocked { background: var(--badge-low-bg); color: var(--badge-low-text); }
+.bl-badge--muted { background: var(--badge-no-path-bg); color: var(--badge-no-path-text); }
+/* the badge colours of the dark scheme are not redefined by the light one above */
+@media (prefers-color-scheme: light) {
+  .bl-badge--blocked { background: #fde3e3; color: #8a1c1c; }
+  .bl-badge--muted { background: #e6e8ec; color: #33383f; }
+}
+/* live regions: always rendered, no box while empty */
+.bl-notice:not(:empty) {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.bl-notice a { color: inherit; display: inline-block; min-height: 24px; line-height: 24px; }
+.bl-status:not(:empty), .bl-banner:not(:empty) { margin: 0.5rem 0; font-size: 0.9rem; overflow-wrap: anywhere; }
+.bl-banner:not(:empty) { padding: 0.5rem 0.7rem; border: 1px solid var(--muted); border-radius: 6px; }
+.bl-actions { flex-basis: 100%; width: 100%; margin: 0.5rem 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 0.9rem; font-style: normal; font-weight: 400; }
+.bl-confirm-text { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+.bl-check { display: flex; align-items: center; gap: 0.3rem; min-height: 24px; }
+.bl-check input { width: 1.5rem; height: 1.5rem; flex: none; margin: 0; }
+.bl-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.bl-confirm-buttons { gap: 1.5rem; }
+.bl-actions button, .bl-buttons button, .bl-undo, .bl-trigger, #bl-reset, #timeline-muted-note button {
+  min-width: 24px;
+  min-height: 2rem;
+  border-color: var(--muted);
+}
+.bl-actions button:focus-visible, .bl-buttons button:focus-visible, .bl-undo:focus-visible, .bl-trigger:focus-visible,
+.bl-panel input:focus-visible, .bl-actions input:focus-visible, #bl-reset:focus-visible, #bl-status:focus-visible,
+.bl-status:focus-visible, .bl-panel h2:focus-visible, #timeline-muted-note button:focus-visible,
+#timeline-muted-note:focus-visible, #bl-nav a:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+button.bl-trigger[hidden], #bl-reset[hidden], #bl-reset-reason[hidden] { display: none; }
+main#bl-main { max-width: 760px; display: flex; flex-direction: column; gap: 1.25rem; }
+.bl-panel { background: var(--panel-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; min-width: 0; }
+.bl-panel h2 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+#bl-load-state { margin: 0 0 0.5rem; font-weight: 600; }
+.bl-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+.bl-item { border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem; background: var(--bg); }
+.bl-item p { margin: 0; overflow-wrap: anywhere; }
+.bl-item-since { color: var(--muted); font-size: 0.85rem; }
+#bl-form { display: flex; flex-direction: column; gap: 0.35rem; }
+#bl-key { width: 100%; min-height: 2rem; background: var(--bg); color: var(--text); border: 1px solid var(--muted); border-radius: 4px; padding: 0.45rem; font-family: monospace; }
+.bl-choice { border: 1px solid var(--border); border-radius: 6px; display: flex; gap: 1.5rem; }
+.bl-choice label { display: flex; align-items: center; gap: 0.3rem; min-height: 24px; }
+#bl-save { background: var(--accent-strong); }
+#bl-nav a { color: var(--link); }
+@media (max-width: 30rem) {
+  .bl-actions .bl-buttons, .bl-item .bl-buttons { flex-direction: column; align-items: stretch; }
+  .bl-confirm-buttons { gap: 1.5rem; }
+}

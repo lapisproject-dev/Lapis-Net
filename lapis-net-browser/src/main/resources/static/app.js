@@ -232,6 +232,7 @@ async function loadIdentity() {
   try {
     const identity = await fetchJson("/api/identity");
     identityFingerprintEl.textContent = identity.fingerprint;
+    ownFingerprint = identity.fingerprint;
   } catch (error) {
     identityFingerprintEl.textContent = "identity unavailable";
   }
@@ -419,6 +420,7 @@ refreshDmHistoryStatus();
 const INTEGRITY_CATEGORY_LABELS = {
   "contacts": "accepted contacts",
   "address-book": "address book",
+  "block-list": "mute and block list",
   "dm-history": "message history",
   "dm-history-keys": "message history keys",
   "dm-sessions": "message sessions",
@@ -537,6 +539,7 @@ async function loadNodeStatus() {
       "karma-below-threshold": "Karma too low",
       "all-active-gates-failed": "several rules",
       "policy": "other",
+      "block-list": "blocked keys",
     };
     document.getElementById("node-status-mail-blocked").textContent =
       !blocked || blocked.total === 0
@@ -569,12 +572,30 @@ function timelineBodyText(post) {
   return post.text;
 }
 
+// Posts of muted and blocked keys are not rendered. "Show them" holds for this view only and is stored nowhere.
+let showMutedPosts = false;
+let ownFingerprint = null;
+const timelineMutedNoteEl = document.getElementById("timeline-muted-note");
+const timelineBlockStatusEl = document.getElementById("bl-timeline-status");
+
 function renderTimelineItem(post) {
   const fragment = timelineItemTemplate.content.cloneNode(true);
   const li = fragment.querySelector(".timeline-item");
 
   window.LapisAddressBook.renderKeyLabel(li.querySelector(".timeline-author"), post.authorPublicKeyHex, post.author);
   li.querySelector(".timeline-timestamp").textContent = formatRelativeTime(post.publishedAtEpochSeconds);
+  window.LapisBlockList.markBadge(li.querySelector(".timeline-block-badge"), post.authorPublicKeyHex);
+  const muteButton = li.querySelector(".timeline-mute-button");
+  // the own key can not be muted
+  muteButton.hidden = ownFingerprint === null || post.author === ownFingerprint;
+  window.LapisAddressBook.renderAriaLabel(muteButton, "Mute or block ", post.authorPublicKeyHex, post.author, "");
+  window.LapisBlockList.bindTrigger(muteButton, () => ({
+    hex: post.authorPublicKeyHex,
+    fp: post.author,
+    statusEl: timelineBlockStatusEl,
+    focusFallbackEl: timelineBlockStatusEl,
+    onChange: loadTimeline,
+  }));
   li.querySelector(".timeline-text").textContent = timelineBodyText(post);
   li.querySelector(".timeline-ltr").textContent = ltrWeightText(post);
   renderProofBadge(li, post);
@@ -665,13 +686,23 @@ async function loadTimeline() {
   timelineListEl.textContent = "";
   try {
     const posts = await fetchJson(`/api/timeline?includeFiltered=${includeFiltered}`);
+    // read anew: the list may have been changed on another page
+    await window.LapisBlockList.refresh();
+    await identityLoaded;
+    const split = window.LapisBlockList.splitHidden(posts, (post) => post.authorPublicKeyHex, showMutedPosts);
+    // cleared again: a second load may have run while this one waited
+    timelineListEl.textContent = "";
+    window.LapisBlockList.paintMutedNote(timelineMutedNoteEl, split.hidden, showMutedPosts, () => {
+      showMutedPosts = true;
+      loadTimeline();
+    });
     if (posts.length === 0) {
       const empty = document.createElement("li");
       empty.textContent = "No posts yet.";
       timelineListEl.appendChild(empty);
       return;
     }
-    for (const post of posts) {
+    for (const post of split.visible) {
       timelineListEl.appendChild(renderTimelineItem(post));
     }
   } catch (error) {
@@ -861,7 +892,7 @@ connectUriSelfLinkButton.addEventListener("click", async () => {
   }
 });
 
-loadIdentity();
+const identityLoaded = loadIdentity();
 loadNodeStatus();
 loadPeers();
 loadTimeline();

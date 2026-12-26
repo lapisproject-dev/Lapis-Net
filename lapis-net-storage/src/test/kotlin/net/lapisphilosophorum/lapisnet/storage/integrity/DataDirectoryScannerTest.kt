@@ -54,6 +54,18 @@ class DataDirectoryScannerTest :
             scanner(directory).scan().files.map { it.category } shouldBe listOf(IntegrityCategory.ADDRESS_BOOK)
         }
 
+        test("the block list is watched, its owner marker and set-aside copies are not") {
+            val directory = newDirectory()
+            listOf(
+                "block-list/block-list.bin",
+                "block-list/block-list.bin.tmp",
+                "block-list/block-list.bin.unreadable",
+                "block-list/owner.bin",
+                "block-list.bin",
+            ).forEach { write(directory, it, "x") }
+            scanner(directory).scan().files.map { it.category } shouldBe listOf(IntegrityCategory.BLOCK_LIST)
+        }
+
         test("a file over the per-file limit or the budget is only known to exist, in name order") {
             val directory = newDirectory()
             write(directory, "mail-inbox/a.lmi", "1234")

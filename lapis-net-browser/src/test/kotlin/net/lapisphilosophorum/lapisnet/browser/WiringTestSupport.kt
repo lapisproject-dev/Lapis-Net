@@ -55,6 +55,7 @@ internal fun startWiredTestServer(
     persistMailFolders: Boolean = true,
     persistAcceptedContacts: Boolean = true,
     persistAddressBook: Boolean = true,
+    persistBlockList: Boolean = true,
     dmHistoryWallClock: () -> Long = {
         java.time.Instant
             .now()
@@ -88,6 +89,7 @@ internal fun startWiredTestServer(
             persistMailFolders = persistMailFolders,
             persistAcceptedContacts = persistAcceptedContacts,
             persistAddressBook = persistAddressBook,
+            persistBlockList = persistBlockList,
         ),
     )
 

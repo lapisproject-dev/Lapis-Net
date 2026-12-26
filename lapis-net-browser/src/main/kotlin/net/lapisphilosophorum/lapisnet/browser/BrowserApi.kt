@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookService
+import net.lapisphilosophorum.lapisnet.browser.blocklist.BlockListService
 import net.lapisphilosophorum.lapisnet.core.cid.CidBytesValidation
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptedContacts
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
@@ -301,6 +302,9 @@ class BrowserApiDependencies(
      * a constructor parameter because the service is internal to this module.
      */
     internal var addressBook: AddressBookService? = null
+
+    /** The local mute and block list (`/api/block-list`); `null` installs no such route. */
+    internal var blockList: BlockListService? = null
 
     init {
         require(call == null || call.sessionToken === apiToken) {
@@ -1018,6 +1022,7 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
         deps.call?.let { installCallRoutes(it) }
 
         deps.addressBook?.let { installAddressBookRoutes(it, deps.identity.secp256k1KeyPair.publicKey) }
+        deps.blockList?.let { installBlockListRoutes(it, deps.identity.secp256k1KeyPair.publicKey) }
 
         // Serves src/main/resources/static/ (index.html, style.css, app.js) at the site root -
         // e.g. /index.html, /style.css, /app.js. Mapped LAST relative to the /api/* routes above

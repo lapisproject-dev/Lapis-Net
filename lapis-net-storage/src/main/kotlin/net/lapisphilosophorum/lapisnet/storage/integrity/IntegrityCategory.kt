@@ -54,6 +54,9 @@ enum class IntegrityCategory(
 
     /** The local petnames of the browser node; every write draws a fresh nonce. */
     ADDRESS_BOOK(19, "address-book", TrackKind.SINGLE, true, RING_SINGLE, 1),
+
+    /** The local mute and block list of the browser node; every write draws a fresh nonce. */
+    BLOCK_LIST(20, "block-list", TrackKind.SINGLE, true, RING_SINGLE, 1),
     ;
 
     internal val maskBit: Int get() = 1 shl (code - 1)
@@ -92,6 +95,7 @@ object IntegrityLocations {
         listOf(
             exact(IntegrityCategory.CONTACTS, "dm-accepted-contacts", "contacts.bin"),
             exact(IntegrityCategory.ADDRESS_BOOK, "address-book", "address-book.bin"),
+            exact(IntegrityCategory.BLOCK_LIST, "block-list", "block-list.bin"),
             suffix(IntegrityCategory.DM_HISTORY, "dm-history", ".dmh"),
             exact(IntegrityCategory.DM_HISTORY_KEYS, "dm-history", "keys.bin"),
             suffix(IntegrityCategory.DM_SESSIONS, "dm-sessions", ".lndm"),

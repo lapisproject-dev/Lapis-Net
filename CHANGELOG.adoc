@@ -22,6 +22,21 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 * New integrity category `address-book` (code 19). No wire format change.
 * Downgrade: `v0.17.0` ignores the `address-book/` directory. An unreleased build without this category discards the
   rollback watermark once it holds code 19, so its rollback protection starts over.
+* *Local mute and block list.* A public key can be muted or blocked on `/block-list.html` and from the timeline, the DM,
+  mail, address book and call pages (`GET /api/block-list`, `PUT`/`DELETE /api/block-list/{publicKeyHex}`,
+  `POST /api/block-list/reset`, API token required). The list is local only: never sent, published or shared.
+* Muted: posts are not rendered (a counter line offers to show them), messages and mail are stored and marked instead
+  of previewed, a call is dropped silently and listed as "Missed (muted)".
+* Blocked, in addition: new direct messages are dropped after decryption, new mail is dropped after the signature check
+  and before anything is stored, calls are only counted. Nothing is sent back, also not BUSY or REJECT. Earlier
+  messages are kept. What was refused does not come back after an unblock.
+* Limits: keys are free, posts still pass through the node, Karma and Veritas of a blocked key still count, and your
+  own messages and calls to a blocked key are not prevented.
+* Stored encrypted under `block-list/` in every mode, at most 1000 keys. A damaged file is renamed to `.unreadable`,
+  nobody is muted or blocked, the pages say so and the list is read-only until a new empty one is started.
+* Mail refused by the list is `Ignore` for GossipSub (no peer penalty), unlike a refusal by the acceptance gates.
+* New integrity category `block-list` (code 20). No wire format change. Downgrade: `v0.17.0` ignores `block-list/`; a
+  build without the category discards the rollback watermark once it holds code 20.
 
 === Changed
 

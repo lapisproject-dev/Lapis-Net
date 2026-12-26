@@ -28,6 +28,7 @@
     <a id="dm-nav-link" href="/dm.html">DM &rarr;</a>
     <a id="call-nav-link" href="/call.html">Calls &rarr;</a>
     <a id="address-book-nav-link" href="/address-book.html">Address book &rarr;</a>
+    <a id="block-list-nav-link" href="/block-list.html">Muted &amp; blocked &rarr;</a>
   </nav>
   <div id="peer-panel">
     <span id="peer-count">0 peers</span>
@@ -40,6 +41,7 @@
 </header>
 
 <main>
+  <div id="bl-page-notice" class="bl-notice" role="status"></div>
   <div id="integrity-alert" role="alert" hidden>
     <p id="integrity-alert-text"></p>
     <button type="button" id="integrity-acknowledge" class="btn-secondary">Acknowledged</button>
@@ -144,6 +146,8 @@
   </section>
 
   <section id="timeline">
+    <div id="bl-timeline-status" class="bl-status" role="status" tabindex="-1"></div>
+    <div id="timeline-muted-note" class="bl-status" role="status"></div>
     <ul id="timeline-list"></ul>
   </section>
 </main>
@@ -154,6 +158,7 @@
       <span class="timeline-author"></span>
       <span class="timeline-credibility-badge"></span>
       <span class="timeline-timestamp"></span>
+      <span class="timeline-block-badge"></span>
     </div>
     <p class="timeline-text"></p>
     <div class="timeline-ltr-row">
@@ -167,6 +172,7 @@
       <span class="timeline-like-status"></span>
     </div>
     <p class="karma-like-notice">Public, signed under your identity.</p>
+    <div class="timeline-mute-row"><button type="button" class="btn-secondary bl-trigger timeline-mute-button" hidden>Mute or block&hellip;</button></div>
     <details class="trust-form-details">
       <summary>Rate this person's trustworthiness</summary>
       <p class="trust-form-notice">This is a public, signed statement under your own identity. You're accountable for this judgment — not for what they do afterward.</p>

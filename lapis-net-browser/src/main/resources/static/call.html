@@ -28,10 +28,12 @@
     <a href="/dm.html">DM</a>
     <a href="/mail.html">Mail</a>
     <a href="/address-book.html">Address book &rarr;</a>
+    <a href="/block-list.html">Muted &amp; blocked</a>
   </nav>
 </header>
 
 <main id="call-main">
+  <div id="bl-page-notice" class="bl-notice" role="status"></div>
   <p id="call-message" class="call-message" role="status" hidden></p>
   <p id="call-unavailable" class="call-message" hidden>Anrufe auf diesem Knoten nicht verf&uuml;gbar.</p>
 
@@ -52,6 +54,8 @@
     <h2>Aktueller Anruf</h2>
     <div id="call-active-list" class="call-card-list"></div>
   </section>
+
+  <div id="call-block-offer" class="bl-status" role="status" tabindex="-1" lang="en"></div>
 
   <section id="call-place" class="call-panel">
     <h2>Anrufen</h2>

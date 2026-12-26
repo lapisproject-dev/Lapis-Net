@@ -98,6 +98,8 @@ class CallManager private constructor(
     private val config: CallConfig,
     private val random: SecureRandom,
     private val clock: () -> Instant,
+    /** The owner's per-sender decision; runs on the state thread, so it must be cheap. */
+    private val inboundFilter: (Secp256k1PublicKey) -> CallInboundFilter,
 ) {
     private val listeners = CopyOnWriteArrayList<(CallEvent) -> Unit>()
 
@@ -1089,6 +1091,21 @@ class CallManager private constructor(
             logger.debug { "dropping INVITE from ${who(sender)} - too many tracked calls" }
             return
         }
+        // A callId that was dropped silently once stays dropped, also if the owner unmuted the sender meanwhile.
+        if (quarantinedCallIds.containsKey(signal.callId)) return
+        // Before the quarantine drop, DISABLED and BUSY: BUSY answers with a REJECT, which would tell a muted or
+        // blocked caller that the node is reachable and treats this call differently.
+        val suppression =
+            when (filterSafely(sender)) {
+                CallInboundFilter.MUTE -> CallSuppressCause.MUTED
+                CallInboundFilter.BLOCK -> CallSuppressCause.BLOCKED
+                CallInboundFilter.NONE -> null
+            }
+        if (suppression != null) {
+            quarantinedCallIds[signal.callId] = true
+            emit(CallEvent.IncomingSuppressed(signal.callId, sender, suppression))
+            return
+        }
         if (quarantined && config.autoRejectQuarantined) {
             // Deliberate SILENT drop - no REJECT sent. See CallConfig.autoRejectQuarantined's own
             // doc comment: sending a REJECT would itself be an online-presence leak to a stranger
@@ -1188,6 +1205,14 @@ class CallManager private constructor(
         // caller of [addCallListener], regardless of [CallConfig.autoRejectQuarantined].
         emit(CallEvent.IncomingCall(signal.callId, sender, quarantined = quarantined))
     }
+
+    private fun filterSafely(sender: Secp256k1PublicKey): CallInboundFilter =
+        try {
+            inboundFilter(sender)
+        } catch (e: Exception) {
+            logger.debug { "the inbound call filter failed (${e.javaClass.simpleName}); the call is not filtered" }
+            CallInboundFilter.NONE
+        }
 
     private fun handleInboundAccept(
         sender: Secp256k1PublicKey,
@@ -1574,12 +1599,13 @@ class CallManager private constructor(
             config: CallConfig = CallConfig(),
             random: SecureRandom = SecureRandom(),
             clock: () -> Instant = Instant::now,
+            inboundFilter: (Secp256k1PublicKey) -> CallInboundFilter = { CallInboundFilter.NONE },
         ): CallManager {
             // fail closed: the media policy must match the route of the DM layer (no mixed-up configuration)
             require(config.mediaPolicy.anonymity == (dm.routeMode() == DmRoute.CIRCUIT)) {
                 "call media policy does not match the DM route"
             }
-            val manager = CallManager(DmCallSignalTransport(dm), mediaEngine, config, random, clock)
+            val manager = CallManager(DmCallSignalTransport(dm), mediaEngine, config, random, clock, inboundFilter)
             dm.addCallSignalListener(manager::onInboundCallSignal)
             return manager
         }
@@ -1596,6 +1622,7 @@ class CallManager private constructor(
             config: CallConfig = CallConfig(),
             random: SecureRandom = SecureRandom(),
             clock: () -> Instant = Instant::now,
-        ): CallManager = CallManager(transport, mediaEngine, config, random, clock)
+            inboundFilter: (Secp256k1PublicKey) -> CallInboundFilter = { CallInboundFilter.NONE },
+        ): CallManager = CallManager(transport, mediaEngine, config, random, clock, inboundFilter)
     }
 }

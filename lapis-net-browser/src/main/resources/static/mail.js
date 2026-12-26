@@ -453,6 +453,9 @@ function renderMailItem(summary) {
   const fragment = mailItemTemplate.content.cloneNode(true);
   const li = fragment.querySelector(".mail-item");
   fillSummaryInto(li, summary);
+  if (currentFolder !== "sent") {
+    window.LapisBlockList.markPreview(li.querySelector(".mail-body-preview"), summary.senderPublicKeyHex);
+  }
   li.querySelector(".mail-view-thread-button").addEventListener("click", () => loadThread(summary.cid));
   wireReplyButton(li.querySelector(".mail-reply-button"), summary);
   wireForwardButton(li.querySelector(".mail-forward-button"), summary);
@@ -488,9 +491,24 @@ function renderThreadNode(node) {
   // no link for the own mails: the own key cannot be named
   // taken now: the children appended below have links of their own
   const senderLink = root.querySelector(".mail-sender-link");
+  const muteButton = root.querySelector(".mail-mute-button");
+  const badgeEl = root.querySelector(".mail-block-badge");
+  const bannerEl = root.querySelector(".mail-block-banner");
   ownFingerprint.then((own) => {
     if (node.summary.sender !== own) {
-      window.LapisAddressBook.renderKeyLink(senderLink, node.summary.senderPublicKeyHex);
+      const hex = node.summary.senderPublicKeyHex;
+      const blockStatusEl = document.getElementById("mail-block-status");
+      window.LapisAddressBook.renderKeyLink(senderLink, hex);
+      window.LapisBlockList.markBadge(badgeEl, hex);
+      window.LapisBlockList.markBanner(bannerEl, hex);
+      muteButton.hidden = false;
+      window.LapisAddressBook.renderAriaLabel(muteButton, "Mute or block ", hex, node.summary.sender, "");
+      window.LapisBlockList.bindTrigger(muteButton, () => ({
+        hex: hex,
+        fp: node.summary.sender,
+        statusEl: blockStatusEl,
+        focusFallbackEl: blockStatusEl,
+      }));
     }
   });
   wireReplyButton(root.querySelector(".mail-reply-button"), node.summary);

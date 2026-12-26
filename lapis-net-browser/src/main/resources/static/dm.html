@@ -28,10 +28,12 @@
     <a href="/mail.html">Mail</a>
     <a href="/call.html">Calls</a>
     <a href="/address-book.html">Address book &rarr;</a>
+    <a href="/block-list.html">Muted &amp; blocked</a>
   </nav>
 </header>
 
 <main id="dm-main">
+  <div id="bl-page-notice" class="bl-notice" role="status"></div>
   <div id="dm-history-alert" role="alert" hidden>
     <p id="dm-history-alert-text"></p>
   </div>
@@ -63,7 +65,11 @@
       <span id="dm-contact-status-text"></span>
       <button type="button" id="dm-accept-button" class="btn-secondary" hidden>Accept</button>
       <button type="button" id="dm-remove-button" class="btn-secondary" hidden>Remove contact&hellip;</button>
+      <span id="dm-block-badge"></span>
+      <button type="button" id="dm-mute-button" class="btn-secondary bl-trigger">Mute or block&hellip;</button>
     </div>
+    <div id="dm-block-banner" class="bl-banner" role="status"></div>
+    <div id="dm-block-status" class="bl-status" role="status" tabindex="-1"></div>
     <div id="dm-remove-confirm" role="group" aria-labelledby="dm-remove-confirm-text" hidden>
       <p id="dm-remove-confirm-text">Remove this contact? Their direct messages and mail will go through the request check again. Your conversation history stays. They are not notified. Sending them a message, mail or call makes them a contact again.</p>
       <div id="dm-remove-confirm-buttons">

@@ -148,6 +148,10 @@ class InboxDhtFetcher internal constructor(
                     pending.markResolved(entry)
                     return true
                 }
+                EnvelopeCheck.Refused -> {
+                    pending.markResolved(entry)
+                    return true
+                }
             }
         if (envelope.sender != entry.sender) {
             logger.debug { "DHT mail envelope is from another sender than the value that carried it - discarding" }

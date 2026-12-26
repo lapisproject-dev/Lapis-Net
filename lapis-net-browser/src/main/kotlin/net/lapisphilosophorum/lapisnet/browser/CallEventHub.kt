@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import net.lapisphilosophorum.lapisnet.call.CallEvent
 import net.lapisphilosophorum.lapisnet.call.CallId
+import net.lapisphilosophorum.lapisnet.call.CallSuppressCause
 import net.lapisphilosophorum.lapisnet.identity.Secp256k1PublicKey
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -56,6 +57,8 @@ class CallEventHub(
     /** V0.9.15 - explains a block for display only; must be cheap and non-blocking (it runs on the call state
      * thread). It never influences the decision, which was already taken inside `lapis-net-call`. */
     private val blockReasonOf: (Secp256k1PublicKey) -> CallBlockReason = { CallBlockReason.POLICY },
+    /** Counts a call of a blocked sender; it gets no history entry and no UI event. Must not block. */
+    private val onBlockListRefusal: () -> Unit = {},
 ) {
     /** A live SSE subscription; [close] is idempotent and returns the slot exactly once. */
     sealed interface Subscription : AutoCloseable {
@@ -105,7 +108,7 @@ class CallEventHub(
     private fun onEvent(event: CallEvent) {
         val started = System.nanoTime()
         try {
-            val ui = map(event)
+            val ui = map(event) ?: return
             for (subscriber in subscribers) {
                 if (!subscriber.channel.trySend(ui).isSuccess) {
                     // Full (slow reader) or already closed: drop the subscriber, never wait for it.
@@ -120,7 +123,8 @@ class CallEventHub(
         }
     }
 
-    private fun map(event: CallEvent): CallUiEvent {
+    /** `null` = nothing to show (a blocked caller). */
+    private fun map(event: CallEvent): CallUiEvent? {
         val id = event.callId.bytes.toHexString()
         val peer = event.peer.bytes.toHexString()
         val fp = event.peer.fingerprint()
@@ -138,17 +142,35 @@ class CallEventHub(
                 } else {
                     CallUiEvent("incoming", id, peer, fp, unaccepted = event.quarantined)
                 }
-            is CallEvent.IncomingSuppressed -> {
-                // V0.10.0-G: calls are off in anonymity mode; recorded like a block so accept/reject answer 404.
-                val reason = CallBlockReason.ANONYMITY_MODE
-                recordBlocked(BlockedCallAttempt(event.callId, event.peer, clockSeconds(), reason))
-                CallUiEvent("blocked", id, peer, fp, blockReason = reason.name)
-            }
+            is CallEvent.IncomingSuppressed ->
+                when (event.cause) {
+                    // V0.10.0-G: calls are off in anonymity mode; recorded like a block so accept/reject answer 404.
+                    CallSuppressCause.ANONYMITY_MODE -> suppressed(event, CallBlockReason.ANONYMITY_MODE)
+                    CallSuppressCause.MUTED -> suppressed(event, CallBlockReason.MUTED)
+                    CallSuppressCause.BLOCKED -> {
+                        onBlockListRefusal()
+                        null
+                    }
+                }
             is CallEvent.OutgoingRinging -> CallUiEvent("ringing", id, peer, fp)
             is CallEvent.Connecting -> CallUiEvent("connecting", id, peer, fp)
             is CallEvent.Active -> CallUiEvent("active", id, peer, fp)
             is CallEvent.Ended -> CallUiEvent("ended", id, peer, fp, reason = event.reason.name)
         }
+    }
+
+    private fun suppressed(
+        event: CallEvent.IncomingSuppressed,
+        reason: CallBlockReason,
+    ): CallUiEvent {
+        recordBlocked(BlockedCallAttempt(event.callId, event.peer, clockSeconds(), reason))
+        return CallUiEvent(
+            "blocked",
+            event.callId.bytes.toHexString(),
+            event.peer.bytes.toHexString(),
+            event.peer.fingerprint(),
+            blockReason = reason.name,
+        )
     }
 
     private fun recordBlocked(attempt: BlockedCallAttempt) {

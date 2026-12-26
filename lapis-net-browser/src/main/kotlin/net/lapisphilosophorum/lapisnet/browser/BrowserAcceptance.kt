@@ -34,6 +34,12 @@ enum class CallBlockReason {
 
     /** V0.10.0-G: calls are off in anonymity mode (the INVITE was dropped silently). Local display only. */
     ANONYMITY_MODE,
+
+    /** The owner muted the caller. Local display only. */
+    MUTED,
+
+    /** The owner blocked the caller. Such a call is only counted, never listed with its key. */
+    BLOCK_LIST,
 }
 
 /** Why a mail was discarded by the mail acceptance policy - counted locally, never sent anywhere. */
@@ -42,6 +48,9 @@ enum class MailBlockReason {
     KARMA_BELOW_THRESHOLD,
     ALL_ACTIVE_GATES_FAILED,
     POLICY,
+
+    /** The sender is on the owner's block list. */
+    BLOCK_LIST,
 }
 
 /**

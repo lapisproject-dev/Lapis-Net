@@ -407,6 +407,7 @@ function renderConversationItem(conversation) {
   setText(li.querySelector(".dm-conversation-time"), formatRelativeTime(conversation.lastMessage.epochSecond));
   const directionPrefix = conversation.lastMessage.direction === "outbound" ? "you: " : "";
   setText(li.querySelector(".dm-conversation-preview"), directionPrefix + conversation.lastMessage.body);
+  window.LapisBlockList.markPreview(li.querySelector(".dm-conversation-preview"), conversation.peerPublicKeyHex);
   const badge = li.querySelector(".dm-quarantine-badge");
   badge.hidden = !(conversation.lastMessage.quarantined && !conversation.accepted);
   li.classList.toggle("active", conversation.peerPublicKeyHex === currentPeerHex);
@@ -781,14 +782,33 @@ function openConversation(rawPeerHex) {
     invalidateContactStatus();
     renderContactStatus();
   }
+  if (peerHex !== currentPeerHex) setText(document.getElementById("dm-block-status"), "");
   currentPeerHex = peerHex;
   window.LapisAddressBook.renderKeyLabel(threadPeerEl, peerHex, peerHex);
   window.LapisAddressBook.renderKeyLink(document.getElementById("dm-thread-name-link"), peerHex);
+  window.LapisBlockList.closeActions(false);
+  window.LapisBlockList.markBadge(document.getElementById("dm-block-badge"), peerHex);
+  window.LapisBlockList.markBanner(document.getElementById("dm-block-banner"), peerHex);
+  window.LapisAddressBook.renderAriaLabel(muteButton, "Mute or block ", peerHex, peerHex, "");
   threadPanel.hidden = false;
   loadThread(peerHex);
   loadConversationList();
   threadPanel.scrollIntoView({ behavior: "smooth", block: "start" });
 }
+
+const muteButton = document.getElementById("dm-mute-button");
+const blockStatusEl = document.getElementById("dm-block-status");
+window.LapisBlockList.bindTrigger(muteButton, () => ({
+  hex: currentPeerHex,
+  fp: fingerprintByPeer.get(currentPeerHex) || currentPeerHex,
+  statusEl: blockStatusEl,
+  focusFallbackEl: blockStatusEl,
+  // the contact state changes when "also remove from contacts" was chosen
+  onChange: () => {
+    invalidateContactStatus();
+    refreshContactStatus();
+  },
+}));
 
 openForm.addEventListener("submit", (event) => {
   event.preventDefault();

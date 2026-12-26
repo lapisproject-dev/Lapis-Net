@@ -6513,6 +6513,101 @@ JDK has no full case folding), letters and digits only, and a short table (a few
 that uses more than one script is flagged, which also flags ordinary Japanese names. A later version with stricter
 rules would set an older file aside as a whole.
 
+== Local mute and block list (Unreleased)
+
+The browser node keeps the owner's decision to mute or block a public key, in `lapis-net-browser`, package
+`browser.blocklist`. It is purely local: no gossip, no DHT, no wire change.
+
+=== What happens
+
+[cols="2,3,3",options="header"]
+|===
+| | Muted | Blocked
+
+| Timeline posts
+| stored and relayed as before, not rendered, counted in one line
+| as muted
+
+| New direct message
+| stored; the conversation list shows "Muted" instead of the preview
+| decrypted (the ratchet moves on, the session stays usable), then dropped and counted
+
+| New mail
+| stored; "Muted" instead of the preview
+| dropped after the signature check, before anything is stored or indexed (gossip `Ignore`), counted
+
+| Call INVITE
+| no ringing, no reply (also no BUSY); local history entry "Missed (muted)", not persisted
+| no reply, no event for the page, only counted
+
+| Earlier history
+| kept
+| kept, with a notice on the thread
+
+| Own messages and calls to the key
+| unchanged
+| unchanged
+
+| A call that already runs
+| not ended
+| not ended; ACCEPT and HANGUP for own calls are not filtered
+
+| Removing the entry
+| restores the earlier behaviour
+| as muted; refused messages and calls stay lost
+|===
+
+=== What the other side can notice
+
+No new signal is sent. A blocked sender sees what an absent or unresponsive node would show, with these exceptions,
+which exist for every sender and do not depend on the list:
+
+* In anonymity mode the DM and mail circuit handlers send their constant transport acknowledgement as soon as a frame
+  is complete, before it is decoded or judged. A sender sees that the node was reachable, not whether it is blocked.
+* In normal mode the offline mailbox fetches the blob from the sender before it can be decrypted, so the sender can see
+  the fetch.
+* A first contact from a blocked key still creates a DM session file.
+
+A muted or blocked call rings until the caller's own timeout.
+
+=== Format
+
+----
+block-list/owner.bin       "LNBQ" | 1 | nonce(12) | AES-256-GCM("block-list-owner")
+block-list/block-list.bin  "LNBL" | 1 | nonce(12) | AES-256-GCM(plain) + tag(16)
+AAD (list)  = "LNBL" | 1 | SHA-256(identity secp256k1 public key) | "block-list"
+AAD (owner) = "LNBQ" | 1 | SHA-256(identity secp256k1 public key)
+key         = HKDF-SHA256(identity secp256k1 private key, empty salt, "LapisNet:block-list:aead:v1")
+plain       = version(u8)=1 | count(u16) | count x [ key(33) | state(u8: 1=MUTE, 2=BLOCK) | since(i64 seconds) ]
+----
+
+Decoding is strict (at most 1000 entries, valid and distinct keys, known states, exact length). Every write draws a
+fresh nonce, is atomic and synchronous under one lock, and becomes visible only after it succeeded. The paths of
+inbound messages and calls read an immutable snapshot without a lock. The rollback detection watches the file as
+`block-list`, code 20; there is no counter inside the file, because a counter without outside state cannot detect a
+restored copy.
+
+=== Where the list is applied
+
+* *Direct messages:* in the browser node's inbound listener, after decryption. Only then is the sender authenticated.
+  `lapis-net-dm` is unchanged.
+* *Mail:* `MailSenderRefusal` in `InboxGossip.checkEnvelope`, after the signature and before the gates, on the gossip,
+  DHT and circuit paths. It is in force before the inbox subscribes. Restoring stored mail is not filtered.
+* *Calls:* `CallInboundFilter` in `CallManager`, after the duplicate check and the invite rate limits and before the
+  quarantine drop, the anonymity drop and BUSY, because BUSY answers with a REJECT.
+
+The list applies with no acceptance gate configured and also to accepted contacts.
+
+=== A list that cannot be read
+
+The list fails open: there is no set of keys it could refuse instead. It does not do so silently. The damaged file is
+renamed to `.unreadable*`, every page shows a notice, and the list is read-only until the owner starts a new empty
+one. As long as that has not happened the state is reported again after every restart. With a file of a newer format,
+of another identity or unreadable, changes are kept in memory only and the list page says so.
+
+The refusal counters are kept in memory, count delivery attempts (one mail over gossip and DHT counts twice) and hold
+no key.
+
 == Blockstore at rest (Unreleased)
 
 `NabuStorage` keeps two Nabu blockstores: the served one in the data directory (Bitswap and the DHT engine read it) and the unserved one in the sibling `<data directory>-private` (`putUnserved`, blocks received over anonymous paths). Both used Nabu's `FileBlockstore` and so held every block, including mail bodies, envelopes, attachment blobs, DM blobs and the attachment keys in an unencrypted mail body, as plaintext files. Since this change both are `EncryptedFileBlockstore` instances (`lapis-net-storage`, package `atrest`), created when `NabuStorage.attach` is given the node's identity (`atRestIdentity`; `BrowserServer` and `HeadlessNode` always pass it; without it the plain `FileBlockstore` is used and a warning is logged, for tests, demos and tools).
