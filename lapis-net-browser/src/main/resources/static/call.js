@@ -106,10 +106,7 @@ function el(id) {
   return document.getElementById(id);
 }
 
-function shortFingerprint(fingerprint) {
-  if (!fingerprint || fingerprint.length <= 16) return fingerprint || "";
-  return fingerprint.slice(0, 8) + "…" + fingerprint.slice(-6);
-}
+const shortFingerprint = window.LapisAddressBook.shortFingerprint;
 
 function formatClock(epochSeconds) {
   const d = new Date(epochSeconds * 1000);
@@ -281,7 +278,7 @@ function makeActionButton(label, className, callId, action) {
 function buildCard(call, ringing) {
   const card = el("call-card-template").content.firstElementChild.cloneNode(true);
   if (ringing) card.classList.add("call-card--ringing");
-  setText(card.querySelector(".call-card-peer"), shortFingerprint(call.fp));
+  window.LapisAddressBook.renderKeyLabel(card.querySelector(".call-card-peer"), call.peer, call.fp);
   const stateEl = card.querySelector(".call-card-state");
   setText(stateEl, STATE_LABELS[call.kind] || call.kind);
   if (call.kind === "active") {
@@ -392,7 +389,7 @@ function render() {
     historyEl,
     state.history.map((row) => {
       const item = el("call-history-template").content.firstElementChild.cloneNode(true);
-      setText(item.querySelector(".call-history-peer"), shortFingerprint(row.fp));
+      window.LapisAddressBook.renderKeyLabel(item.querySelector(".call-history-peer"), row.peer, row.fp);
       if (row.blocked) {
         item.classList.add("call-history--blocked");
         item.querySelector(".call-history-path").setAttribute("d", BLOCKED_GLYPH_PATH);

@@ -69,7 +69,8 @@ class StaticAssetsCspCompatTest :
                 val scripts = Regex("<script src=\"([^\"]+)\"").findAll(text).map { it.groupValues[1] }.toList()
                 withClue(file.name) {
                     scripts.first() shouldBe "/auth.js"
-                    scripts.size shouldBe 2
+                    scripts[1] shouldBe "/addressbook.js"
+                    scripts.size shouldBe 3
                 }
             }
         }

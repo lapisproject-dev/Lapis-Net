@@ -28,6 +28,7 @@ import io.libp2p.core.multiformats.Multiaddr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookService
 import net.lapisphilosophorum.lapisnet.core.cid.CidBytesValidation
 import net.lapisphilosophorum.lapisnet.dm.DmAcceptedContacts
 import net.lapisphilosophorum.lapisnet.identity.DualKeyIdentity
@@ -295,6 +296,12 @@ class BrowserApiDependencies(
     /** Which Karma votes count: only those it calls verified. The default counts nothing (fail closed). */
     val karmaStatus: KarmaAnchorStatusProvider = KarmaAnchorStatusProvider { AnchorVerificationState.NOT_CHECKABLE },
 ) {
+    /**
+     * The local address book (`/api/address-book`); `null` installs no such route (older fixtures stay unchanged). Not
+     * a constructor parameter because the service is internal to this module.
+     */
+    internal var addressBook: AddressBookService? = null
+
     init {
         require(call == null || call.sessionToken === apiToken) {
             "the call API and the local API must share one token instance"
@@ -1009,6 +1016,8 @@ fun Application.installBrowserApi(deps: BrowserApiDependencies) {
 
         // V0.8.7b call remote-control routes (own guard, see CallApiGuard.kt). Only when wired.
         deps.call?.let { installCallRoutes(it) }
+
+        deps.addressBook?.let { installAddressBookRoutes(it, deps.identity.secp256k1KeyPair.publicKey) }
 
         // Serves src/main/resources/static/ (index.html, style.css, app.js) at the site root -
         // e.g. /index.html, /style.css, /app.js. Mapped LAST relative to the /api/* routes above

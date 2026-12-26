@@ -76,6 +76,18 @@ class RollbackWatermarkServiceTest :
             Files.exists(contacts) shouldBe false
         }
 
+        test("an address book that appears, changes and becomes an empty list raises nothing over several runs") {
+            val directory = newDirectory()
+            run(directory, identity).state shouldBe IntegrityState.BASELINE_NEW
+            val book = directory.resolve("address-book/address-book.bin")
+            run(directory, identity) { write(directory, "address-book/address-book.bin", "one") }
+            run(directory, identity) { Files.writeString(book, "two") }
+            run(directory, identity) { Files.writeString(book, "empty list, new nonce") }
+            val status = run(directory, identity)
+            status.state shouldBe IntegrityState.OK
+            status.missing + status.older + status.reappeared + status.uncertain shouldBe 0
+        }
+
         test("an unacknowledged finding survives a restart") {
             val directory = newDirectory()
             val contacts = write(directory, CONTACTS, "one")

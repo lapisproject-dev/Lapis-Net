@@ -19,6 +19,8 @@ application {
 // test that starts a BrowserServer needs native access, not only the call tests.
 tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // AddressBookUiDemo (a manual UI inspection, not a test) only runs when asked for on the command line.
+    providers.systemProperty("lapisnet.uiDemo").orNull?.let { systemProperty("lapisnet.uiDemo", it) }
 }
 
 dependencies {

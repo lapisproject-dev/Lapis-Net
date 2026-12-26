@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lapis Net - Address book</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-dunkel.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+</head>
+<body>
+<header id="identity-header">
+  <div class="brand">
+    <span class="brand-logo" role="img" aria-label="Lapis Net logo"></span>
+    <h1>Lapis Net Address book</h1>
+    <p id="tagline">Your own names for public keys.</p>
+  </div>
+  <div id="identity-info">
+    <span id="identity-label">You:</span>
+    <span id="identity-fingerprint">loading identity&hellip;</span>
+  </div>
+  <nav id="ab-nav" class="page-nav">
+    <a href="/index.html">&larr; Timeline</a>
+    <a href="/dm.html">DM</a>
+    <a href="/mail.html">Mail</a>
+    <a href="/call.html">Calls</a>
+  </nav>
+</header>
+
+<main id="ab-main">
+  <section class="ab-panel">
+    <h2 id="ab-form-heading">Name a key</h2>
+    <p id="ab-hint" class="ab-muted">Only on this device. Never sent or published.</p>
+    <form id="ab-form" novalidate aria-labelledby="ab-form-heading" aria-describedby="ab-hint">
+      <label for="ab-key">Public key (66 hex characters)</label>
+      <input id="ab-key" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="66" aria-describedby="ab-hint">
+      <p id="ab-key-error" class="ab-error" hidden></p>
+      <label for="ab-name">Name</label>
+      <input id="ab-name" type="text" autocomplete="off" maxlength="40" aria-describedby="ab-hint">
+      <p id="ab-name-error" class="ab-error" hidden></p>
+      <label for="ab-note">Note (optional)</label>
+      <textarea id="ab-note" rows="3" aria-describedby="ab-hint"></textarea>
+      <p id="ab-note-error" class="ab-error" hidden></p>
+      <div class="ab-buttons">
+        <button type="submit" id="ab-save">Save</button>
+        <button type="button" id="ab-cancel-edit" class="btn-secondary" hidden>Cancel edit</button>
+      </div>
+    </form>
+    <p id="ab-status" role="status"></p>
+    <button type="button" id="ab-save-anyway" class="btn-secondary" hidden>Save anyway</button>
+  </section>
+
+  <section class="ab-panel">
+    <h2 id="ab-list-heading" tabindex="-1">Saved names</h2>
+    <p id="ab-empty" class="ab-muted" hidden>No names yet.</p>
+    <ul id="ab-list"></ul>
+  </section>
+</main>
+
+<template id="ab-item-template">
+  <li class="ab-item">
+    <p class="ab-item-title"><span class="ab-item-name"></span> <span class="fp"></span> <span class="ab-item-warn" hidden></span></p>
+    <p class="ab-item-note"></p>
+    <div class="ab-buttons ab-item-actions">
+      <button type="button" class="btn-secondary ab-edit">Edit</button>
+      <button type="button" class="btn-secondary ab-remove">Remove</button>
+    </div>
+    <div class="ab-confirm" role="group" hidden>
+      <p class="ab-confirm-text"></p>
+      <div class="ab-buttons">
+        <button type="button" class="btn-secondary ab-confirm-cancel">Cancel</button>
+        <button type="button" class="btn-secondary ab-confirm-remove">Remove</button>
+      </div>
+    </div>
+  </li>
+</template>
+
+<script src="/auth.js"></script>
+<script src="/addressbook.js"></script>
+<script src="/address-book-page.js"></script>
+</body>
+</html>

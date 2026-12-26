@@ -147,9 +147,9 @@ class MailXssRenderingTest :
                 // <script src> tag - if the payload had been innerHTML'd instead of textContent'd,
                 // the browser would have parsed and inserted a real <script> element here.
                 val scriptTags = page.getElementsByTagName("script")
-                // (auth.js, which carries the API token, and mail.js - nothing else)
-                scriptTags.size shouldBe 2
-                scriptTags.map { it.getAttribute("src") } shouldBe listOf("/auth.js", "/mail.js")
+                // (auth.js, which carries the API token, addressbook.js and mail.js - nothing else)
+                scriptTags.size shouldBe 3
+                scriptTags.map { it.getAttribute("src") } shouldBe listOf("/auth.js", "/addressbook.js", "/mail.js")
 
                 // 4. The serialized DOM shows the payload HTML-entity-escaped, not raw markup -
                 // confirms escaping happened at the DOM layer, not just "the browser engine

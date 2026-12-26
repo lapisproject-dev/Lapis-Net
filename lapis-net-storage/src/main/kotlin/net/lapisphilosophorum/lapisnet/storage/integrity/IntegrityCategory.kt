@@ -15,6 +15,9 @@ private const val MAX_MAILS = 8000
  * also the bit of the category in the pending-findings mask). [aeadFreshNonce] is `true` only if EVERY write of such a
  * file draws a fresh nonce, so that the same bytes can never be written twice by the node itself. [ringSize] is how
  * many earlier states are remembered per file, [maxEntries] how many present files are tracked at most.
+ *
+ * A code is never assigned a second time. A build that does not know a code of a stored watermark discards that
+ * watermark as a whole (see `RollbackWatermarkFile.decode`), so its rollback protection starts over.
  */
 enum class IntegrityCategory(
     val code: Int,
@@ -48,6 +51,9 @@ enum class IntegrityCategory(
 
     /** The month keys of the DM history; a longer ring, so that an old copy is recognised for some months. */
     DM_HISTORY_KEYS(18, "dm-history-keys", TrackKind.SINGLE, true, RING_KEYS, 1),
+
+    /** The local petnames of the browser node; every write draws a fresh nonce. */
+    ADDRESS_BOOK(19, "address-book", TrackKind.SINGLE, true, RING_SINGLE, 1),
     ;
 
     internal val maskBit: Int get() = 1 shl (code - 1)
@@ -85,6 +91,7 @@ object IntegrityLocations {
     val DEFAULT: List<TrackedLocation> =
         listOf(
             exact(IntegrityCategory.CONTACTS, "dm-accepted-contacts", "contacts.bin"),
+            exact(IntegrityCategory.ADDRESS_BOOK, "address-book", "address-book.bin"),
             suffix(IntegrityCategory.DM_HISTORY, "dm-history", ".dmh"),
             exact(IntegrityCategory.DM_HISTORY_KEYS, "dm-history", "keys.bin"),
             suffix(IntegrityCategory.DM_SESSIONS, "dm-sessions", ".lndm"),

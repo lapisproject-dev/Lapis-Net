@@ -75,10 +75,7 @@ function formatRelativeTime(epochSeconds) {
   return `${days}d ago`;
 }
 
-function shortFingerprint(fingerprint) {
-  if (fingerprint.length <= 16) return fingerprint;
-  return `${fingerprint.slice(0, 8)}…${fingerprint.slice(-6)}`;
-}
+const shortFingerprint = window.LapisAddressBook.shortFingerprint;
 
 function credibilityBadgeText(post) {
   if (post.credibilityLevel === "NO_PATH") return "Unrated";
@@ -421,6 +418,7 @@ refreshDmHistoryStatus();
 
 const INTEGRITY_CATEGORY_LABELS = {
   "contacts": "accepted contacts",
+  "address-book": "address book",
   "dm-history": "message history",
   "dm-history-keys": "message history keys",
   "dm-sessions": "message sessions",
@@ -575,7 +573,7 @@ function renderTimelineItem(post) {
   const fragment = timelineItemTemplate.content.cloneNode(true);
   const li = fragment.querySelector(".timeline-item");
 
-  li.querySelector(".timeline-author").textContent = shortFingerprint(post.author);
+  window.LapisAddressBook.renderKeyLabel(li.querySelector(".timeline-author"), post.authorPublicKeyHex, post.author);
   li.querySelector(".timeline-timestamp").textContent = formatRelativeTime(post.publishedAtEpochSeconds);
   li.querySelector(".timeline-text").textContent = timelineBodyText(post);
   li.querySelector(".timeline-ltr").textContent = ltrWeightText(post);

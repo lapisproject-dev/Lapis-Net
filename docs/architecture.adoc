@@ -6467,6 +6467,50 @@ A restored contact bypasses the DM and mail acceptance gates. Therefore everythi
 
 *Limits:* there is no trusted monotonic anchor; deleting the file or restoring an old own copy is only partly detected (warning only, see "Rollback detection (Unreleased)"), and removed contacts still come back with a restored backup. After a crash a removal can be lost within about 200 ms and an addition within about 5 seconds. Whoever holds the disk and the identity key can read and forge the file. Explicit and implicit (sent-to) acceptance share one LRU. No external review has taken place.
 
+== Local address book at rest (Unreleased)
+
+The browser node keeps the owner's own names for public keys (petnames), in the module `lapis-net-browser`, package
+`browser.addressbook`. They are purely local: no gossip, no DHT, no wire change.
+
+=== Format
+
+----
+address-book/owner.bin        "LNAQ" | 1 | nonce(12) | AES-256-GCM("address-book-owner")
+address-book/address-book.bin "LNAB" | 1 | nonce(12) | AES-256-GCM(plain) + tag(16)
+AAD (book)  = "LNAB" | 1 | SHA-256(identity secp256k1 public key) | "address-book"
+AAD (owner) = "LNAQ" | 1 | SHA-256(identity secp256k1 public key)
+key         = HKDF-SHA256(identity secp256k1 private key, empty salt, "LapisNet:address-book:aead:v1")
+plain       = version(u8)=1 | count(u16) | count x [ key(33) | nameLen(u8) | name | noteLen(u16) | note ]
+----
+
+Decoding is strict (at most 1000 entries, valid and distinct keys, names and notes valid and normalised, no trailing
+bytes). Every write draws a fresh nonce and is atomic and synchronous under one lock; a change becomes visible only
+after it was written. The file is never deleted. It is watched by the rollback detection as `address-book`, code 19.
+`RollbackWatermarkFile` treats a code it does not know as a damaged watermark and discards it as a whole; this only
+concerns unreleased builds, since no release has a watermark.
+
+The names are kept on disk in every mode, anonymity mode included, like the DM history, the mail folders and the
+accepted contacts: a name that is lost at a restart would be of little use, and the file is encrypted like the others.
+
+=== Where a name may appear
+
+* The API returns names only under `/api/address-book`. No other route carries them; the pages combine them with the
+  public key in the browser.
+* The lookup uses the full public key, never the fingerprint (64 bits, a colliding key could be searched for).
+* A name is shown together with the full fingerprint. Anything sent to others (the quote of a forwarded mail or
+  direct message) and the desktop notification of a call use the fingerprint only. The link to the address book page
+  carries the public key in the URL fragment, never a name.
+
+=== Rules and limits
+
+Names are NFC, 1 to 40 codepoints, without control, format, private use, unassigned, line or paragraph separator
+characters, other spaces than U+0020, some invisible letters, or quotation marks (and look-alikes), and they must not
+look like a fingerprint. Notes allow LF. The look-alike check compares a "skeleton": NFKC, upper then lower case (the
+JDK has no full case folding), letters and digits only, and a short table (a few Cyrillic and Greek letters, `0` as
+`o`, `1` as `l`). It is not the Unicode confusables list and misses most look-alikes, for example `I` and `l`. A name
+that uses more than one script is flagged, which also flags ordinary Japanese names. A later version with stricter
+rules would set an older file aside as a whole.
+
 == Blockstore at rest (Unreleased)
 
 `NabuStorage` keeps two Nabu blockstores: the served one in the data directory (Bitswap and the DHT engine read it) and the unserved one in the sibling `<data directory>-private` (`putUnserved`, blocks received over anonymous paths). Both used Nabu's `FileBlockstore` and so held every block, including mail bodies, envelopes, attachment blobs, DM blobs and the attachment keys in an unencrypted mail body, as plaintext files. Since this change both are `EncryptedFileBlockstore` instances (`lapis-net-storage`, package `atrest`), created when `NabuStorage.attach` is given the node's identity (`atRestIdentity`; `BrowserServer` and `HeadlessNode` always pass it; without it the plain `FileBlockstore` is used and a warning is logged, for tests, demos and tools).

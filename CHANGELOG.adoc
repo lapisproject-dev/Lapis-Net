@@ -4,6 +4,23 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 
 == Unreleased
 
+=== Added
+
+* *Local address book (petnames).* The browser node lets you give your own name and a note to a public key
+  (`/address-book.html`; `GET /api/address-book`, `GET /api/address-book/status`,
+  `PUT`/`DELETE /api/address-book/{publicKeyHex}`, API token required). The names are local only: they are never sent
+  or published, no other API answer carries them, and a forwarded message quotes the sender by fingerprint only. The
+  desktop notification of an incoming call stays without a name.
+* A name is always shown together with the full 16 hex character fingerprint, and it is looked up by the full public
+  key only. A name that looks like the name of another key, or that mixes scripts, needs a confirmation and is marked.
+  The look-alike check is small and incomplete; the fingerprint is what identifies a key.
+* Stored encrypted under `address-book/` in every mode, anonymity mode included, with no switch to turn it off. At
+  most 1000 entries, 40 characters per name, 500 characters and 20 lines per note. Without a usable file the names
+  are kept until the node stops, and the page says so.
+* New integrity category `address-book` (code 19). No wire format change.
+* Downgrade: `v0.17.0` ignores the `address-book/` directory. An unreleased build without this category discards the
+  rollback watermark once it holds code 19, so its rollback protection starts over.
+
 === Changed
 
 * *Direct message history expires.* The browser node deletes a calendar month (UTC) of stored DM history 90 days

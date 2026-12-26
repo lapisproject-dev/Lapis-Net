@@ -87,6 +87,20 @@ class RollbackWatermarkFileTest :
             expectSetAside { Files.write(it, sealed(identity, plainWith(listOf(Triple(1, 1L, 1))).copyOf(30))) }
         }
 
+        test("a watermark with a code this build does not know is rejected as a whole") {
+            val directory = newDirectory()
+            val unknown = IntegrityCategory.entries.maxOf { it.code } + 1
+            Files.createDirectories(watermarkPath(directory).parent)
+            // one known and one unknown entry: the known one is not taken over either (what a downgraded build sees)
+            Files.write(
+                watermarkPath(directory),
+                sealed(identity, plainWith(listOf(Triple(1, 1L, 1), Triple(unknown, 2L, 1)))),
+            )
+            RollbackWatermarkFile(watermarkPath(directory), identity).use { file ->
+                file.load() shouldBe WatermarkLoad.Invalid
+            }
+        }
+
         test("a watermark of another identity is set aside") {
             expectSetAside { file ->
                 val other = newDirectory()

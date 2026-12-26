@@ -314,10 +314,7 @@ function formatRelativeTime(epochSeconds) {
   return `${days}d ago`;
 }
 
-function shortFingerprint(fingerprint) {
-  if (!fingerprint || fingerprint.length <= 16) return fingerprint || "";
-  return `${fingerprint.slice(0, 8)}…${fingerprint.slice(-6)}`;
-}
+const shortFingerprint = window.LapisAddressBook.shortFingerprint;
 
 function arrayBufferToBase64(buffer) {
   let binary = "";
@@ -386,8 +383,9 @@ let threadQuarantined = false;
 let sendInFlight = false;
 let removeInFlight = false;
 
-function peerLabel(peerHex) {
-  return shortFingerprint(fingerprintByPeer.get(peerHex) || peerHex);
+// What may leave this node inside a quoted message: never a local name, see addressbook.js.
+function wireSafeLabel(peerHex) {
+  return window.LapisAddressBook.wireSafeLabel(peerHex, fingerprintByPeer.get(peerHex) || peerHex);
 }
 
 function loadIdentity() {
@@ -401,7 +399,11 @@ function loadIdentity() {
 function renderConversationItem(conversation) {
   const fragment = conversationItemTemplate.content.cloneNode(true);
   const li = fragment.querySelector(".dm-conversation-item");
-  setText(li.querySelector(".dm-conversation-peer"), shortFingerprint(conversation.peerFingerprint));
+  window.LapisAddressBook.renderKeyLabel(
+    li.querySelector(".dm-conversation-peer"),
+    conversation.peerPublicKeyHex,
+    conversation.peerFingerprint,
+  );
   setText(li.querySelector(".dm-conversation-time"), formatRelativeTime(conversation.lastMessage.epochSecond));
   const directionPrefix = conversation.lastMessage.direction === "outbound" ? "you: " : "";
   setText(li.querySelector(".dm-conversation-preview"), directionPrefix + conversation.lastMessage.body);
@@ -540,9 +542,12 @@ function wireForwardButton(li, peerHex, message) {
     return;
   }
   button.hidden = false;
-  button.setAttribute(
-    "aria-label",
-    `Forward message from ${peerLabel(peerHex)} (${formatRelativeTime(message.epochSecond)})`,
+  window.LapisAddressBook.renderAriaLabel(
+    button,
+    "Forward message from ",
+    peerHex,
+    fingerprintByPeer.get(peerHex) || peerHex,
+    ` (${formatRelativeTime(message.epochSecond)})`,
   );
   button.addEventListener("click", () => openForwardPicker(li, peerHex, message));
 }
@@ -567,7 +572,7 @@ function openForwardPicker(li, sourcePeerHex, message) {
   continueButton.addEventListener("click", () => {
     const target = select.value;
     if (!target || stopForward) return;
-    const senderLabel = peerLabel(sourcePeerHex);
+    const senderLabel = wireSafeLabel(sourcePeerHex);
     closeForwardPicker();
     cancelForward();
     openConversation(target);
@@ -585,7 +590,7 @@ function openForwardPicker(li, sourcePeerHex, message) {
         fingerprintByPeer.set(conversation.peerPublicKeyHex, conversation.peerFingerprint);
         const option = document.createElement("option");
         option.value = conversation.peerPublicKeyHex;
-        setText(option, shortFingerprint(conversation.peerFingerprint));
+        window.LapisAddressBook.renderKeyLabel(option, conversation.peerPublicKeyHex, conversation.peerFingerprint);
         select.appendChild(option);
       }
       const empty = targets.length === 0;
@@ -777,7 +782,8 @@ function openConversation(rawPeerHex) {
     renderContactStatus();
   }
   currentPeerHex = peerHex;
-  setText(threadPeerEl, shortFingerprint(peerHex));
+  window.LapisAddressBook.renderKeyLabel(threadPeerEl, peerHex, peerHex);
+  window.LapisAddressBook.renderKeyLink(document.getElementById("dm-thread-name-link"), peerHex);
   threadPanel.hidden = false;
   loadThread(peerHex);
   loadConversationList();

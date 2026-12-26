@@ -12,6 +12,7 @@ import net.lapisphilosophorum.lapisnet.storage.integrity.IntegrityLocations
 import net.lapisphilosophorum.lapisnet.storage.integrity.IntegrityState
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import kotlin.time.Duration.Companion.seconds
 
 private val json = Json { ignoreUnknownKeys = true }
 
@@ -132,7 +133,43 @@ class BrowserServerRollbackDetectionTest :
             IntegrityCategory.DM_HISTORY_KEYS.id shouldBe "dm-history-keys"
             location(IntegrityCategory.MAIL_INBOX).subdirectory shouldBe MAIL_INBOX_DIRECTORY
             location(IntegrityCategory.MAIL_SENT).subdirectory shouldBe MAIL_SENT_DIRECTORY
+            location(IntegrityCategory.ADDRESS_BOOK).subdirectory shouldBe ADDRESS_BOOK_DIRECTORY
+            location(IntegrityCategory.ADDRESS_BOOK).match shouldBe FileMatch.Exact(ADDRESS_BOOK_FILE)
+            IntegrityCategory.ADDRESS_BOOK.id shouldBe "address-book"
         }
+
+        test("an address book that is created, changed and emptied raises nothing over several restarts")
+            .config(timeout = 120.seconds) {
+                val identity = DualKeyIdentity.generate()
+                val directory = Files.createTempDirectory("rollback-address-book")
+                val key = newContact()
+                val steps: List<suspend (BrowserServer) -> Unit> =
+                    listOf(
+                        {},
+                        { it.addressBookForTesting.put(key, "Alice", "", false) },
+                        { it.addressBookForTesting.put(key, "Alice B", "note", false) },
+                        { it.addressBookForTesting.remove(key) },
+                        {},
+                    )
+                for (step in steps) {
+                    val server = startWiredTestServer(identity, dataDirectory = directory)
+                    try {
+                        val status = server.integrityForTesting.status()
+                        status.missing + status.older + status.reappeared + status.uncertain shouldBe 0
+                        (status.state == IntegrityState.FINDING) shouldBe false
+                        step(server)
+                    } finally {
+                        server.stop()
+                    }
+                }
+                Files.exists(directory.resolve(ADDRESS_BOOK_DIRECTORY).resolve(ADDRESS_BOOK_FILE)) shouldBe true
+                val last = startWiredTestServer(identity, dataDirectory = directory)
+                try {
+                    last.integrityForTesting.status().state shouldBe IntegrityState.OK
+                } finally {
+                    last.stop()
+                }
+            }
 
         test("the warning is a fixed text with alert and status roles, written through textContent only") {
             val html = resource("index.html")

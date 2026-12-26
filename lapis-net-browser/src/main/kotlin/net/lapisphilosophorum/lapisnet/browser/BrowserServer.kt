@@ -9,6 +9,8 @@ import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
 import io.libp2p.core.multiformats.Multiaddr
 import kotlinx.coroutines.runBlocking
+import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookService
+import net.lapisphilosophorum.lapisnet.browser.addressbook.EncryptedFileAddressBookStore
 import net.lapisphilosophorum.lapisnet.call.CallConfig
 import net.lapisphilosophorum.lapisnet.call.CallManager
 import net.lapisphilosophorum.lapisnet.call.CallMediaEngine
@@ -182,6 +184,18 @@ internal const val DM_ACCEPTED_CONTACTS_DIRECTORY = "dm-accepted-contacts"
  */
 internal const val PERSIST_ACCEPTED_CONTACTS = true
 
+/** The directory of the encrypted address book inside the data directory. */
+internal const val ADDRESS_BOOK_DIRECTORY = "address-book"
+
+/** The file of the address book inside [ADDRESS_BOOK_DIRECTORY]. */
+internal const val ADDRESS_BOOK_FILE = "address-book.bin"
+
+/**
+ * Whether the local address book is kept on disk: in every mode, including anonymity mode, like the DM history, the
+ * mail folders and the accepted contacts. A single place for a later operator setting; there is none yet.
+ */
+internal const val PERSIST_ADDRESS_BOOK = true
+
 /** How long a self [PeerRecord]/prekey-bundle publish stays valid for. Since V0.9.15 [SelfRecordRepublisher]
  * re-publishes it (on address changes and well before this expires), so this is no longer the dialability limit of a
  * long-running session. */
@@ -294,6 +308,8 @@ class BrowserServer private constructor(
     private val anonymityRuntime: AnonymityRuntime?,
     private val acceptedContacts: DmAcceptedContacts,
     private val acceptedContactsStore: EncryptedFileDmAcceptedContactsStore?,
+    private val addressBook: AddressBookService,
+    private val addressBookStore: EncryptedFileAddressBookStore?,
     private val httpEngine: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>,
     /** The HTTP port actually bound, resolved after [httpEngine] started - may differ from the
      * `httpPort` passed to [start] when that was `0` (OS-assigned). */
@@ -309,6 +325,9 @@ class BrowserServer private constructor(
     private val integrity: RollbackWatermarkService,
 ) {
     internal val integrityForTesting: RollbackWatermarkService get() = integrity
+
+    /** Test seam: the local address book. */
+    internal val addressBookForTesting: AddressBookService get() = addressBook
 
     /** Test seam (wave Q21): `null` outside anonymity mode. */
     internal val anonymousAttachmentsForTesting: AnonymousAttachmentFetcher? get() = anonymousAttachments
@@ -519,6 +538,8 @@ class BrowserServer private constructor(
             runCatching { mailFolderStores?.close() }
             // Every source of accept() (HTTP, calls, DM manager, mail sender) is stopped: write what is pending.
             runCatching { acceptedContactsStore?.close() }
+            // HTTP is stopped, so no change is in flight; zeroes the key.
+            runCatching { addressBookStore?.close() }
             posts.stop()
             karma.stop()
             virtus.stop()
@@ -534,6 +555,7 @@ class BrowserServer private constructor(
             runCatching { dmHistory.close() }
             runCatching { mailFolderStores?.close() }
             runCatching { acceptedContactsStore?.close() }
+            runCatching { addressBookStore?.close() }
             runCatching { node.stop() }
             // the final checkpoint: only now has everything been written
             runCatching { integrity.close() }
@@ -629,6 +651,8 @@ class BrowserServer private constructor(
             persistMailFolders: Boolean = PERSIST_MAIL_FOLDERS,
             /** Test seam: see [PERSIST_ACCEPTED_CONTACTS]. */
             persistAcceptedContacts: Boolean = PERSIST_ACCEPTED_CONTACTS,
+            /** Test seam: see [PERSIST_ADDRESS_BOOK]. */
+            persistAddressBook: Boolean = PERSIST_ADDRESS_BOOK,
             /** Test seam: the wall clock of the DM history retention, in epoch seconds. */
             dmHistoryWallClock: () -> Long = {
                 java.time.Instant
@@ -878,6 +902,15 @@ class BrowserServer private constructor(
                         null
                     }
                 cleanupOnFailure += { runCatching { acceptedContactsStore?.close() } }
+                // The local petnames; read after checkBeforeOpen like every store, never sent anywhere.
+                val addressBookStore =
+                    if (persistAddressBook) {
+                        EncryptedFileAddressBookStore(dataDirectory.resolve(ADDRESS_BOOK_DIRECTORY), identity)
+                    } else {
+                        null
+                    }
+                cleanupOnFailure += { runCatching { addressBookStore?.close() } }
+                val addressBook = AddressBookService(identity.secp256k1KeyPair.publicKey, addressBookStore)
                 val karmaLookupFactory: (TrustGraph) -> KarmaScoreLookup = { graph ->
                     karmaLookupOverride
                         ?: PostKarmaScoreLookup(
@@ -1565,7 +1598,7 @@ class BrowserServer private constructor(
                         anonymityActive = anonymous,
                         anonymousAttachments = anonymousAttachments,
                         karmaStatus = karmaStatus,
-                    )
+                    ).also { it.addressBook = addressBook }
                 val httpEngine =
                     embeddedServer(Netty, port = httpPort, host = httpHost) {
                         installBrowserApi(deps)
@@ -1628,6 +1661,8 @@ class BrowserServer private constructor(
                     anonymityRuntime,
                     dmAcceptedContacts,
                     acceptedContactsStore,
+                    addressBook,
+                    addressBookStore,
                     httpEngine,
                     boundPort,
                     postBodyProvider = postBodyProvider,

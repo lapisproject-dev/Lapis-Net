@@ -56,10 +56,6 @@ function formatRelativeTime(epochSeconds) {
   return `${days}d ago`;
 }
 
-function shortFingerprint(fingerprint) {
-  if (!fingerprint || fingerprint.length <= 16) return fingerprint || "";
-  return `${fingerprint.slice(0, 8)}…${fingerprint.slice(-6)}`;
-}
 
 const identityFingerprintEl = document.getElementById("identity-fingerprint");
 
@@ -269,7 +265,11 @@ function renderAttachmentsInto(container, attachments) {
 }
 
 function fillSummaryInto(root, summary) {
-  setText(root.querySelector(".mail-item-sender"), shortFingerprint(summary.sender));
+  window.LapisAddressBook.renderKeyLabel(
+    root.querySelector(".mail-item-sender"),
+    summary.senderPublicKeyHex,
+    summary.sender,
+  );
   setText(root.querySelector(".mail-item-time"), formatRelativeTime(summary.sentAtEpochSeconds));
   setText(root.querySelector(".mail-item-encryption"), summary.encryption);
   const subjectEl = root.querySelector(".mail-subject");
@@ -401,7 +401,8 @@ function wireForwardButton(button, summary) {
     }));
     renderForwardedRows();
     const quote =
-      `---------- Forwarded message ----------\nFrom: ${shortFingerprint(summary.sender)}\n` +
+      // sent to other people: the fingerprint only, never a local name
+      `---------- Forwarded message ----------\nFrom: ${window.LapisAddressBook.wireSafeLabel(summary.senderPublicKeyHex, summary.sender)}\n` +
       `Subject: ${summary.subject}\n\n${summary.bodyPreview}` +
       // the preview is cut by the server: say so instead of silently sending an incomplete forward
       (Array.from(summary.bodyPreview).length >= FORWARD_PREVIEW_CHARS ? FORWARD_TRUNCATION_MARKER : "");
@@ -475,6 +476,10 @@ function renderThreadNode(node) {
   const fragment = threadNodeTemplate.content.cloneNode(true);
   const root = fragment.querySelector(".thread-node");
   fillSummaryInto(root, node.summary);
+  // no link for the own mails: the own key cannot be named
+  if (node.summary.sender !== identityFingerprintEl.textContent) {
+    window.LapisAddressBook.renderKeyLink(root.querySelector(".mail-sender-link"), node.summary.senderPublicKeyHex);
+  }
   wireReplyButton(root.querySelector(".mail-reply-button"), node.summary);
   wireForwardButton(root.querySelector(".mail-forward-button"), node.summary);
   const childrenEl = root.querySelector(".thread-node-children");

@@ -27,6 +27,7 @@
     <a href="/index.html">&larr; Timeline</a>
     <a href="/mail.html">Mail</a>
     <a href="/call.html">Calls</a>
+    <a href="/address-book.html">Address book &rarr;</a>
   </nav>
 </header>
 
@@ -57,6 +58,7 @@
 
   <section class="dm-panel" id="dm-thread-panel" hidden>
     <h2>Conversation with <span id="dm-thread-peer"></span></h2>
+    <a id="dm-thread-name-link" class="key-link" hidden></a>
     <div id="dm-contact-status" role="group" aria-labelledby="dm-contact-status-text">
       <span id="dm-contact-status-text"></span>
       <button type="button" id="dm-accept-button" class="btn-secondary" hidden>Accept</button>
@@ -154,6 +156,7 @@
 </template>
 
 <script src="/auth.js"></script>
+<script src="/addressbook.js"></script>
 <script src="/dm.js"></script>
 </body>
 </html>

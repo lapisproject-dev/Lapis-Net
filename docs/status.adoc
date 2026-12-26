@@ -186,6 +186,10 @@ link:architecture.adoc[architecture.adoc].
 | Opt-in `liveElectrumTest` against three public Electrum servers (not run by `check`); the replay of the recorded real answers runs in `check`
 | ✅
 
+| Unreleased (local address book)
+| Own names and notes for public keys in the browser node, stored encrypted and local only, shown with the full fingerprint; no wire change (see `architecture.adoc`, "Local address book at rest"). Verified by the module tests of `lapis-net-storage` and `lapis-net-browser` and on the rendered pages in headless Chrome with sample data (dark and light, 1280 px, 320 px and 200 % zoom): lowest measured text contrast 5.69:1 (the fingerprint in the light theme; white on the Save button 5.82:1), focus rings at least 6.44:1 and input borders at least 6.15:1 on the address book page, its targets and the new links at least 24 by 24 px, no horizontal overflow and no cut-off name. Screen reader support was checked only in the accessibility tree, *not with a real screen reader*. The look-alike check does not cover the Unicode confusables. No external review
+| ✅ (tests, rendered)
+
 |===
 
 Known, deliberate gaps — not oversights, each documented at the point it was cut:
