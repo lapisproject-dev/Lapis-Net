@@ -33,18 +33,20 @@
 
 <main id="ab-main">
   <section class="ab-panel">
+    <p id="ab-load-alert" class="ab-warning" role="alert"></p>
+    <p id="ab-memory-warning" class="ab-warning" role="status"></p>
     <h2 id="ab-form-heading">Name a key</h2>
     <p id="ab-hint" class="ab-muted">Only on this device. Never sent or published.</p>
     <form id="ab-form" novalidate aria-labelledby="ab-form-heading" aria-describedby="ab-hint">
       <label for="ab-key">Public key (66 hex characters)</label>
-      <input id="ab-key" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="66" aria-describedby="ab-hint">
-      <p id="ab-key-error" class="ab-error" hidden></p>
+      <input id="ab-key" type="text" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="ab-hint">
+      <p id="ab-key-error" class="ab-error" role="alert"></p>
       <label for="ab-name">Name</label>
-      <input id="ab-name" type="text" autocomplete="off" maxlength="40" aria-describedby="ab-hint">
-      <p id="ab-name-error" class="ab-error" hidden></p>
+      <input id="ab-name" type="text" autocomplete="off" aria-describedby="ab-hint">
+      <p id="ab-name-error" class="ab-error" role="alert"></p>
       <label for="ab-note">Note (optional)</label>
       <textarea id="ab-note" rows="3" aria-describedby="ab-hint"></textarea>
-      <p id="ab-note-error" class="ab-error" hidden></p>
+      <p id="ab-note-error" class="ab-error" role="alert"></p>
       <div class="ab-buttons">
         <button type="submit" id="ab-save">Save</button>
         <button type="button" id="ab-cancel-edit" class="btn-secondary" hidden>Cancel edit</button>

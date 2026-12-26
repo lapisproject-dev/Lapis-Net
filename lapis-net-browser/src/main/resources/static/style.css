@@ -591,7 +591,6 @@ button:disabled { opacity: 0.5; cursor: default; }
 .call-history-peer { font-weight: 600; }
 .call-history-outcome, .call-history-time { color: var(--muted); }
 .call-history-time { margin-left: auto; }
-.call-history--blocked { opacity: 0.75; }
 .call-history--blocked .call-history-glyph { color: var(--muted); }
 .call-history-settings { color: var(--muted); font-size: 0.8rem; text-decoration: underline; }
 
@@ -762,7 +761,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 #dm-history-alert[hidden], #dm-history-notice[hidden] { display: none; }
 #dm-history-alert p, #dm-history-notice p { flex: 1; min-width: 12rem; margin: 0; }
 #dm-history-notice #dm-history-notice-error { flex-basis: 100%; }
-#dm-history-notice #dm-history-notice-error:empty { display: none; }
+#dm-history-notice #dm-history-notice-error:empty { position: absolute; }
 #dm-history-acknowledge { min-width: 24px; min-height: 24px; }
 #dm-history-acknowledge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 #dm-history-retention { margin-bottom: 0.5rem; }
@@ -775,6 +774,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   color: var(--text);
   overflow-wrap: anywhere;
   word-break: normal;
+  unicode-bidi: isolate; /* a right-to-left name must not reorder the fingerprint next to it */
 }
 .fp { font-family: monospace; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
 .petname-warn, .ab-item-warn {
@@ -813,7 +813,8 @@ main#ab-main { max-width: 760px; display: flex; flex-direction: column; gap: 1.2
 #ab-form [aria-invalid="true"] { border-color: var(--error); border-width: 2px; }
 #ab-key { font-family: monospace; }
 .ab-error { color: var(--error); font-size: 0.85rem; margin: 0; }
-.ab-error[hidden] { display: none; }
+/* stays rendered while empty (live region); the negative margin cancels the flex gap of the form */
+.ab-error:empty { margin-top: -0.35rem; }
 .ab-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 .ab-buttons[hidden], .ab-confirm[hidden], #ab-cancel-edit[hidden], #ab-save-anyway[hidden] { display: none; }
 #ab-main button { min-width: 24px; min-height: 2rem; }
@@ -821,10 +822,47 @@ main#ab-main { max-width: 760px; display: flex; flex-direction: column; gap: 1.2
 #ab-main button.btn-secondary { border-color: var(--muted); }
 #ab-main button:focus-visible, #ab-main input:focus-visible, #ab-main textarea:focus-visible,
 #ab-list-heading:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-#ab-status:empty { display: none; }
+#ab-status { margin: 0.5rem 0 0; }
+#ab-status:empty { margin: 0; } /* never display: none, a live region has to stay in the accessibility tree */
+.ab-warning {
+  margin: 0 0 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.ab-warning:empty { margin: 0; padding: 0; border: 0; }
 #ab-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
 .ab-item { border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem; background: var(--bg); }
 .ab-item p { margin: 0; }
 .ab-item-note { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.35rem; font-size: 0.9rem; }
 .ab-item-note[hidden] { display: none; }
 .ab-confirm { margin-top: 0.5rem; }
+
+/* a long option must not widen the forward picker beyond the screen */
+.dm-forward-picker select { max-width: 100%; min-width: 0; }
+
+/* ---- narrow screens ---- */
+.call-history-item + .call-history-item { border-top: 1px solid var(--border); padding-top: 0.35rem; }
+@media (max-width: 30rem) {
+  .call-history-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 0.6rem;
+    row-gap: 0.15rem;
+    align-items: start;
+  }
+  .call-history-item > * { grid-column: 2; justify-self: start; }
+  .call-history-item > .call-history-glyph { grid-column: 1; grid-row: 1; }
+  .call-history-time { margin-left: 0; }
+  /* the author gets a line of its own and the fingerprint does not break in the middle */
+  .timeline-item-header { flex-wrap: wrap; }
+  .timeline-author { flex: 1 1 100%; min-width: 0; }
+  .timeline-author .fp { display: block; }
+  /* the buttons of a call card get their own row, so the peer has the full width */
+  .call-card-actions { flex-basis: 100%; flex-wrap: wrap; }
+  .call-card-peer .fp { display: block; }
+}

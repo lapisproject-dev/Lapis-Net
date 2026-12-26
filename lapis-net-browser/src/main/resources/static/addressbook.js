@@ -38,12 +38,28 @@
     return entry.ambiguous ? WARNINGS[entry.ambiguityReason] || WARNINGS.SAME_NAME : "";
   }
 
-  /** One line of plain text, for places that cannot hold markup (option elements, aria-label). */
+  /**
+   * A name in quotation marks for plain text. The first-strong isolate (U+2068 ... U+2069) keeps a right-to-left name
+   * from reordering the marks and the fingerprint around it.
+   */
+  function quotedName(name) {
+    return "\u201c\u2068" + name + "\u2069\u201d";
+  }
+
+  /** One line of plain text, for places that cannot hold markup (aria-label). */
   function textLabel(publicKeyHex, fallbackFingerprint) {
     const entry = entryFor(publicKeyHex);
     if (!entry) return shortFingerprint(fallbackFingerprint);
     const warning = warningText(entry);
-    return "“" + entry.name + "” " + entry.fingerprint + (warning ? " ⚠ " + warning : "");
+    return quotedName(entry.name) + " " + entry.fingerprint + (warning ? " ⚠ " + warning : "");
+  }
+
+  /** The text of an option element: the fingerprint first, so that a narrow select can not cut it off. */
+  function optionLabel(publicKeyHex, fallbackFingerprint) {
+    const entry = entryFor(publicKeyHex);
+    if (!entry) return shortFingerprint(fallbackFingerprint);
+    const warning = warningText(entry);
+    return entry.fingerprint + " " + quotedName(entry.name) + (warning ? " ⚠ " + warning : "");
   }
 
   /** For anything that is SENT (quoted in a forwarded message): the fingerprint only, never a name. */
@@ -55,7 +71,11 @@
     const publicKeyHex = container.dataset.lnKey;
     const fallback = container.dataset.lnFp;
     const entry = entryFor(publicKeyHex);
-    if (!entry || container.tagName === "OPTION") {
+    if (container.tagName === "OPTION") {
+      container.textContent = optionLabel(publicKeyHex, fallback);
+      return;
+    }
+    if (!entry) {
       container.textContent = textLabel(publicKeyHex, fallback);
       return;
     }
@@ -144,6 +164,7 @@
     renderKeyLink: renderKeyLink,
     renderAriaLabel: renderAriaLabel,
     textLabel: textLabel,
+    quotedName: quotedName,
     wireSafeLabel: wireSafeLabel,
   };
 

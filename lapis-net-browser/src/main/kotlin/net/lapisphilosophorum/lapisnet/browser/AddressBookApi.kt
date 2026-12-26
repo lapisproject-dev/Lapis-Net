@@ -52,6 +52,8 @@ data class AddressBookStatusResponse(
     val persisted: Boolean,
     val count: Int,
     val max: Int,
+    /** `OK` or why the book may look empty or is not saved, see `AddressBookLoadState`. */
+    val loadState: String,
 )
 
 /** Only fixed codes and fingerprints of stored entries: request text is never echoed. */
@@ -89,7 +91,9 @@ internal fun Route.installAddressBookRoutes(
 
     get("/api/address-book/status") {
         val status = service.status()
-        call.respond(AddressBookStatusResponse(status.persisted, status.count, status.max))
+        call.respond(
+            AddressBookStatusResponse(status.persisted, status.count, status.max, status.loadState.name),
+        )
     }
 
     put("/api/address-book/{publicKeyHex}") {

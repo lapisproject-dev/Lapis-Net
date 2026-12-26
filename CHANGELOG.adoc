@@ -17,6 +17,8 @@ Releases up to and including `v0.17.0` are described in `docs/release-notes/`.
 * Stored encrypted under `address-book/` in every mode, anonymity mode included, with no switch to turn it off. At
   most 1000 entries, 40 characters per name, 500 characters and 20 lines per note. Without a usable file the names
   are kept until the node stops, and the page says so.
+* If the saved file is damaged, of a newer format, of another identity or unreadable, the page shows a warning that
+  says which of these it is, instead of only an empty list (`loadState` in `GET /api/address-book/status`).
 * New integrity category `address-book` (code 19). No wire format change.
 * Downgrade: `v0.17.0` ignores the `address-book/` directory. An unreleased build without this category discards the
   rollback watermark once it holds code 19, so its rollback protection starts over.

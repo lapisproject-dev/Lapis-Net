@@ -12,6 +12,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.runBlocking
 import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookEntry
 import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookFileCodec
+import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookLoadState
 import net.lapisphilosophorum.lapisnet.browser.addressbook.AddressBookService
 import net.lapisphilosophorum.lapisnet.browser.addressbook.EncryptedFileAddressBookStore
 import net.lapisphilosophorum.lapisnet.browser.addressbook.PutOutcome
@@ -43,6 +44,21 @@ private fun open(
 private fun loaded(result: EncryptedFileAddressBookStore.LoadResult) =
     result.shouldBeInstanceOf<EncryptedFileAddressBookStore.LoadResult.Loaded>()
 
+/** Runs [block] while [path] has no permissions; does nothing where that does not stop reading (root, Windows). */
+private fun withoutPermissions(
+    path: Path,
+    block: () -> Unit,
+) {
+    if ("posix" !in path.fileSystem.supportedFileAttributeViews()) return
+    val before = Files.getPosixFilePermissions(path)
+    Files.setPosixFilePermissions(path, emptySet())
+    try {
+        if (!Files.isReadable(path)) block()
+    } finally {
+        Files.setPosixFilePermissions(path, before)
+    }
+}
+
 private fun writeOne(
     dir: Path,
     identity: DualKeyIdentity,
@@ -67,6 +83,7 @@ class EncryptedFileAddressBookStoreTest :
             val loaded = loaded(result)
             loaded.entries.shouldBeEmpty()
             loaded.setAside shouldBe true
+            store.loadState shouldBe AddressBookLoadState.DAMAGED_SET_ASIDE
             store.persisted shouldBe true
             Files.exists(bookFile(dir)) shouldBe false
             Files.readAllBytes(dir.resolve("address-book.bin.unreadable")).toList() shouldBe bytes.toList()
@@ -105,6 +122,7 @@ class EncryptedFileAddressBookStoreTest :
                     }.associateWith { Files.readAllBytes(it).toList() }
             val (store, result) = open(dir, DualKeyIdentity.generate())
             result shouldBe EncryptedFileAddressBookStore.LoadResult.NotPersisted
+            store.loadState shouldBe AddressBookLoadState.FOREIGN_DIRECTORY
             store.persisted shouldBe false
             shouldThrowIo { store.write(emptyList()) }
             store.close()
@@ -158,7 +176,47 @@ class EncryptedFileAddressBookStoreTest :
             val (store, result) = open(dir, identity)
             result shouldBe EncryptedFileAddressBookStore.LoadResult.NotPersisted
             store.persisted shouldBe false
+            store.loadState shouldBe AddressBookLoadState.DAMAGED_KEPT
             Files.readAllBytes(bookFile(dir)).size shouldBe 10
+            store.close()
+        }
+
+        test("a truncated owner file is reported as foreign and nothing is changed") {
+            val dir = directory()
+            writeOne(dir, identity)
+            val marker = dir.resolve("owner.bin")
+            Files.write(marker, Files.readAllBytes(marker).copyOf(10))
+            val bytes = Files.readAllBytes(bookFile(dir)).toList()
+            val (store, result) = open(dir, identity)
+            result shouldBe EncryptedFileAddressBookStore.LoadResult.NotPersisted
+            store.loadState shouldBe AddressBookLoadState.FOREIGN_DIRECTORY
+            Files.readAllBytes(bookFile(dir)).toList() shouldBe bytes
+            store.close()
+        }
+
+        test("an owner file that can not be read is unreadable, not foreign") {
+            val dir = directory()
+            writeOne(dir, identity)
+            val marker = dir.resolve("owner.bin")
+            withoutPermissions(marker) {
+                val (store, result) = open(dir, identity)
+                result shouldBe EncryptedFileAddressBookStore.LoadResult.NotPersisted
+                store.loadState shouldBe AddressBookLoadState.UNREADABLE
+                store.close()
+            }
+        }
+
+        test("a file that appears after loading and can not be read is unreadable and stays") {
+            val dir = directory()
+            val (store, result) = open(dir, identity)
+            loaded(result)
+            Files.createDirectories(dir)
+            Files.writeString(bookFile(dir), "somebody else wrote this")
+            withoutPermissions(bookFile(dir)) {
+                shouldThrowIo { store.write(emptyList()) }
+                store.loadState shouldBe AddressBookLoadState.UNREADABLE
+            }
+            Files.readString(bookFile(dir)) shouldBe "somebody else wrote this"
             store.close()
         }
 
@@ -170,6 +228,7 @@ class EncryptedFileAddressBookStoreTest :
             Files.write(bookFile(dir), bytes)
             val (store, result) = open(dir, identity)
             result shouldBe EncryptedFileAddressBookStore.LoadResult.NotPersisted
+            store.loadState shouldBe AddressBookLoadState.FOREIGN_FILE
             shouldThrowIo { store.write(emptyList()) }
             Files.readAllBytes(bookFile(dir)).toList() shouldBe bytes.toList()
             store.close()

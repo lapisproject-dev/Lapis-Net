@@ -183,10 +183,19 @@ const threadViewEl = document.getElementById("thread-view");
 
 let currentFolder = "inbox";
 
+// the own fingerprint, or null if it is unavailable; a thread may be rendered before it has arrived
+let ownFingerprint = Promise.resolve(null);
+
 function loadIdentity() {
-  fetchJson("/api/identity")
-    .then((identity) => setText(identityFingerprintEl, identity.fingerprint))
-    .catch(() => setText(identityFingerprintEl, "identity unavailable"));
+  ownFingerprint = fetchJson("/api/identity")
+    .then((identity) => {
+      setText(identityFingerprintEl, identity.fingerprint);
+      return identity.fingerprint;
+    })
+    .catch(() => {
+      setText(identityFingerprintEl, "identity unavailable");
+      return null;
+    });
 }
 
 // --- compose attachment rows ---
@@ -477,9 +486,13 @@ function renderThreadNode(node) {
   const root = fragment.querySelector(".thread-node");
   fillSummaryInto(root, node.summary);
   // no link for the own mails: the own key cannot be named
-  if (node.summary.sender !== identityFingerprintEl.textContent) {
-    window.LapisAddressBook.renderKeyLink(root.querySelector(".mail-sender-link"), node.summary.senderPublicKeyHex);
-  }
+  // taken now: the children appended below have links of their own
+  const senderLink = root.querySelector(".mail-sender-link");
+  ownFingerprint.then((own) => {
+    if (node.summary.sender !== own) {
+      window.LapisAddressBook.renderKeyLink(senderLink, node.summary.senderPublicKeyHex);
+    }
+  });
   wireReplyButton(root.querySelector(".mail-reply-button"), node.summary);
   wireForwardButton(root.querySelector(".mail-forward-button"), node.summary);
   const childrenEl = root.querySelector(".thread-node-children");

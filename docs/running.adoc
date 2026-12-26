@@ -140,7 +140,9 @@ directory whose `owner.bin` belongs to another identity (or to a newer format), 
 format or that is not a regular file, is left alone completely and changes are then kept in memory only. A damaged
 file, or one that fails authentication or the current rules for names, is renamed to `address-book.bin.unreadable`
 (up to `.unreadable.7`) as a whole and never removed automatically; if all eight slots are taken it stays in place.
-A change is written before the page reports it as saved.
+A change is written before the page reports it as saved. In each of these cases the address book page shows a warning
+(`loadState` of `GET /api/address-book/status`). The warning about a renamed file is shown until the node is restarted;
+after a restart the book is simply empty and the `.unreadable` file is still there.
 
 Downgrade: `v0.17.0` ignores the `address-book` directory. An unreleased build made before this directory existed
 discards the whole rollback watermark once it lists the address book, and its rollback protection starts over; no

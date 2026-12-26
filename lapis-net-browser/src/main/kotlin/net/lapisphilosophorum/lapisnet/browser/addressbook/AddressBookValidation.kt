@@ -49,6 +49,30 @@ internal object AddressBookValidation {
             0x301E,
             0x301F,
             0xFF02,
+            0x2760,
+            0x2E42,
+        ) + (0x275B..0x275E) + (0x1F676..0x1F678)
+
+    /** Normal in Hebrew abbreviations between two letters, a look-alike of a quotation mark everywhere else. */
+    private const val GERSHAYIM = 0x05F4
+    private val HEBREW_LETTERS = (0x05D0..0x05EA) + (0x05EF..0x05F2)
+
+    /** Single ones are part of names (O'Brien); two in a row read as a quotation mark. */
+    private val APOSTROPHES: Set<Int> =
+        setOf(
+            0x0027,
+            0x0060,
+            0x00B4,
+            0x02B9,
+            0x02BC,
+            0x05F3,
+            0x2018,
+            0x2019,
+            0x201A,
+            0x201B,
+            0x2032,
+            0x2035,
+            0xFF07,
         )
 
     /** Characters that render as nothing although their category is not a format character. */
@@ -71,7 +95,11 @@ internal object AddressBookValidation {
     /** NFC, forbidden characters, trimmed with single spaces, 1..40 codepoints, not fingerprint-like. */
     fun normalizeName(raw: String): Result {
         val composed = Normalizer.normalize(raw, Normalizer.Form.NFC)
-        if (composed.codePoints().anyMatch { isForbidden(it) || it in QUOTES }) {
+        if (
+            composed.codePoints().anyMatch { isForbidden(it) || it in QUOTES } ||
+            composed.zipWithNext().any { (a, b) -> a.code in APOSTROPHES && b.code in APOSTROPHES } ||
+            hasStrayGershayim(composed)
+        ) {
             return Result.Rejected(AddressBookError.FORBIDDEN_CHARACTER)
         }
         // the only white space that can be left is U+0020
@@ -84,6 +112,22 @@ internal object AddressBookValidation {
             else -> Result.Ok(name)
         }
     }
+
+    /** Whether a gershayim stands anywhere but between two Hebrew letters (points after the first one are fine). */
+    private fun hasStrayGershayim(text: String): Boolean =
+        text.indices.any { index ->
+            text[index].code == GERSHAYIM &&
+                !(
+                    text
+                        .substring(0, index)
+                        .trimEnd { isMark(it) }
+                        .lastOrNull()
+                        ?.code in HEBREW_LETTERS &&
+                        text.getOrNull(index + 1)?.code in HEBREW_LETTERS
+                )
+        }
+
+    private fun isMark(char: Char): Boolean = char.category == CharCategory.NON_SPACING_MARK
 
     /** NFC, LF as the only line break, at most 500 codepoints and 20 lines; only the end is trimmed. */
     fun normalizeNote(raw: String): Result {

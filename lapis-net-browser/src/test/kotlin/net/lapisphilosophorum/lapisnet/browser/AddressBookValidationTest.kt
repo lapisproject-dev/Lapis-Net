@@ -95,6 +95,56 @@ class AddressBookValidationTest :
             note("she said \u201cno\u201d") shouldBe "she said \u201cno\u201d"
         }
 
+        test("further quotation look-alikes and two apostrophes in a row are refused") {
+            for (quote in listOf(0x05F4, 0x275B, 0x275C, 0x275D, 0x275E, 0x2760)) {
+                withClue(quote.toString(16)) {
+                    name("Alice" + cp(quote) + " x") shouldBe AddressBookError.FORBIDDEN_CHARACTER
+                }
+            }
+            for (pair in listOf(
+                "''",
+                "\u2019\u2019",
+                "\u2018\u2018",
+                "'\u2019",
+                "\u2032\u2032",
+                "``",
+                "\u05f3\u05f3",
+            )) {
+                withClue(pair) { name("${pair}Alice$pair") shouldBe AddressBookError.FORBIDDEN_CHARACTER }
+            }
+            for (value in listOf("O'Brien", "d\u2019Artagnan", "'Ace' O'Hara")) {
+                withClue(value) { name(value) shouldBe value }
+            }
+            note("two '' in a note") shouldBe "two '' in a note"
+        }
+
+        test("gershayim is allowed between two Hebrew letters only") {
+            val doctor = "\u05d3\u05f4\u05e8"
+            name(doctor) shouldBe doctor
+            name("\u05e8\u05de\u05d1\u05f4\u05dd Cohen") shouldBe "\u05e8\u05de\u05d1\u05f4\u05dd Cohen"
+            // a vowel point between the letter and the mark
+            name("\u05d3\u05b8\u05f4\u05e8") shouldBe "\u05d3\u05b8\u05f4\u05e8"
+            for (value in listOf(
+                "\u05f4\u05d3\u05e8",
+                "\u05d3\u05e8\u05f4",
+                "\u05d3\u05f4 \u05e8",
+                "\u05d3\u05f4\u05f4\u05e8",
+                "a\u05f4\u05e8",
+                "\u05d3\u05f4a",
+            )) {
+                withClue(value) { name(value) shouldBe AddressBookError.FORBIDDEN_CHARACTER }
+            }
+        }
+
+        test("further quotation marks, also outside the basic plane, are refused") {
+            for (quote in listOf(0x2E42, 0x1F676, 0x1F677, 0x1F678)) {
+                withClue(quote.toString(16)) {
+                    name("Alice" + cp(quote) + " x") shouldBe AddressBookError.FORBIDDEN_CHARACTER
+                }
+            }
+            name("Alice " + cp(0x1F600)) shouldBe "Alice " + cp(0x1F600)
+        }
+
         test("the own key and an invalid key are refused") {
             val own = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
             val service =

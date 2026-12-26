@@ -30,6 +30,28 @@
 
   const MEMORY_ONLY_TEXT = "Kept only until the node stops (storage unavailable).";
   const SAVED_TEXT = "Saved. Shown only on this device.";
+  const SAVED_IN_MEMORY_TEXT = "Saved in memory only.";
+
+  // Fixed texts for the load states of /api/address-book/status: no path beyond the file name, no contents.
+  const LOAD_ALERTS = {
+    DAMAGED_SET_ASIDE:
+      "The saved address book was damaged and could not be read. It was renamed to a file ending in .unreadable " +
+      "(address-book.bin.unreadable, possibly with a number), and the list started empty.",
+    DAMAGED_KEPT:
+      "The saved address book is damaged and could not be renamed. The file address-book.bin is left as it is, " +
+      "and its names are not shown.",
+    FOREIGN_FILE:
+      "The file address-book.bin has a newer format, is not a regular file or could not be moved aside. " +
+      "It is left untouched, and its names are not shown.",
+    FOREIGN_DIRECTORY:
+      "The address book directory belongs to another identity or a newer version, its owner file is damaged, " +
+      "or it is not a directory. It is left untouched, and its names are not shown.",
+    UNREADABLE:
+      "The saved address book could not be read, for example because of missing permissions. " +
+      "It is left untouched, and its names are not shown.",
+  };
+  // in these states there may well be names on disk: "No names yet." would be false
+  const NAMES_NOT_SHOWN = ["DAMAGED_KEPT", "FOREIGN_FILE", "FOREIGN_DIRECTORY", "UNREADABLE"];
 
   function el(id) {
     return document.getElementById(id);
@@ -47,20 +69,47 @@
 
   let entries = [];
   let persisted = true;
+  let namesNotShown = false;
   let busy = false;
 
   function api(path, options) {
     return window.LapisAuth.apiFetch(path, options);
   }
 
+  function updateEmptyHint() {
+    el("ab-empty").hidden = entries.length !== 0 || namesNotShown;
+  }
+
   function setStatus(text) {
     statusEl.textContent = text;
+  }
+
+  // Both have their own elements, so that no later status message can remove them.
+  function setPersisted(value) {
+    persisted = value;
+    const text = value ? "" : MEMORY_ONLY_TEXT;
+    const warning = el("ab-memory-warning");
+    if (warning.textContent !== text) warning.textContent = text;
+  }
+
+  function refreshStatus() {
+    return api("/api/address-book/status")
+      .then((response) => response.json())
+      .then((status) => {
+        setPersisted(status.persisted !== false);
+        const known = Object.prototype.hasOwnProperty.call(LOAD_ALERTS, status.loadState);
+        const text = known ? LOAD_ALERTS[status.loadState] : "";
+        const alert = el("ab-load-alert");
+        if (alert.textContent !== text) alert.textContent = text;
+        namesNotShown = NAMES_NOT_SHOWN.indexOf(status.loadState) !== -1;
+        updateEmptyHint();
+      })
+      .catch(() => {});
   }
 
   function clearErrors() {
     Object.keys(fields).forEach((field) => {
       const error = el("ab-" + field + "-error");
-      error.hidden = true;
       error.textContent = "";
       fields[field].removeAttribute("aria-invalid");
       fields[field].setAttribute("aria-describedby", "ab-hint");
@@ -70,7 +119,6 @@
   function showFieldError(field, text) {
     const error = el("ab-" + field + "-error");
     error.textContent = text;
-    error.hidden = false;
     fields[field].setAttribute("aria-invalid", "true");
     fields[field].setAttribute("aria-describedby", "ab-" + field + "-error ab-hint");
     fields[field].focus();
@@ -104,7 +152,7 @@
 
   function renderItem(entry, index) {
     const item = el("ab-item-template").content.firstElementChild.cloneNode(true);
-    item.querySelector(".ab-item-name").textContent = "“" + entry.name + "”";
+    item.querySelector(".ab-item-name").textContent = "“" + entry.name + "”"; // isolated by CSS
     item.querySelector(".ab-item-title .fp").textContent = entry.fingerprint;
     const warning = item.querySelector(".ab-item-warn");
     warning.hidden = !entry.ambiguous;
@@ -116,13 +164,16 @@
     const actions = item.querySelector(".ab-item-actions");
     const edit = item.querySelector(".ab-edit");
     const remove = item.querySelector(".ab-remove");
-    edit.setAttribute("aria-label", "Edit " + entry.name + " " + entry.fingerprint);
-    remove.setAttribute("aria-label", "Remove " + entry.name + " " + entry.fingerprint);
+    const spoken = window.LapisAddressBook.quotedName(entry.name) + " " + entry.fingerprint;
+    edit.setAttribute("aria-label", "Edit " + spoken);
+    remove.setAttribute("aria-label", "Remove " + spoken);
     const confirm = item.querySelector(".ab-confirm");
     const confirmText = item.querySelector(".ab-confirm-text");
     confirmText.id = "ab-confirm-text-" + index;
     confirmText.textContent =
-      "Remove your name for " + entry.fingerprint + "? Messages and contacts are not affected. This cannot be undone.";
+      "Remove your name and note for " +
+      entry.fingerprint +
+      "? Messages and contacts are not affected. This cannot be undone.";
     confirm.setAttribute("aria-labelledby", confirmText.id);
     const cancel = item.querySelector(".ab-confirm-cancel");
     const confirmed = item.querySelector(".ab-confirm-remove");
@@ -154,7 +205,7 @@
     list.textContent = "";
     entries.sort((a, b) => a.name.localeCompare(b.name) || a.fingerprint.localeCompare(b.fingerprint));
     entries.forEach((entry, index) => list.appendChild(renderItem(entry, index)));
-    el("ab-empty").hidden = entries.length !== 0;
+    updateEmptyHint();
   }
 
   function loadList() {
@@ -179,10 +230,11 @@
         if (!response.ok && response.status !== 404) {
           button.disabled = false;
           setStatus("Not removed: the file could not be written. Nothing was changed.");
+          refreshStatus();
           return undefined;
         }
         if (keyInput.value.toLowerCase() === entry.publicKeyHex) resetForm();
-        setStatus(persisted ? "Removed." : "Removed. " + MEMORY_ONLY_TEXT);
+        setStatus(persisted ? "Removed." : "Removed from memory.");
         return loadList().then(() => el("ab-list-heading").focus());
       })
       .catch(() => {
@@ -215,6 +267,7 @@
       return;
     }
     setStatus(PAGE_ERRORS[code] || "Not saved.");
+    if (code === "NOT_SAVED") refreshStatus();
   }
 
   function save(confirmSimilar) {
@@ -246,9 +299,9 @@
               handleRefusal(response.status, body);
               return undefined;
             }
-            persisted = body.persisted;
+            setPersisted(body.persisted);
             resetForm();
-            setStatus(body.persisted ? SAVED_TEXT : MEMORY_ONLY_TEXT);
+            setStatus(body.persisted ? SAVED_TEXT : SAVED_IN_MEMORY_TEXT);
             keyInput.focus();
             return loadList();
           }),
@@ -263,7 +316,10 @@
     event.preventDefault();
     save(false);
   });
-  saveAnyway.addEventListener("click", () => save(true));
+  saveAnyway.addEventListener("click", () => {
+    el("ab-save").focus(); // save() hides this button, the focus must not get lost with it
+    save(true);
+  });
   cancelEdit.addEventListener("click", () => {
     resetForm();
     setStatus("");
@@ -295,13 +351,7 @@
       el("identity-fingerprint").textContent = "identity unavailable";
     });
 
-  api("/api/address-book/status")
-    .then((response) => response.json())
-    .then((status) => {
-      persisted = status.persisted;
-      if (!status.persisted) setStatus(MEMORY_ONLY_TEXT);
-    })
-    .catch(() => {});
+  refreshStatus();
 
   loadList().then(() => {
     if (requestedKey === null) return;

@@ -6497,6 +6497,8 @@ accepted contacts: a name that is lost at a restart would be of little use, and 
 * The API returns names only under `/api/address-book`. No other route carries them; the pages combine them with the
   public key in the browser.
 * The lookup uses the full public key, never the fingerprint (64 bits, a colliding key could be searched for).
+* In plain text (option elements, accessible names) a name stands between U+2068 and U+2069, and in markup it is
+  bidi isolated by CSS, so that a right-to-left name can not reorder the fingerprint.
 * A name is shown together with the full fingerprint. Anything sent to others (the quote of a forwarded mail or
   direct message) and the desktop notification of a call use the fingerprint only. The link to the address book page
   carries the public key in the URL fragment, never a name.
@@ -6504,8 +6506,8 @@ accepted contacts: a name that is lost at a restart would be of little use, and 
 === Rules and limits
 
 Names are NFC, 1 to 40 codepoints, without control, format, private use, unassigned, line or paragraph separator
-characters, other spaces than U+0020, some invisible letters, or quotation marks (and look-alikes), and they must not
-look like a fingerprint. Notes allow LF. The look-alike check compares a "skeleton": NFKC, upper then lower case (the
+characters, other spaces than U+0020, some invisible letters, quotation marks (and look-alikes; Hebrew gershayim
+U+05F4 is allowed between two Hebrew letters only) or two apostrophe-like characters in a row, and they must not look like a fingerprint. Notes allow LF. The look-alike check compares a "skeleton": NFKC, upper then lower case (the
 JDK has no full case folding), letters and digits only, and a short table (a few Cyrillic and Greek letters, `0` as
 `o`, `1` as `l`). It is not the Unicode confusables list and misses most look-alikes, for example `I` and `l`. A name
 that uses more than one script is flagged, which also flags ordinary Japanese names. A later version with stricter

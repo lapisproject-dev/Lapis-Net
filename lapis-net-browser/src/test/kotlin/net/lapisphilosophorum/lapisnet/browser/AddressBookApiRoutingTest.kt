@@ -101,6 +101,7 @@ class AddressBookApiRoutingTest :
                 saved.entry
             val status = server.call("GET", "/api/address-book/status")
             json.decodeFromString<AddressBookStatusResponse>(status.body).max shouldBe 1000
+            json.decodeFromString<AddressBookStatusResponse>(status.body).loadState shouldBe "OK"
 
             // the same key with the same name is not "similar" to itself
             server.put(hex, """{"name":"Carol K","note":""}""").status shouldBe 200

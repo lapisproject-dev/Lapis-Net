@@ -27,6 +27,7 @@ internal class AddressBookStatus(
     val persisted: Boolean,
     val count: Int,
     val max: Int,
+    val loadState: AddressBookLoadState,
 )
 
 internal sealed interface PutOutcome {
@@ -125,7 +126,10 @@ internal class AddressBookService(
             if (commit(entries - key) == null) RemoveOutcome.NOT_SAVED else RemoveOutcome.REMOVED
         }
 
-    suspend fun status(): AddressBookStatus = mutex.withLock { AddressBookStatus(persisted, entries.size, maxEntries) }
+    suspend fun status(): AddressBookStatus =
+        mutex.withLock {
+            AddressBookStatus(persisted, entries.size, maxEntries, store?.loadState ?: AddressBookLoadState.OK)
+        }
 
     /** `true` = on disk, `false` = kept in memory only, `null` = the write failed and nothing changed. */
     private suspend fun commit(next: Map<Secp256k1PublicKey, AddressBookEntry>): Boolean? {

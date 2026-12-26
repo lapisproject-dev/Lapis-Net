@@ -17,6 +17,29 @@ import java.security.SecureRandom
 
 private val logger = KotlinLogging.logger {}
 
+/**
+ * Why the book may look empty or is not saved. The names are the machine codes of `/api/address-book/status`; they
+ * carry no path and nothing of the content.
+ */
+internal enum class AddressBookLoadState {
+    OK,
+
+    /** A damaged file was renamed to `.unreadable*`; the book started empty. */
+    DAMAGED_SET_ASIDE,
+
+    /** The file is damaged but could not be renamed; it is left in place. */
+    DAMAGED_KEPT,
+
+    /** The file has a newer format, is not a regular file or could not be moved out of the way; left alone. */
+    FOREIGN_FILE,
+
+    /** The owner file is of another identity, a newer format or damaged, or this is no directory; left alone. */
+    FOREIGN_DIRECTORY,
+
+    /** The directory or file could not be read. */
+    UNREADABLE,
+}
+
 private const val WHAT = "Address book"
 private const val FILE_NAME = "address-book.bin"
 private const val VERSION: Byte = 1
@@ -83,6 +106,10 @@ internal class EncryptedFileAddressBookStore(
 
     private var loaded = false
 
+    /** Set by [load]; only a later refusal to overwrite the file changes it. */
+    @Volatile var loadState = AddressBookLoadState.OK
+        private set
+
     @Volatile private var disabled = false
 
     @Volatile private var blocked = false
@@ -115,9 +142,9 @@ internal class EncryptedFileAddressBookStore(
         return try {
             loadDirectory()
         } catch (e: IOException) {
-            disable("could not be read (${e.javaClass.simpleName})")
+            disable(AddressBookLoadState.UNREADABLE, "could not be read (${e.javaClass.simpleName})")
         } catch (e: RuntimeException) {
-            disable("could not be read (${e.javaClass.simpleName})")
+            disable(AddressBookLoadState.UNREADABLE, "could not be read (${e.javaClass.simpleName})")
         }
     }
 
@@ -157,22 +184,36 @@ internal class EncryptedFileAddressBookStore(
 
     private fun loadDirectory(): LoadResult {
         if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return LoadResult.Loaded(emptyList(), false)
-        if (!Files.isDirectory(directory)) return disable("directory is not a directory")
+        // throws if it can not be examined: that is UNREADABLE, not "not a directory"
+        if (!Files.readAttributes(directory, BasicFileAttributes::class.java).isDirectory) {
+            return disable(AddressBookLoadState.FOREIGN_DIRECTORY, "directory is not a directory")
+        }
         val marker = directory.resolve(AtRestOwnerMarker.FILE_NAME)
         if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
-            val own =
-                ownerMarker.isOwn(marker) {
-                    logger.warn { "$WHAT owner marker could not be read (${it.javaClass.simpleName})" }
-                }
-            if (!own) return disable("belongs to another identity or format and is left alone")
+            var readError: IOException? = null
+            val own = ownerMarker.isOwn(marker) { readError = it }
+            readError?.let {
+                return disable(
+                    AddressBookLoadState.UNREADABLE,
+                    "owner marker could not be read (${it.javaClass.simpleName})",
+                )
+            }
+            if (!own) {
+                return disable(
+                    AddressBookLoadState.FOREIGN_DIRECTORY,
+                    "belongs to another identity or format and is left alone",
+                )
+            }
             markerPresent = true
         }
         runCatching { Files.deleteIfExists(directory.resolve("$FILE_NAME.tmp")) }
 
+        var readFailed = false
         val content =
             try {
                 readFile()
             } catch (e: IOException) {
+                readFailed = true
                 logger.warn { "The address book file could not be read (${e.javaClass.simpleName})" }
                 FileContent.Foreign
             } catch (e: RuntimeException) {
@@ -183,15 +224,19 @@ internal class EncryptedFileAddressBookStore(
             FileContent.Missing -> LoadResult.Loaded(emptyList(), false)
             FileContent.Foreign -> {
                 blocked = true
+                loadState =
+                    if (readFailed) AddressBookLoadState.UNREADABLE else AddressBookLoadState.FOREIGN_FILE
                 logger.warn { "The address book file is not usable and left alone; changes are kept in memory only" }
                 LoadResult.NotPersisted
             }
             FileContent.Invalid ->
                 if (moveAside()) {
                     logger.warn { "A damaged address book file was set aside" }
+                    loadState = AddressBookLoadState.DAMAGED_SET_ASIDE
                     LoadResult.Loaded(emptyList(), true)
                 } else {
                     blocked = true
+                    loadState = AddressBookLoadState.DAMAGED_KEPT
                     LoadResult.NotPersisted
                 }
             is FileContent.Valid -> {
@@ -237,22 +282,34 @@ internal class EncryptedFileAddressBookStore(
     /** Whether the file may be (over)written; one that was never examined is moved out of the way first. */
     private fun prepareTarget(): Boolean {
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return true
-        val usable =
-            Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) &&
-                (
-                    known ||
-                        try {
-                            when (readFile()) {
-                                FileContent.Missing -> true
-                                FileContent.Foreign -> false
-                                FileContent.Invalid, is FileContent.Valid -> moveAside()
-                            }
-                        } catch (_: IOException) {
-                            false
-                        }
-                )
-        if (!usable) blocked = true
-        return usable
+        val refusal = overwriteRefusal() ?: return true
+        blocked = true
+        loadState = refusal
+        return false
+    }
+
+    /** `null` if the existing file may be overwritten, otherwise why it is left alone. */
+    private fun overwriteRefusal(): AddressBookLoadState? {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            // an unexaminable path is not "something else than a file"
+            return if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+                AddressBookLoadState.FOREIGN_FILE
+            } else {
+                AddressBookLoadState.UNREADABLE
+            }
+        }
+        if (known) return null
+        return try {
+            when (readFile()) {
+                FileContent.Missing -> null
+                FileContent.Foreign -> AddressBookLoadState.FOREIGN_FILE
+                FileContent.Invalid -> if (moveAside()) null else AddressBookLoadState.DAMAGED_KEPT
+                is FileContent.Valid -> if (moveAside()) null else AddressBookLoadState.FOREIGN_FILE
+            }
+        } catch (e: IOException) {
+            logger.warn { "The address book file could not be read (${e.javaClass.simpleName})" }
+            AddressBookLoadState.UNREADABLE
+        }
     }
 
     private fun moveAside(): Boolean =
@@ -260,8 +317,12 @@ internal class EncryptedFileAddressBookStore(
             logger.warn { "The address book file could not be set aside (${it.javaClass.simpleName})" }
         }
 
-    private fun disable(what: String): LoadResult {
+    private fun disable(
+        state: AddressBookLoadState,
+        what: String,
+    ): LoadResult {
         disabled = true
+        loadState = state
         logger.warn { "The address book $what; changes are kept in memory only" }
         return LoadResult.NotPersisted
     }

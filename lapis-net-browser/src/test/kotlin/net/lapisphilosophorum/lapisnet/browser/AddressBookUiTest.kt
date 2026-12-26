@@ -71,8 +71,60 @@ class AddressBookUiTest :
             js shouldContain "confirm.setAttribute(\"aria-labelledby\", confirmText.id)"
             js shouldContain "aria-invalid"
             js shouldContain
-                "\"Remove your name for \" + entry.fingerprint + \"? Messages and contacts are not affected. " +
-                "This cannot be undone.\""
+                "\"Remove your name and note for \" +"
+            js shouldContain "\"? Messages and contacts are not affected. This cannot be undone.\""
+        }
+
+        test("names are bidi isolated, long text can not widen the page and live regions stay rendered") {
+            val css = static("style.css")
+            between(css, ".petname, .ab-item-name {", "}") shouldContain "unicode-bidi: isolate;"
+            between(css, ".dm-forward-picker select {", "}") shouldContain "max-width: 100%; min-width: 0;"
+            css shouldNotContain "#ab-status:empty { display: none"
+            css shouldNotContain ".ab-error[hidden]"
+            css shouldNotContain ".call-history--blocked { opacity"
+            val html = static("address-book.html")
+            html shouldNotContain "maxlength"
+            for (id in listOf("ab-key-error", "ab-name-error", "ab-note-error")) {
+                html shouldContain """<p id="$id" class="ab-error" role="alert"></p>"""
+            }
+            html shouldContain """<p id="ab-load-alert" class="ab-warning" role="alert"></p>"""
+            html shouldContain """<p id="ab-memory-warning" class="ab-warning" role="status"></p>"""
+        }
+
+        test("the buttons of a call card wrap below the peer on a narrow screen") {
+            val narrow = static("style.css").substringAfter("@media (max-width: 30rem)")
+            narrow shouldContain ".call-card-actions { flex-basis: 100%; flex-wrap: wrap; }"
+            narrow shouldContain ".call-card-peer .fp { display: block; }"
+        }
+
+        test("a book that is left alone is announced and not called empty").config(timeout = 90.seconds) {
+            val directory =
+                java.nio.file.Files
+                    .createTempDirectory("address-book-foreign")
+            // a regular file in place of the directory
+            java.nio.file.Files
+                .writeString(directory.resolve("address-book"), "not a directory")
+            val server = startWiredTestServer(dataDirectory = directory)
+            val web = client()
+            try {
+                val page =
+                    web.getPage<HtmlPage>(
+                        "http://127.0.0.1:${server.boundPort}/address-book.html#t=${server.apiTokenForTesting.hex}",
+                    )
+                web.waitUntil("alert") { page.ev("document.getElementById('ab-load-alert').textContent") != "" }
+                web.waitForBackgroundJavaScript(1_000)
+                page.ev("document.getElementById('ab-load-alert').textContent") shouldContain "left untouched"
+                page.ev("document.getElementById('ab-empty').hidden") shouldBe "true"
+            } finally {
+                web.close()
+                server.stop()
+            }
+        }
+
+        test("a mail thread waits for the own identity before it offers to name a sender") {
+            val render = between(static("mail.js"), "function renderThreadNode(", "function loadThread(")
+            render shouldContain "ownFingerprint.then("
+            render shouldNotContain "identityFingerprintEl"
         }
 
         test("every page links to the address book and loads the helper between auth.js and its own script") {
@@ -214,6 +266,72 @@ class AddressBookUiTest :
                     click(".ab-item .ab-confirm-remove")
                     web.waitUntil("one") { page.ev("document.querySelectorAll('.ab-item').length") == "1" }
                     web.waitUntil("focus") { page.ev("document.activeElement.id") == "ab-list-heading" }
+                } finally {
+                    web.close()
+                    server.stop()
+                }
+            }
+
+        test("a right-to-left name is isolated in plain text and an option starts with the fingerprint")
+            .config(timeout = 90.seconds) {
+                val server = startWiredTestServer()
+                val web = client()
+                try {
+                    val peer = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                    val name = "\u05d0\u05d1\u05d2"
+                    runBlocking { server.addressBookForTesting.put(peer, name, "", false) }
+                    val page =
+                        web.getPage<HtmlPage>(
+                            "http://127.0.0.1:${server.boundPort}/address-book.html#t=${server.apiTokenForTesting.hex}",
+                        )
+                    web.waitUntil("list") { page.ev("document.querySelectorAll('.ab-item').length") == "1" }
+                    val isolated = "\u201c\u2068$name\u2069\u201d"
+                    page.ev("window.LapisAddressBook.textLabel('${hexOfKey(peer)}', '')") shouldBe
+                        "$isolated ${peer.fingerprint()}"
+                    page.ev(
+                        "(function () { var o = document.createElement('option'); " +
+                            "window.LapisAddressBook.renderKeyLabel(o, '${hexOfKey(peer)}', ''); " +
+                            "return o.textContent; })()",
+                    ) shouldBe "${peer.fingerprint()} $isolated"
+                    page.ev("document.querySelector('.ab-edit').getAttribute('aria-label')") shouldBe
+                        "Edit $isolated ${peer.fingerprint()}"
+                } finally {
+                    web.close()
+                    server.stop()
+                }
+            }
+
+        test("Save anyway keeps the focus and the memory warning survives editing")
+            .config(timeout = 90.seconds) {
+                // no store: nothing can be persisted
+                val server = startWiredTestServer(persistAddressBook = false)
+                val web = client()
+                try {
+                    val first = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                    val second = DualKeyIdentity.generate().secp256k1KeyPair.publicKey
+                    runBlocking { server.addressBookForTesting.put(first, "Alice", "", false) }
+                    val page =
+                        web.getPage<HtmlPage>(
+                            "http://127.0.0.1:${server.boundPort}/address-book.html#t=${server.apiTokenForTesting.hex}",
+                        )
+                    web.waitUntil("list") { page.ev("document.querySelectorAll('.ab-item').length") == "1" }
+                    page.ev("document.getElementById('ab-key').value = '${hexOfKey(second)}'")
+                    page.ev("document.getElementById('ab-name').value = 'A1ice'")
+                    page.ev("document.getElementById('ab-save').click()")
+                    web.waitUntil("button") { page.ev("document.getElementById('ab-save-anyway').hidden") == "false" }
+                    page.ev("document.getElementById('ab-save-anyway').focus()")
+                    page.ev(
+                        "document.getElementById('ab-save').addEventListener('focus', function () { " +
+                            "window.focusedBeforeHide = !document.getElementById('ab-save-anyway').hidden; })",
+                    )
+                    page.ev("document.getElementById('ab-save-anyway').click()")
+                    page.ev("window.focusedBeforeHide") shouldBe "true"
+                    web.waitUntil("two") { page.ev("document.querySelectorAll('.ab-item').length") == "2" }
+
+                    fun warning() = page.ev("document.getElementById('ab-memory-warning').textContent")
+                    page.ev("document.querySelector('.ab-edit').click()")
+                    page.ev("document.getElementById('ab-cancel-edit').click()")
+                    warning() shouldContain "Kept only until the node stops"
                 } finally {
                     web.close()
                     server.stop()
